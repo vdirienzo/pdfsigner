@@ -31,6 +31,14 @@ def _create_gtk_mock():
         def __init_subclass__(cls, **kwargs):
             pass
 
+        def __getattr__(self, name: str):
+            """Return a mock for missing GTK methods on real test instances."""
+            if name.startswith("__") and name.endswith("__"):
+                raise AttributeError(name)
+            mock_method = MagicMock(name=name)
+            setattr(self, name, mock_method)
+            return mock_method
+
         @staticmethod
         def new(*args, **kwargs):
             """Factory method that returns a MagicMock instance."""
@@ -75,6 +83,8 @@ def _create_gtk_mock():
         "Spinner",
         "Image",
         "DrawingArea",
+        "Picture",
+        "Overlay",
         "TextView",
         "ComboBoxText",
         "Switch",
@@ -85,6 +95,11 @@ def _create_gtk_mock():
         "DropTarget",
         "DragSource",
         "EventControllerKey",
+        "EventControllerMotion",
+        "EventControllerFocus",
+        "GestureClick",
+        "GestureDrag",
+        "GestureSingle",
         "ShortcutsWindow",
         "ShortcutsSection",
         "ShortcutsGroup",
@@ -96,6 +111,7 @@ def _create_gtk_mock():
     for widget_name in [
         "Application",
         "ApplicationWindow",
+        "Window",
         "HeaderBar",
         "StatusPage",
         "PreferencesDialog",
@@ -140,7 +156,25 @@ def _create_gtk_mock():
 
 
 def install_gui_mocks():
-    """Install all GTK/Adw mocks into sys.modules."""
+    """Install all GTK/Adw mocks into sys.modules.
+
+    Repeated imports of this module under different names (for example as
+    ``conftest_gui`` and ``tests.unit.conftest_gui``) must reuse the already
+    installed mocks, otherwise modules imported earlier hold references to a
+    different set of mock objects.
+    """
+    existing_repository = sys.modules.get("gi.repository")
+    if (
+        existing_repository is not None
+        and getattr(existing_repository, "_pdfsigner_gui_mocks", False) is True
+    ):
+        return (
+            existing_repository.Gtk,
+            existing_repository.Adw,
+            existing_repository.GLib,
+            existing_repository.Gio,
+        )
+
     mock_gtk, mock_adw, mock_glib = _create_gtk_mock()
 
     # Create gi mock
@@ -155,6 +189,7 @@ def install_gui_mocks():
 
     # Repository mock
     mock_repository = MagicMock()
+    mock_repository._pdfsigner_gui_mocks = True
     mock_repository.Gtk = mock_gtk
     mock_repository.Adw = mock_adw
     mock_repository.GLib = mock_glib
