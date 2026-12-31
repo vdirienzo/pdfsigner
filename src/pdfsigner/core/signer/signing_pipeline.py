@@ -87,6 +87,25 @@ def preprocess_pdf_with_stamps(
     return temp_pdf_path, temp_pdf_path
 
 
+def _get_target_page_rotation(pdf_path: Path, field_spec) -> int:
+    """Return the /Rotate value of the page targeted by a signature field."""
+    if field_spec is None:
+        return 0
+    on_page = getattr(field_spec, "on_page", None)
+    if not isinstance(on_page, int) or isinstance(on_page, bool):
+        return 0
+    try:
+        import fitz
+
+        with fitz.open(pdf_path) as doc:
+            page_index = on_page + len(doc) if on_page < 0 else on_page
+            if 0 <= page_index < len(doc):
+                return int(doc[page_index].rotation) % 360
+    except Exception as exc:
+        logger.debug(f"Could not determine target page rotation: {exc}")
+    return 0
+
+
 def execute_signing(
     pdf_to_sign: Path,
     output_path: Path,
@@ -123,6 +142,8 @@ def execute_signing(
         contact_info: Contact information (e.g., "email@company.com")
     """
 
+    page_rotation = _get_target_page_rotation(pdf_to_sign, field_result.field_spec)
+
     # strict=False allows hybrid-reference PDFs (mixed xref tables/streams)
     with open(pdf_to_sign, "rb") as f:
         writer = IncrementalPdfFileWriter(f, strict=False)
@@ -139,6 +160,7 @@ def execute_signing(
             signer_name=signer_name,
             organization=organization,
             template_override=template_override,
+            page_rotation=page_rotation,
         )
 
         sig_metadata = signers.PdfSignatureMetadata(

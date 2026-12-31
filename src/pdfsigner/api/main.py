@@ -279,11 +279,9 @@ def run_server() -> None:
 
 
 if __name__ == "__main__":
-    """
-    Run with: python -m pdfsigner.api.main
-    Better: uvicorn pdfsigner.api.main:app --reload
-
-    For TLS/HTTPS:
-        uvicorn pdfsigner.api.main:app --ssl-keyfile=key.pem --ssl-certfile=cert.pem
-    """
+    # Run with: python -m pdfsigner.api.main
+    # Better: uvicorn pdfsigner.api.main:app --reload
+    #
+    # For TLS/HTTPS:
+    #     uvicorn pdfsigner.api.main:app --ssl-keyfile=key.pem --ssl-certfile=cert.pem
     run_server()

@@ -14,6 +14,7 @@ import pytest
 from pdfsigner.core.mock.mock_batch import MockBatchManager
 from pdfsigner.core.pdf_analyzer.page_geometry import (
     CustomPosition,
+    fit_stamp_in_box,
     resolve_custom_display_rect,
 )
 from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
@@ -146,12 +147,24 @@ class TestMockBatchCustomPositionAndTemplates:
         assert output_path is not None and output_path.exists()
         rect, _info, page_rect = _first_image_rect_and_info(output_path)
 
-        center_x = (rect.x0 + rect.x1) / 2 / page_rect.width
-        center_y = (rect.y0 + rect.y1) / 2 / page_rect.height
-        assert center_x == pytest.approx(0.25, abs=1e-3)
-        assert center_y == pytest.approx(0.75, abs=1e-3)
-        assert rect.width == pytest.approx(50 * MM_TO_PT, abs=0.1)
-        assert rect.height == pytest.approx(20 * MM_TO_PT, abs=0.1)
+        field = resolve_custom_display_rect(
+            CustomPosition(0.25, 0.75),
+            page_rect.width,
+            page_rect.height,
+            50 * MM_TO_PT,
+            20 * MM_TO_PT,
+        )
+        fx0, fy0, fx1, fy1 = field
+        x_off, y_off, width, height = fit_stamp_in_box(380, 130, fx1 - fx0, fy1 - fy0)
+        expected = (
+            fx0 + x_off,
+            fy0 + y_off,
+            fx0 + x_off + width,
+            fy0 + y_off + height,
+        )
+        assert (rect.x0, rect.y0, rect.x1, rect.y1) == pytest.approx(expected, abs=0.1)
+        assert (fx0 + fx1) / 2 / page_rect.width == pytest.approx(0.25, abs=1e-3)
+        assert (fy0 + fy1) / 2 / page_rect.height == pytest.approx(0.75, abs=1e-3)
 
     def test_mock_batch_custom_position_clamps_to_page_edge_and_scales_oversized(
         self, temp_dir: Path
@@ -173,12 +186,20 @@ class TestMockBatchCustomPositionAndTemplates:
         )
         assert edge_result.all_successful
         edge_rect, _info, page_rect = _first_image_rect_and_info(edge_result.results[0].output_path)
-        expected_edge = resolve_custom_display_rect(
+        edge_field = resolve_custom_display_rect(
             CustomPosition(1.0, 0.0),
             page_rect.width,
             page_rect.height,
             50 * MM_TO_PT,
             20 * MM_TO_PT,
+        )
+        fx0, fy0, fx1, fy1 = edge_field
+        x_off, y_off, width, height = fit_stamp_in_box(380, 130, fx1 - fx0, fy1 - fy0)
+        expected_edge = (
+            fx0 + x_off,
+            fy0 + y_off,
+            fx0 + x_off + width,
+            fy0 + y_off + height,
         )
         assert (
             edge_rect.x0,
@@ -187,7 +208,7 @@ class TestMockBatchCustomPositionAndTemplates:
             edge_rect.y1,
         ) == pytest.approx(expected_edge, abs=0.1)
         assert edge_rect.x1 == pytest.approx(page_rect.width, abs=0.1)
-        assert edge_rect.y0 == pytest.approx(0.0, abs=0.1)
+        assert edge_field[1] == pytest.approx(0.0, abs=0.1)
 
         oversized_path = _create_pdf(temp_dir / "oversized.pdf", 595, 842)
         oversized_appearance = SignatureAppearance(
@@ -206,11 +227,32 @@ class TestMockBatchCustomPositionAndTemplates:
         oversized_rect, _info, page_rect = _first_image_rect_and_info(
             oversized_result.results[0].output_path
         )
+        oversized_field = resolve_custom_display_rect(
+            CustomPosition(0.5, 0.5),
+            page_rect.width,
+            page_rect.height,
+            1000 * MM_TO_PT,
+            500 * MM_TO_PT,
+        )
+        fx0, fy0, fx1, fy1 = oversized_field
+        x_off, y_off, width, height = fit_stamp_in_box(380, 130, fx1 - fx0, fy1 - fy0)
+        expected_oversized = (
+            fx0 + x_off,
+            fy0 + y_off,
+            fx0 + x_off + width,
+            fy0 + y_off + height,
+        )
+        assert (
+            oversized_rect.x0,
+            oversized_rect.y0,
+            oversized_rect.x1,
+            oversized_rect.y1,
+        ) == pytest.approx(expected_oversized, abs=0.1)
         assert oversized_rect.x0 >= -0.1
         assert oversized_rect.y0 >= -0.1
         assert oversized_rect.x1 <= page_rect.width + 0.1
         assert oversized_rect.y1 <= page_rect.height + 0.1
-        assert oversized_rect.width / oversized_rect.height == pytest.approx(2.0, rel=0.01)
+        assert oversized_rect.width / oversized_rect.height == pytest.approx(380 / 130, rel=0.01)
         assert oversized_rect.width == pytest.approx(page_rect.width, abs=0.2)
 
     @pytest.mark.parametrize("template_name", ["minimal", "corporate"])

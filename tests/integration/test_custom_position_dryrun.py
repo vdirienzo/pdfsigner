@@ -11,6 +11,7 @@ from PIL import Image
 from pdfsigner.core.mock.mock_batch import MockBatchManager
 from pdfsigner.core.pdf_analyzer.page_geometry import (
     CustomPosition,
+    fit_stamp_in_box,
     resolve_custom_display_rect,
 )
 from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
@@ -61,13 +62,21 @@ def test_mock_batch_custom_position_lands_on_display_rect_rotated_cropbox(
     position = CustomPosition(0.35, 0.6)
     with fitz.open(str(pdf_path)) as source:
         source_page = source[0]
-        expected_display_rect = resolve_custom_display_rect(
+        field_rect = resolve_custom_display_rect(
             position,
             source_page.rect.width,
             source_page.rect.height,
             stamp_width_pt,
             stamp_height_pt,
         )
+    fx0, fy0, fx1, fy1 = field_rect
+    x_off, y_off, img_w, img_h = fit_stamp_in_box(380, 130, fx1 - fx0, fy1 - fy0)
+    expected_display_rect = (
+        fx0 + x_off,
+        fy0 + y_off,
+        fx0 + x_off + img_w,
+        fy0 + y_off + img_h,
+    )
 
     appearance = SignatureAppearance(
         visible=True,

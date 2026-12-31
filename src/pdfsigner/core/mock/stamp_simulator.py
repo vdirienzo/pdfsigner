@@ -476,22 +476,19 @@ def add_stamp_to_pdf(
                         field_rect.y1,
                     )
 
-                if template_result is not None:
-                    fx0, fy0, fx1, fy1 = field_display_rect
-                    x_off, y_off, img_w, img_h = fit_stamp_in_box(
-                        float(image_width_px),
-                        float(image_height_px),
-                        fx1 - fx0,
-                        fy1 - fy0,
-                    )
-                    image_display_rect = (
-                        fx0 + x_off,
-                        fy0 + y_off,
-                        fx0 + x_off + img_w,
-                        fy0 + y_off + img_h,
-                    )
-                else:
-                    image_display_rect = field_display_rect
+                fx0, fy0, fx1, fy1 = field_display_rect
+                x_off, y_off, img_w, img_h = fit_stamp_in_box(
+                    float(image_width_px),
+                    float(image_height_px),
+                    fx1 - fx0,
+                    fy1 - fy0,
+                )
+                image_display_rect = (
+                    fx0 + x_off,
+                    fy0 + y_off,
+                    fx0 + x_off + img_w,
+                    fy0 + y_off + img_h,
+                )
 
                 pdf_box = display_rect_to_pdf_box(page, image_display_rect)
                 fitz_rect = pdf_box_to_fitz_rect(page, pdf_box)

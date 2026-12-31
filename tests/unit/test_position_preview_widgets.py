@@ -93,6 +93,9 @@ def dialog_env(monkeypatch):
         def set_page(self, pixbuf, display_width, display_height):
             self.calls.append(("set_page", pixbuf, display_width, display_height))
 
+        def clear_page(self):
+            self.calls.append(("clear_page",))
+
         def set_template_image(self, pixbuf):
             self.calls.append(("template", pixbuf))
 
@@ -322,6 +325,17 @@ class TestPdfPlacementView:
             20.0 * MM_TO_PT,
         )
         assert clamped == expected
+
+    def test_clear_page_resets_rendered_page_state(self, placement_view):
+        view, _, _ = placement_view
+        view.set_stamp_size(50.0, 20.0)
+        view.set_page(MagicMock(), 400.0, 564.0)
+        view.clear_page()
+
+        assert view._page_pixbuf is None
+        assert view._display_width == 0.0
+        assert view._display_height == 0.0
+        assert view._layout is None
 
 
 # ---------------------------------------------------------------------------
@@ -557,8 +571,39 @@ class TestPositionPreviewDialogRendering:
         assert dialog.error_label.set_visible.call_args.args == (True,)
         assert dialog.loading_label.set_visible.call_args.args == (False,)
         assert dialog.apply_button.set_sensitive.call_args.args == (False,)
+        assert ("clear_page",) in view.calls
         dialog._handle_apply()
         apply_cb.assert_not_called()
+
+    def test_navigation_error_clears_stale_page_image(self, dialog_env, monkeypatch):
+        mod = dialog_env.mod
+        monkeypatch.setattr(mod, "determine_preview_page", lambda *a: (0, 2))
+        monkeypatch.setattr(mod, "create_template_pixbuf", lambda *a, **k: None)
+        monkeypatch.setattr(
+            mod,
+            "create_page_pixbuf",
+            lambda rendered: ("pixbuf", rendered.page_index),
+        )
+
+        def fake_render(_pdf_path, page_index, max_width_px, max_height_px):
+            if page_index == 1:
+                raise PdfPreviewError("corrupt")
+            return _rendered_page(0)
+
+        monkeypatch.setattr(mod, "render_pdf_page", fake_render)
+        dialog, view = _make_dialog(dialog_env, page_spec="first")
+
+        dialog._on_map(dialog)
+        assert dialog._state == "ready"
+        assert ("set_page", ("pixbuf", 0), 595.0, 842.0) in view.calls
+        view.calls.clear()
+
+        dialog._navigate(1)
+
+        assert dialog._state == "error"
+        assert ("clear_page",) in view.calls
+        assert not any(call[0] == "set_page" for call in view.calls)
+        assert dialog.page_label.set_label.call_args.args[0] == "Page 2 of 2"
 
     def test_handles_initial_page_determination_error(self, dialog_env, monkeypatch):
         mod = dialog_env.mod
@@ -578,8 +623,10 @@ class TestPositionPreviewDialogRendering:
         assert dialog.error_label.set_label.call_args.args[0] == mod.format_preview_error(
             PdfPreviewError("corrupt")
         )
+        assert dialog.page_label.set_label.call_args.args[0] == "Page unavailable"
         render_mock.assert_not_called()
         assert not any(call[0] == "set_page" for call in view.calls)
+        assert ("clear_page",) in view.calls
 
         # Mapping again after starting is a no-op.
         dialog._on_map(dialog)

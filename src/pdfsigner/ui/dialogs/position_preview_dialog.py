@@ -415,6 +415,10 @@ class PositionPreviewDialog(Adw.Window):
         self.error_label.set_label(message)
         self.error_label.set_visible(True)
         self.apply_button.set_sensitive(False)
+        clear_page = getattr(self._view, "clear_page", None)
+        if callable(clear_page):
+            clear_page()
+        self._update_page_label()
         self._update_navigation()
         return False
 
@@ -477,7 +481,9 @@ class PositionPreviewDialog(Adw.Window):
             self._on_position_changed(position)
 
     def _update_page_label(self) -> None:
-        if self._page_index is None:
+        if self._page_index is None and self._state == "error":
+            self.page_label.set_label(_("Page unavailable"))
+        elif self._page_index is None:
             self.page_label.set_label(_("Loading page..."))
         elif self._total_pages > 0:
             self.page_label.set_label(

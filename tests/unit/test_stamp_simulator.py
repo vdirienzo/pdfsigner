@@ -443,6 +443,7 @@ class TestAddStampToPdfCustomAndTemplate:
         from pdfsigner.core.mock.stamp_simulator import add_stamp_to_pdf
         from pdfsigner.core.pdf_analyzer.page_geometry import (
             CustomPosition,
+            fit_stamp_in_box,
             resolve_custom_display_rect,
         )
 
@@ -458,13 +459,16 @@ class TestAddStampToPdfCustomAndTemplate:
         )
 
         rect, info, page_rect = self._image_rect_and_info(output)
-        expected = resolve_custom_display_rect(
+        field = resolve_custom_display_rect(
             custom_position,
             page_rect.width,
             page_rect.height,
             120,
             60,
         )
+        fx0, fy0, fx1, fy1 = field
+        x_off, y_off, width, height = fit_stamp_in_box(380, 130, fx1 - fx0, fy1 - fy0)
+        expected = (fx0 + x_off, fy0 + y_off, fx0 + x_off + width, fy0 + y_off + height)
         assert (rect.x0, rect.y0, rect.x1, rect.y1) == pytest.approx(expected, abs=0.1)
         assert (info["width"], info["height"]) == (380, 130)
 
@@ -525,3 +529,54 @@ class TestAddStampToPdfCustomAndTemplate:
         assert rect.height == pytest.approx(20, abs=0.2)
         assert rect.x0 == pytest.approx(field[0], abs=0.2)
         assert rect.y1 == pytest.approx(field[3], abs=0.2)
+
+
+def test_add_stamp_to_pdf_custom_position_contains_demo_bitmap_bottom_left(
+    temp_dir: Path,
+):
+    from pdfsigner.core.mock.stamp_simulator import add_stamp_to_pdf
+    from pdfsigner.core.pdf_analyzer.page_geometry import (
+        CustomPosition,
+        fit_stamp_in_box,
+        resolve_custom_display_rect,
+    )
+
+    a4_pdf = temp_dir / "a4.pdf"
+    doc = fitz.open()
+    doc.new_page(width=595, height=842)
+    doc.save(str(a4_pdf))
+    doc.close()
+
+    output = temp_dir / "custom_stamp_contained.pdf"
+    custom_position = CustomPosition(0.3, 0.4)
+    add_stamp_to_pdf(
+        input_path=a4_pdf,
+        output_path=output,
+        visible=True,
+        custom_position=custom_position,
+        stamp_width_pt=120,
+        stamp_height_pt=60,
+    )
+
+    doc = fitz.open(str(output))
+    try:
+        page = doc[0]
+        images = page.get_images(full=True)
+        assert images
+        xref = images[0][0]
+        rect = page.get_image_rects(xref)[0]
+        page_rect = page.rect
+    finally:
+        doc.close()
+
+    field = resolve_custom_display_rect(
+        custom_position,
+        page_rect.width,
+        page_rect.height,
+        120,
+        60,
+    )
+    fx0, fy0, fx1, fy1 = field
+    x_off, y_off, width, height = fit_stamp_in_box(380, 130, fx1 - fx0, fy1 - fy0)
+    expected = (fx0 + x_off, fy0 + y_off, fx0 + x_off + width, fy0 + y_off + height)
+    assert (rect.x0, rect.y0, rect.x1, rect.y1) == pytest.approx(expected, abs=0.1)

@@ -433,3 +433,84 @@ def test_add_visual_stamps_rotated_cropbox_lands_in_expected_display_rect(
         )
         for actual, expected_value in zip(bbox, expected, strict=True):
             assert abs(actual - expected_value) <= 3.0
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_add_visual_stamps_aspect_mismatch_contains_bottom_left(
+    tmp_path: Path, rotation: int
+) -> None:
+    from pdfsigner.core.pdf_analyzer.page_geometry import fit_stamp_in_box
+
+    input_path = tmp_path / f"visual_aspect_{rotation}.pdf"
+    doc = fitz.open()
+    page = doc.new_page(width=400, height=600)
+    page.set_cropbox(fitz.Rect(50, 100, 350, 500))
+    page.set_rotation(rotation)
+    doc.save(str(input_path))
+    doc.close()
+
+    position = CustomPosition(0.35, 0.6)
+    with fitz.open(input_path) as source_doc:
+        source_page = source_doc[0]
+        field_rect = resolve_custom_display_rect(
+            position,
+            source_page.rect.width,
+            source_page.rect.height,
+            100.0,
+            50.0,
+        )
+        pdf_box = display_rect_to_pdf_box(source_page, field_rect)
+
+    stamp_position = StampPosition(
+        page=0,
+        x=pdf_box[0],
+        y=pdf_box[1],
+        width=pdf_box[2] - pdf_box[0],
+        height=pdf_box[3] - pdf_box[1],
+    )
+    stamp_png = tmp_path / f"visual_aspect_{rotation}.png"
+    stamp_image = Image.new("RGB", (200, 40), (255, 0, 0))
+    for y in range(20, 40):
+        for x in range(200):
+            stamp_image.putpixel((x, y), (0, 0, 255))
+    stamp_image.save(stamp_png)
+    output_path = tmp_path / f"visual_aspect_out_{rotation}.pdf"
+
+    add_visual_stamps_to_pdf(input_path, output_path, [stamp_position], stamp_png)
+
+    with fitz.open(output_path) as output_doc:
+        pixmap = output_doc[0].get_pixmap(alpha=False)
+
+    red_pixels: list[tuple[int, int]] = []
+    blue_pixels: list[tuple[int, int]] = []
+    for y in range(pixmap.height):
+        row = y * pixmap.stride
+        for x in range(pixmap.width):
+            offset = row + x * pixmap.n
+            red, green, blue = pixmap.samples[offset : offset + 3]
+            if red > 200 and green < 80 and blue < 80:
+                red_pixels.append((x, y))
+            elif blue > 200 and red < 80 and green < 80:
+                blue_pixels.append((x, y))
+
+    assert red_pixels and blue_pixels
+    fx0, fy0, fx1, fy1 = field_rect
+    offset_x, offset_y, fitted_w, fitted_h = fit_stamp_in_box(200, 40, 100, 50)
+    image_y0 = fy0 + offset_y
+    image_y1 = image_y0 + fitted_h
+    expected_red = (fx0 + offset_x, image_y0, fx0 + offset_x + fitted_w, (image_y0 + image_y1) / 2)
+    expected_blue = (
+        fx0 + offset_x,
+        (image_y0 + image_y1) / 2,
+        fx0 + offset_x + fitted_w,
+        image_y1,
+    )
+    for pixels, expected in ((red_pixels, expected_red), (blue_pixels, expected_blue)):
+        bbox = (
+            min(x for x, _ in pixels),
+            min(y for _, y in pixels),
+            max(x for x, _ in pixels) + 1,
+            max(y for _, y in pixels) + 1,
+        )
+        for actual, expected_value in zip(bbox, expected, strict=True):
+            assert abs(actual - expected_value) <= 3.0

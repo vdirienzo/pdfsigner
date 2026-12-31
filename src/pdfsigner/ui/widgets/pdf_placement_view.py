@@ -125,6 +125,14 @@ class PdfPlacementView(Gtk.DrawingArea):
         self._set_position(self._position, notify=False)
         self._refresh_drawing()
 
+    def clear_page(self) -> None:
+        """Clear the rendered page image while keeping the stamp position."""
+        self._page_pixbuf = None
+        self._display_width = 0.0
+        self._display_height = 0.0
+        self._layout = None
+        self._refresh_drawing()
+
     def set_stamp_size(self, width_mm: float, height_mm: float) -> None:
         """Set the stamp field size in millimetres."""
         if not _is_positive_finite(width_mm) or not _is_positive_finite(height_mm):
