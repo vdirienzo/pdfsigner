@@ -63,6 +63,10 @@ uv run --python 3.12 --with pyinstaller pyinstaller \
   --copy-metadata pdfsigner \
   --collect-all pyhanko \
   --collect-all pyhanko_certvalidator \
+  --collect-all asn1crypto \
+  --collect-all oscrypto \
+  --collect-all tzlocal \
+  --collect-all click \
   --collect-all fitz \
   --collect-all reportlab \
   --collect-all qrcode \
@@ -74,6 +78,21 @@ if [[ ! -d "$APP" ]]; then
   echo "error: PyInstaller did not produce $APP" >&2
   exit 1
 fi
+
+# Stamp the real application version into the bundle metadata.
+VERSION="$(uv run --python 3.12 python -c \
+  'from importlib.metadata import version; print(version("pdfsigner"))')"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" \
+  "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" \
+  "$APP/Contents/Info.plist"
+ALREADY_SET="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
+  "$APP/Contents/Info.plist")"
+if [[ "$ALREADY_SET" != "$VERSION" ]]; then
+  echo "error: failed to stamp bundle version ($ALREADY_SET != $VERSION)" >&2
+  exit 1
+fi
+echo "Bundle version: $VERSION"
 
 BINARY_ARCHS="$(lipo -archs "$APP/Contents/MacOS/$APP_NAME")"
 if [[ "$BINARY_ARCHS" != "arm64" ]]; then
