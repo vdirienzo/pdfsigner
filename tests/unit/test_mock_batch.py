@@ -5,10 +5,43 @@ Author: Homero Thompson del Lago del Terror
 """
 
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
+import fitz
 import pytest
 
 from pdfsigner.core.mock.mock_batch import MockBatchManager
+from pdfsigner.core.pdf_analyzer.page_geometry import (
+    CustomPosition,
+    resolve_custom_display_rect,
+)
+from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
+from pdfsigner.core.signature import load_template
+from pdfsigner.core.signature.template_renderer import _mm_to_px
+from pdfsigner.core.signer.pdf_signer import SignatureAppearance
+
+MM_TO_PT = 72 / 25.4
+
+
+def _create_pdf(path: Path, width: float = 595, height: float = 842) -> Path:
+    doc = fitz.open()
+    doc.new_page(width=width, height=height)
+    doc.save(str(path))
+    doc.close()
+    return path
+
+
+def _first_image_rect_and_info(output_path: Path, page_index: int = 0):
+    with fitz.open(str(output_path)) as doc:
+        page = doc[page_index]
+        page_rect = page.rect
+        images = page.get_images(full=True)
+        assert images, "Expected an embedded stamp image"
+        xref = images[0][0]
+        rect = page.get_image_rects(xref)[0]
+        info = doc.extract_image(xref)
+        return rect, info, page_rect
 
 
 class TestMockBatchManager:
@@ -85,3 +118,212 @@ startxref
 
         # Should process all files
         assert result is not None
+
+
+class TestMockBatchCustomPositionAndTemplates:
+    """Tests for custom position, template and delay parity in dry-run."""
+
+    def test_mock_batch_custom_position_embeds_image_at_normalized_center(self, temp_dir: Path):
+        pdf_path = _create_pdf(temp_dir / "a4.pdf", 595, 842)
+        appearance = SignatureAppearance(
+            visible=True,
+            page="last",
+            position_preference=PositionPreference.CUSTOM,
+            custom_position=CustomPosition(0.25, 0.75),
+            width_mm=50,
+            height_mm=20,
+        )
+        manager = MockBatchManager()
+
+        result = manager.sign_batch(
+            pdf_files=[pdf_path],
+            appearance=appearance,
+            delay=0,
+        )
+
+        assert result.all_successful
+        output_path = result.results[0].output_path
+        assert output_path is not None and output_path.exists()
+        rect, _info, page_rect = _first_image_rect_and_info(output_path)
+
+        center_x = (rect.x0 + rect.x1) / 2 / page_rect.width
+        center_y = (rect.y0 + rect.y1) / 2 / page_rect.height
+        assert center_x == pytest.approx(0.25, abs=1e-3)
+        assert center_y == pytest.approx(0.75, abs=1e-3)
+        assert rect.width == pytest.approx(50 * MM_TO_PT, abs=0.1)
+        assert rect.height == pytest.approx(20 * MM_TO_PT, abs=0.1)
+
+    def test_mock_batch_custom_position_clamps_to_page_edge_and_scales_oversized(
+        self, temp_dir: Path
+    ):
+        pdf_path = _create_pdf(temp_dir / "a4.pdf", 595, 842)
+
+        edge_appearance = SignatureAppearance(
+            visible=True,
+            position_preference=PositionPreference.CUSTOM,
+            custom_position=CustomPosition(1.0, 0.0),
+            width_mm=50,
+            height_mm=20,
+        )
+        manager = MockBatchManager()
+        edge_result = manager.sign_batch(
+            pdf_files=[pdf_path],
+            appearance=edge_appearance,
+            delay=0,
+        )
+        assert edge_result.all_successful
+        edge_rect, _info, page_rect = _first_image_rect_and_info(edge_result.results[0].output_path)
+        expected_edge = resolve_custom_display_rect(
+            CustomPosition(1.0, 0.0),
+            page_rect.width,
+            page_rect.height,
+            50 * MM_TO_PT,
+            20 * MM_TO_PT,
+        )
+        assert (
+            edge_rect.x0,
+            edge_rect.y0,
+            edge_rect.x1,
+            edge_rect.y1,
+        ) == pytest.approx(expected_edge, abs=0.1)
+        assert edge_rect.x1 == pytest.approx(page_rect.width, abs=0.1)
+        assert edge_rect.y0 == pytest.approx(0.0, abs=0.1)
+
+        oversized_path = _create_pdf(temp_dir / "oversized.pdf", 595, 842)
+        oversized_appearance = SignatureAppearance(
+            visible=True,
+            position_preference=PositionPreference.CUSTOM,
+            custom_position=CustomPosition(0.5, 0.5),
+            width_mm=1000,
+            height_mm=500,
+        )
+        oversized_result = manager.sign_batch(
+            pdf_files=[oversized_path],
+            appearance=oversized_appearance,
+            delay=0,
+        )
+        assert oversized_result.all_successful
+        oversized_rect, _info, page_rect = _first_image_rect_and_info(
+            oversized_result.results[0].output_path
+        )
+        assert oversized_rect.x0 >= -0.1
+        assert oversized_rect.y0 >= -0.1
+        assert oversized_rect.x1 <= page_rect.width + 0.1
+        assert oversized_rect.y1 <= page_rect.height + 0.1
+        assert oversized_rect.width / oversized_rect.height == pytest.approx(2.0, rel=0.01)
+        assert oversized_rect.width == pytest.approx(page_rect.width, abs=0.2)
+
+    @pytest.mark.parametrize("template_name", ["minimal", "corporate"])
+    def test_mock_batch_template_override_renders_template_not_demo(
+        self, temp_dir: Path, template_name: str
+    ):
+        pdf_path = _create_pdf(temp_dir / f"{template_name}.pdf", 595, 842)
+        appearance = SignatureAppearance(
+            visible=True,
+            page="last",
+            position_preference=PositionPreference.BOTTOM_RIGHT,
+        )
+        manager = MockBatchManager()
+
+        result = manager.sign_batch(
+            pdf_files=[pdf_path],
+            appearance=appearance,
+            template_override=template_name,
+            delay=0,
+        )
+
+        assert result.all_successful
+        output_path = result.results[0].output_path
+        assert output_path is not None and output_path.exists()
+        template = load_template(template_name)
+        assert template is not None
+        rect, info, _page_rect = _first_image_rect_and_info(output_path)
+        assert (info["width"], info["height"]) == (
+            _mm_to_px(template.width_mm),
+            _mm_to_px(template.height_mm),
+        )
+        assert rect.width / rect.height == pytest.approx(
+            template.width_mm / template.height_mm, rel=0.02
+        )
+
+    def test_mock_batch_template_uses_settings_when_override_absent(
+        self, temp_dir: Path, monkeypatch
+    ):
+        pdf_path = _create_pdf(temp_dir / "settings_template.pdf", 595, 842)
+        monkeypatch.setattr(
+            "pdfsigner.config.settings.get_settings",
+            lambda: SimpleNamespace(signature_template="minimal"),
+        )
+        manager = MockBatchManager()
+
+        result = manager.sign_batch(
+            files=[pdf_path],
+            visible=True,
+            page="last",
+            position="bottom_right",
+            delay=0,
+        )
+
+        assert result.all_successful
+        template = load_template("minimal")
+        assert template is not None
+        _rect, info, _page_rect = _first_image_rect_and_info(result.results[0].output_path)
+        assert (info["width"], info["height"]) == (
+            _mm_to_px(template.width_mm),
+            _mm_to_px(template.height_mm),
+        )
+
+    def test_mock_batch_delay_injectable(self, sample_pdf: Path, monkeypatch):
+        sleeps: list[float] = []
+        monkeypatch.setattr(
+            "pdfsigner.core.mock.mock_batch.time.sleep",
+            lambda seconds: sleeps.append(seconds),
+        )
+
+        manager = MockBatchManager(delay=0.25)
+        result = manager.sign_batch(files=[sample_pdf], visible=False)
+        assert result.all_successful
+        assert sleeps == [0.25]
+
+        sleeps.clear()
+        result = manager.sign_batch(files=[sample_pdf], visible=False, delay=0)
+        assert result.all_successful
+        assert sleeps == []
+
+    def test_mock_batch_invisible_copy_unchanged(self, temp_dir: Path):
+        pdf_path = _create_pdf(temp_dir / "invisible.pdf", 595, 842)
+        original_bytes = pdf_path.read_bytes()
+        appearance = SignatureAppearance(visible=False)
+        manager = MockBatchManager()
+
+        result = manager.sign_batch(
+            pdf_files=[pdf_path],
+            appearance=appearance,
+            template_override="minimal",
+            delay=0,
+        )
+
+        assert result.all_successful
+        output_path = result.results[0].output_path
+        assert output_path is not None and output_path.exists()
+        assert output_path.read_bytes() == original_bytes
+        with fitz.open(str(output_path)) as doc:
+            assert doc[0].get_images() == []
+
+    def test_mock_batch_magicmock_appearance_new_attributes_ignored(self, temp_dir: Path):
+        pdf_path = _create_pdf(temp_dir / "magicmock.pdf", 595, 842)
+        appearance = MagicMock()
+        appearance.visible = True
+        appearance.page = "last"
+        appearance.position_preference = PositionPreference.BOTTOM_RIGHT
+
+        manager = MockBatchManager()
+        result = manager.sign_batch(
+            pdf_files=[pdf_path],
+            appearance=appearance,
+            delay=0,
+        )
+
+        assert result.all_successful
+        output_path = result.results[0].output_path
+        assert output_path is not None and output_path.exists()

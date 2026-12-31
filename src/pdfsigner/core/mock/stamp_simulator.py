@@ -8,6 +8,7 @@ Now includes real QR code generation for demo purposes.
 """
 
 import io
+import math
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,6 +17,13 @@ import fitz  # PyMuPDF
 from loguru import logger
 from PIL import Image, ImageDraw, ImageFont
 
+from pdfsigner.core.pdf_analyzer.page_geometry import (
+    CustomPosition,
+    display_rect_to_pdf_box,
+    fit_stamp_in_box,
+    pdf_box_to_fitz_rect,
+    resolve_custom_display_rect,
+)
 from pdfsigner.core.stamp.qr_generator import QRData, generate_qr_image
 
 # Demo signer data for realistic simulation
@@ -42,8 +50,8 @@ def parse_page_spec(page_spec: str | int, total_pages: int) -> list[int]:
     Returns:
         List of 0-indexed page numbers
     """
-    if isinstance(page_spec, int):
-        return [min(page_spec, total_pages - 1)]
+    if isinstance(page_spec, int) and not isinstance(page_spec, bool):
+        return [min(max(page_spec, 0), total_pages - 1)]
 
     if page_spec == "last":
         return [total_pages - 1]
@@ -54,16 +62,19 @@ def parse_page_spec(page_spec: str | int, total_pages: int) -> list[int]:
     if page_spec == "all":
         return list(range(total_pages))
 
-    # Parse comma-separated list or ranges
+    # Parse comma-separated list or ranges (matches signature_field.get_pages_to_sign)
     try:
         pages: list[int] = []
         for part in str(page_spec).replace(" ", "").split(","):
+            if not part:
+                continue
             if "-" in part:
                 start, end = part.split("-", 1)
                 pages.extend(range(int(start) - 1, int(end)))
             else:
                 pages.append(int(part) - 1)
-        return [p for p in pages if 0 <= p < total_pages]
+        valid_pages = sorted({p for p in pages if 0 <= p < total_pages})
+        return valid_pages or [total_pages - 1]
     except ValueError:
         logger.warning(f"[DRY-RUN] Invalid page spec: {page_spec}, using last page")
         return [total_pages - 1]
@@ -264,6 +275,63 @@ def _calculate_demo_hash(pdf_path: Path) -> str:
     return hasher.hexdigest()
 
 
+def _render_template_stamp_for_dryrun(
+    template_name: str,
+    input_path: Path,
+) -> tuple[bytes, int, int, float, float] | None:
+    """Render a template with demo signer/org data for dry-run stamping.
+
+    Returns ``(png_bytes, image_width_px, image_height_px, width_pt, height_pt)``
+    or ``None`` if loading/rendering fails.
+    """
+    try:
+        from pdfsigner.core.signature import load_template
+        from pdfsigner.core.signer.pdf_signer import SignatureAppearance
+        from pdfsigner.core.signer.stamp_builder import render_template_stamp_image
+
+        template = load_template(template_name)
+        if template is None:
+            logger.warning(f"[DRY-RUN] Template not found: {template_name}")
+            return None
+
+        image = render_template_stamp_image(
+            template_name,
+            DEMO_SIGNER_NAME,
+            input_path,
+            SignatureAppearance(visible=True),
+            organization=DEMO_ORGANIZATION,
+        )
+        if image is None:
+            return None
+
+        img_bytes = io.BytesIO()
+        image.save(img_bytes, format="PNG")
+        width_pt = template.width_mm * 72 / 25.4
+        height_pt = template.height_mm * 72 / 25.4
+        return (
+            img_bytes.getvalue(),
+            image.width,
+            image.height,
+            width_pt,
+            height_pt,
+        )
+    except Exception as e:
+        logger.warning(f"[DRY-RUN] Could not render template '{template_name}': {e}")
+        return None
+
+
+def _validate_positive_pt(name: str, value: float | None) -> None:
+    if value is None:
+        return
+    if (
+        not isinstance(value, (int, float))
+        or isinstance(value, bool)
+        or not math.isfinite(float(value))
+        or float(value) <= 0
+    ):
+        raise ValueError(f"{name} must be positive and finite")
+
+
 def add_stamp_to_pdf(
     input_path: Path,
     output_path: Path,
@@ -271,6 +339,11 @@ def add_stamp_to_pdf(
     visible: bool = True,
     position: str = "bottom_right",
     qr_enabled: bool = False,
+    *,
+    custom_position: CustomPosition | None = None,
+    stamp_width_pt: float | None = None,
+    stamp_height_pt: float | None = None,
+    template_name: str | None = None,
 ) -> None:
     """
     Adds visual stamp to PDF in dry-run mode at 150 DPI quality.
@@ -287,12 +360,34 @@ def add_stamp_to_pdf(
         visible: Whether to add visible stamp
         position: Position preference (bottom_right, top_left, etc.)
         qr_enabled: Include QR verification code in stamp
+        custom_position: Normalized custom stamp center in display space
+        stamp_width_pt: Explicit stamp width in PDF points
+        stamp_height_pt: Explicit stamp height in PDF points
+        template_name: Name of a signature template to render instead of demo stamp
     """
     if not visible:
         # Just copy if no visible signature
         shutil.copy2(input_path, output_path)
         logger.info("[DRY-RUN] Invisible signature - copied without stamp")
         return
+
+    if position == "custom" and custom_position is None:
+        raise ValueError("custom_position is required when position is 'custom'")
+    if custom_position is not None and not isinstance(custom_position, CustomPosition):
+        raise TypeError("custom_position must be a CustomPosition")
+    _validate_positive_pt("stamp_width_pt", stamp_width_pt)
+    _validate_positive_pt("stamp_height_pt", stamp_height_pt)
+    if template_name == "":
+        template_name = None
+    if template_name is not None and not isinstance(template_name, str):
+        raise TypeError("template_name must be a string or None")
+
+    legacy_placement = (
+        custom_position is None
+        and stamp_width_pt is None
+        and stamp_height_pt is None
+        and template_name is None
+    )
 
     doc = fitz.open(input_path)
     try:
@@ -301,42 +396,111 @@ def add_stamp_to_pdf(
         # Calculate document hash for QR
         doc_hash = _calculate_demo_hash(input_path)
 
-        # Create stamp image at 150 DPI
-        stamp_image_bytes = _create_demo_stamp_image(
-            document_hash=doc_hash,
-            timestamp=timestamp,
-            qr_enabled=qr_enabled,
-            qr_position="left",  # QR on left side
-        )
-
-        # Determine stamp dimensions in PDF points (72 DPI)
-        # Our image is 150 DPI, so we scale down for PDF placement
+        # Legacy demo dimensions in PDF points (72 DPI)
         if qr_enabled:
             # 460x170 px at 150 DPI = ~3.07" x 1.13" = 221 x 82 points
-            stamp_width = 221
-            stamp_height = 82
+            legacy_width_pt = 221
+            legacy_height_pt = 82
         else:
             # 380x130 px at 150 DPI = ~2.53" x 0.87" = 182 x 63 points
-            stamp_width = 182
-            stamp_height = 63
+            legacy_width_pt = 182
+            legacy_height_pt = 63
+
+        template_result = None
+        if template_name:
+            template_result = _render_template_stamp_for_dryrun(template_name, input_path)
+
+        if template_result is not None:
+            (
+                stamp_image_bytes,
+                image_width_px,
+                image_height_px,
+                base_width_pt,
+                base_height_pt,
+            ) = template_result
+        else:
+            # Create demo stamp image at 150 DPI
+            stamp_image_bytes = _create_demo_stamp_image(
+                document_hash=doc_hash,
+                timestamp=timestamp,
+                qr_enabled=qr_enabled,
+                qr_position="left",  # QR on left side
+            )
+            image_width_px = STAMP_WIDTH_PX if qr_enabled else 380
+            image_height_px = STAMP_HEIGHT_PX if qr_enabled else 130
+            base_width_pt = float(legacy_width_pt)
+            base_height_pt = float(legacy_height_pt)
+
+        stamp_width = float(stamp_width_pt) if stamp_width_pt is not None else base_width_pt
+        stamp_height = float(stamp_height_pt) if stamp_height_pt is not None else base_height_pt
 
         pages_to_stamp = parse_page_spec(page_spec, len(doc))
 
         for page_num in pages_to_stamp:
-            if page_num < len(doc):
+            if 0 <= page_num < len(doc):
                 page = doc[page_num]
 
-                # Get stamp rectangle based on position preference
-                rect = get_stamp_rect(
-                    page.rect.width,
-                    page.rect.height,
-                    position,
-                    stamp_width=stamp_width,
-                    stamp_height=stamp_height,
-                )
+                if legacy_placement:
+                    # Legacy direct-call path: preserve previous rectangle sizing
+                    # and image insertion semantics.
+                    rect = get_stamp_rect(
+                        page.rect.width,
+                        page.rect.height,
+                        position,
+                        stamp_width=legacy_width_pt,
+                        stamp_height=legacy_height_pt,
+                    )
+                    page.insert_image(rect, stream=stamp_image_bytes)
+                    continue
 
-                # Insert the stamp image
-                page.insert_image(rect, stream=stamp_image_bytes)
+                if custom_position is not None:
+                    field_display_rect = resolve_custom_display_rect(
+                        custom_position,
+                        page.rect.width,
+                        page.rect.height,
+                        stamp_width,
+                        stamp_height,
+                    )
+                else:
+                    field_rect = get_stamp_rect(
+                        page.rect.width,
+                        page.rect.height,
+                        position,
+                        stamp_width=stamp_width,
+                        stamp_height=stamp_height,
+                    )
+                    field_display_rect = (
+                        field_rect.x0,
+                        field_rect.y0,
+                        field_rect.x1,
+                        field_rect.y1,
+                    )
+
+                if template_result is not None:
+                    fx0, fy0, fx1, fy1 = field_display_rect
+                    x_off, y_off, img_w, img_h = fit_stamp_in_box(
+                        float(image_width_px),
+                        float(image_height_px),
+                        fx1 - fx0,
+                        fy1 - fy0,
+                    )
+                    image_display_rect = (
+                        fx0 + x_off,
+                        fy0 + y_off,
+                        fx0 + x_off + img_w,
+                        fy0 + y_off + img_h,
+                    )
+                else:
+                    image_display_rect = field_display_rect
+
+                pdf_box = display_rect_to_pdf_box(page, image_display_rect)
+                fitz_rect = pdf_box_to_fitz_rect(page, pdf_box)
+                page.insert_image(
+                    fitz_rect,
+                    stream=stamp_image_bytes,
+                    keep_proportion=False,
+                    rotate=page.rotation,
+                )
 
         doc.save(output_path)
     finally:
