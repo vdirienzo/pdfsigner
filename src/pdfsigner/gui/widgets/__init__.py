@@ -1,12 +1,26 @@
-"""
-widgets - Reusable GTK4 widgets for PDFSigner
+"""Reusable PySide6 widgets for the PDFSigner GUI."""
 
-Author: Homero Thompson del Lago del Terror
+from .cert_selector import CertificateSelectorWidget, format_certificate_date
+from .file_list import (
+    EmptyStateWidget,
+    FileListWidget,
+    FileRowWidget,
+    extract_local_paths,
+)
+from .pdf_placement_view import (
+    PdfPlacementView,
+    image_from_rendered_page,
+    qimage_from_pil,
+)
 
-Custom widgets for the PDFSigner GUI.
-"""
-
-from pdfsigner.gui.widgets.cert_health_banner import CertHealthBanner
-from pdfsigner.gui.widgets.recent_files_popover import RecentFilesPopover
-
-__all__ = ["CertHealthBanner", "RecentFilesPopover"]
+__all__ = [
+    "CertificateSelectorWidget",
+    "EmptyStateWidget",
+    "FileListWidget",
+    "FileRowWidget",
+    "PdfPlacementView",
+    "extract_local_paths",
+    "format_certificate_date",
+    "image_from_rendered_page",
+    "qimage_from_pil",
+]

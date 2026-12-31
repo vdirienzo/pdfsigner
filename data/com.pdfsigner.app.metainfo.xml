@@ -15,7 +15,7 @@
   </developer>
 
   <description>
-    <p>PDFSigner is a GTK4 application for digitally signing PDF documents
+    <p>PDFSigner is a PySide6 (Qt 6) application for digitally signing PDF documents
     using USB cryptographic tokens (PKCS#11). Features include:</p>
     <ul>
       <li>PAdES-LTV signatures with TSA timestamp</li>
@@ -183,7 +183,7 @@
       <description>
         <p>Complete packaging system:</p>
         <ul>
-          <li>Flatpak with GNOME Platform 49</li>
+          <li>Flatpak with KDE Platform 6.9</li>
           <li>AppImage portable distribution</li>
           <li>Debian package (.deb)</li>
           <li>GitHub Actions release workflow</li>
@@ -208,7 +208,7 @@
   </releases>
 
   <requires>
-    <id>org.gnome.Platform</id>
+    <id>org.kde.Platform</id>
   </requires>
 
   <recommends>

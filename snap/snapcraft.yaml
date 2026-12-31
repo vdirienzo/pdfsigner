@@ -3,7 +3,7 @@ title: PDFSigner
 version: '1.0.1'
 summary: Sign PDF documents with USB cryptographic tokens
 description: |
-  PDFSigner is a GTK4 application for digitally signing PDF documents
+  PDFSigner is a PySide6 (Qt 6) application for digitally signing PDF documents
   using USB cryptographic tokens (PKCS#11).
 
   **Features:**
@@ -41,7 +41,7 @@ layout:
 
 apps:
   pdfsigner:
-    extensions: [gnome]
+    extensions: [kde-neon]
     command: bin/pdfsigner-gui
     desktop: share/applications/com.pdfsigner.app.desktop
     common-id: com.pdfsigner.app
@@ -56,7 +56,6 @@ apps:
     environment:
       PYTHONPATH: $SNAP/lib/python3.12/site-packages:$PYTHONPATH
       NSS_DEFAULT_DB_TYPE: sql
-      GTK_USE_PORTAL: "1"
 
   cli:
     command: bin/pdfsigner
@@ -92,6 +91,7 @@ parts:
       - babel
       - qrcode
       - pillow
+      - PySide6
     stage-packages:
       # NSS/PKCS#11 support
       - libnss3
@@ -102,11 +102,12 @@ parts:
       - opensc
       - opensc-pkcs11
       - libpcsclite1
-      # GObject introspection (GTK provided by gnome extension)
-      - gir1.2-gtk-4.0
-      - gir1.2-adw-1
-      - python3-gi
-      - python3-gi-cairo
+      # Qt XCB runtime libraries (Qt itself comes from the KDE extension)
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+      - libxcb-cursor0
+      - libegl1
+      - libgl1
       # Fonts
       - fonts-dejavu-core
     build-packages:
@@ -116,7 +117,6 @@ parts:
       - libffi-dev
       - libcairo2-dev
       - pkg-config
-      - libgirepository1.0-dev
     override-build: |
       craftctl default
       # Install desktop file

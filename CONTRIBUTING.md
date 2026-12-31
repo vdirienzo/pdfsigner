@@ -14,7 +14,7 @@ Thank you for your interest in contributing to PDFSigner! This document provides
 
 - Python 3.12+
 - [uv](https://docs.astral.sh/uv/) package manager
-- GTK4 and libadwaita development libraries (for GUI)
+- PySide6 (installed automatically by `uv sync`) — no GTK/libadwaita required
 - NSS tools (for token testing)
 
 ### Installation
@@ -158,8 +158,7 @@ pdfsigner/
 │   ├── cli/           # CLI commands
 │   ├── config/        # Settings
 │   ├── core/          # Core logic (signing, validation, token)
-│   ├── gui/           # GTK4 GUI
-│   └── ui/dialogs/    # Reusable dialogs
+│   └── gui/           # PySide6 desktop GUI (app, main_window, workers, widgets, dialogs)
 ├── tests/
 │   ├── unit/          # Unit tests
 │   └── integration/   # Integration tests

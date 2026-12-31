@@ -1,11 +1,14 @@
-"""
-GUI - Interfaz gráfica standalone para PDFSigner
+"""PDFSigner desktop GUI (PySide6, cross-platform).
 
-Autor: Homero Thompson del Lago del Terror
-
-Aplicación GTK4 independiente para firma de PDFs.
+The GUI is a thin presentation layer over the existing PDFSigner core.
+It never imports GTK/libadwaita and runs on Linux, macOS and Windows.
 """
 
-from pdfsigner.gui.app import PDFSignerApp
+__all__ = ["run_gui"]
 
-__all__ = ["PDFSignerApp"]
+
+def run_gui() -> int:
+    """Launch the PySide6 application (lazy import keeps package imports light)."""
+    from pdfsigner.gui.app import run_gui as _run_gui
+
+    return _run_gui()

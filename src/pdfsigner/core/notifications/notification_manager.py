@@ -10,16 +10,20 @@ Only shows notifications when the application window is not focused.
 import threading
 from pathlib import Path
 
-import gi
+from loguru import logger
 
-gi.require_version("Gtk", "4.0")
-gi.require_version("Adw", "1")
-from gi.repository import Gio  # noqa: E402
-from loguru import logger  # noqa: E402
+from pdfsigner.config.settings import get_settings
+from pdfsigner.core.certificate.health_status import CertificateHealth, HealthLevel
+from pdfsigner.i18n import _
 
-from pdfsigner.config.settings import get_settings  # noqa: E402
-from pdfsigner.core.certificate.health_status import CertificateHealth, HealthLevel  # noqa: E402
-from pdfsigner.i18n import _  # noqa: E402
+try:  # Optional GTK integration (the PySide6 GUI has its own notifications)
+    import gi
+
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Adw", "1")
+    from gi.repository import Gio
+except Exception:  # pragma: no cover - exercised on machines without PyGObject
+    Gio = None  # type: ignore[assignment]
 
 
 class NotificationManager:
@@ -72,6 +76,9 @@ class NotificationManager:
             settings = get_settings()
             if not settings.system_notifications_enabled:
                 return False
+
+            if Gio is None:
+                return True
 
             # Check if window is active
             app = Gio.Application.get_default()

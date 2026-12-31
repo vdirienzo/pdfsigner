@@ -6,9 +6,9 @@
 # Run: flatpak run com.pdfsigner.app
 
 app-id: com.pdfsigner.app
-runtime: org.gnome.Platform
-runtime-version: '49'
-sdk: org.gnome.Sdk
+runtime: org.kde.Platform
+runtime-version: '6.9'
+sdk: org.kde.Sdk
 command: pdfsigner-gui
 
 finish-args:
@@ -53,7 +53,7 @@ modules:
       # Install build backend and dependencies
       - pip3 install --prefix=${FLATPAK_DEST} --no-cache-dir
           hatchling pyhanko[pkcs11] python-pkcs11 pymupdf pydantic-settings
-          loguru cryptography certifi urllib3 babel qrcode pillow
+          loguru cryptography certifi urllib3 babel qrcode pillow PySide6
 
       # Install the application itself
       - pip3 install --prefix=${FLATPAK_DEST} --no-deps .

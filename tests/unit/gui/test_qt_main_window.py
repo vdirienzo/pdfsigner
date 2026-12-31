@@ -1,0 +1,1447 @@
+"""Tests for the PySide6 MainWindow workflows (offscreen)."""
+
+from __future__ import annotations
+
+import threading
+import time
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import fitz
+import pytest
+from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+from PySide6.QtGui import QCloseEvent, QDropEvent, QKeySequence
+from PySide6.QtWidgets import (
+    QDialog,
+    QFrame,
+    QMessageBox,
+    QPushButton,
+    QSizePolicy,
+    QToolBar,
+    QToolButton,
+)
+
+from pdfsigner.config.settings import Settings
+from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
+from pdfsigner.core.signer.pdf_signer import SignatureAppearance
+from pdfsigner.core.token.pin_cache import clear_global_cache, get_pin_cache
+from pdfsigner.core.validator.pdf_validator import ValidationResult
+from pdfsigner.gui.dialogs.progress_dialog import ProgressDialog
+from pdfsigner.gui.models import CertificateChoice
+from pdfsigner.gui.recent_files import RecentFilesStore
+from pdfsigner.gui.signature_options import SignatureOptionsResult
+from pdfsigner.gui.widgets.job_panel import JobPanel
+
+pytestmark = pytest.mark.gui
+
+
+def _make_pdf(path: Path, pages: int = 1) -> Path:
+    doc = fitz.open()
+    for index in range(pages):
+        page = doc.new_page(width=400, height=600)
+        page.insert_text((72, 72), f"PDF page {index + 1}")
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def _wait_until(qapp, predicate, timeout: float = 6.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        qapp.processEvents()
+        if predicate():
+            return True
+        time.sleep(0.015)
+    qapp.processEvents()
+    return bool(predicate())
+
+
+def _fake_certificates() -> list[CertificateChoice]:
+    future = "2030-01-01T00:00:00+00:00"
+    past = "2024-01-01T00:00:00+00:00"
+    return [
+        CertificateChoice(
+            label="Test Signer",
+            display_name="Test Signer",
+            subject="CN=Test Signer,O=PDFSigner Tests",
+            issuer="CN=Test CA,O=PDFSigner Tests",
+            serial_number="ABC123",
+            not_before=past,
+            not_after=future,
+            pkcs11_id=b"TEST-CERT-ID",
+            days_until_expiry=365,
+        ),
+        CertificateChoice(
+            label="Second Signer",
+            display_name="Second Signer",
+            subject="CN=Second Signer,O=PDFSigner Tests",
+            issuer="CN=Test CA,O=PDFSigner Tests",
+            serial_number="DEF456",
+            not_before=past,
+            not_after=future,
+            pkcs11_id=b"SECOND-ID",
+            days_until_expiry=30,
+            is_expiring_soon=True,
+        ),
+    ]
+
+
+@pytest.fixture
+def gui_env(qapp, tmp_path, monkeypatch):
+    """Isolated dry-run settings, fast core mocks and recent store."""
+    nss_dir = tmp_path / ".nss"
+    nss_dir.mkdir()
+    settings = Settings(
+        nss_db_path=nss_dir,
+        dry_run=True,
+        recent_files_enabled=False,
+        pin_cache_enabled=False,
+        system_notifications_enabled=False,
+        log_level="WARNING",
+        theme="light",
+        signature_template="default",
+    )
+    monkeypatch.setattr("pdfsigner.config.settings._settings", settings)
+    monkeypatch.setattr(
+        "pdfsigner.gui.workers.load_certificates",
+        lambda **kwargs: _fake_certificates(),
+    )
+    store = RecentFilesStore(path=tmp_path / "recent.json")
+    monkeypatch.setattr("pdfsigner.gui.main_window.get_recent_files_store", lambda: store)
+    monkeypatch.setattr(
+        "pdfsigner.gui.main_window.QMessageBox.critical",
+        lambda *args, **kwargs: QMessageBox.StandardButton.Ok,
+    )
+    return settings, store, qapp
+
+
+@pytest.fixture
+def make_window(gui_env):
+    created = []
+
+    def _factory(initial_files=None):
+        from pdfsigner.gui.main_window import MainWindow
+
+        window = MainWindow(initial_files=initial_files)
+        created.append(window)
+        _wait_until(
+            gui_env[2],
+            lambda: not window._cert_loading
+            and window.cert_selector.selected_certificate() is not None,
+        )
+        return window
+
+    yield _factory
+    for window in created:
+        window.close()
+        window.deleteLater()
+        gui_env[2].processEvents()
+
+
+class TestJobPanel:
+    def test_initial_idle_state(self, qapp):
+        panel = JobPanel()
+        try:
+            assert panel.objectName() == "jobPanel"
+            assert panel.status == "idle"
+            assert panel.busy is False
+            assert panel.property("status") == "idle"
+            assert panel.progress_bar.isHidden()
+            assert panel.cancel_button.isHidden()
+            assert panel.open_folder_button.isHidden()
+            assert panel.dismiss_button.isHidden()
+            assert panel.message_label.text()
+            assert panel.accessibleName()
+            assert panel.accessibleDescription()
+            assert panel.progress_bar.accessibleName()
+            assert panel.cancel_button.accessibleName()
+            assert panel.open_folder_button.accessibleName()
+            assert panel.dismiss_button.accessibleName()
+            assert not panel.cancel_button.icon().isNull()
+            assert not panel.open_folder_button.icon().isNull()
+            assert not panel.dismiss_button.icon().isNull()
+        finally:
+            panel.deleteLater()
+
+    def test_show_idle_uses_custom_hint_and_reset_clears(self, qapp):
+        panel = JobPanel()
+        try:
+            panel.show_idle("Add PDF files to get started.")
+            assert panel.status == "idle"
+            assert panel.message_label.text() == "Add PDF files to get started."
+            assert panel.title_label.text()
+            panel.start("Signing 2 file(s)", 2)
+            panel.reset()
+            assert panel.status == "idle"
+            assert panel.busy is False
+            assert panel.progress_bar.isHidden()
+            assert panel.cancel_button.isHidden()
+            assert panel.open_folder_button.isHidden()
+            assert panel.dismiss_button.isHidden()
+            assert panel.property("status") == "idle"
+        finally:
+            panel.deleteLater()
+
+    def test_busy_progress_and_cancel_signal(self, qapp):
+        panel = JobPanel()
+        try:
+            cancelled: list[bool] = []
+            panel.cancel_requested.connect(lambda: cancelled.append(True))
+            panel.start("Signing 3 file(s)", 3)
+            assert panel.status == "busy"
+            assert panel.busy is True
+            assert panel.property("status") == "busy"
+            assert panel.title_label.text() == "Signing 3 file(s)"
+            assert not panel.progress_bar.isHidden()
+            assert panel.progress_bar.value() == 0
+            assert not panel.cancel_button.isHidden()
+            assert panel.cancel_button.isEnabled()
+            assert panel.open_folder_button.isHidden()
+            assert panel.dismiss_button.isHidden()
+
+            panel.set_progress(45, "Signing: contract.pdf")
+            assert panel.progress_bar.value() == 45
+            assert panel.message_label.text() == "Signing: contract.pdf"
+            panel.set_progress(-10)
+            assert panel.progress_bar.value() == 0
+            panel.set_progress(250)
+            assert panel.progress_bar.value() == 100
+
+            panel.cancel_button.click()
+            assert cancelled == [True]
+        finally:
+            panel.deleteLater()
+
+    def test_start_without_cancel_hides_cancel_and_ignores_click(self, qapp):
+        panel = JobPanel()
+        try:
+            cancelled: list[bool] = []
+            panel.cancel_requested.connect(lambda: cancelled.append(True))
+            panel.start("Validating 2 file(s)", 2, cancellable=False)
+            assert panel.busy is True
+            assert panel.status == "busy"
+            assert panel.cancel_button.isHidden()
+            panel._on_cancel_clicked()
+            assert cancelled == []
+            assert panel.cancel_button.isEnabled()
+
+            panel.start("Signing 2 file(s)", 2)
+            assert not panel.cancel_button.isHidden()
+            panel.cancel_button.click()
+            assert cancelled == [True]
+            assert not panel.cancel_button.isEnabled()
+        finally:
+            panel.deleteLater()
+
+    def test_finish_states_and_signals(self, qapp, tmp_path):
+        panel = JobPanel()
+        try:
+            opened: list[object] = []
+            dismissed: list[bool] = []
+            panel.open_folder_requested.connect(opened.append)
+            panel.dismissed.connect(lambda: dismissed.append(True))
+
+            panel.start("Signing 1 file(s)", 1)
+            panel.set_progress(100)
+            panel.finish("success", "Signed 1 file(s) successfully", folder=tmp_path, status="done")
+            assert panel.busy is False
+            assert panel.status == "done"
+            assert panel.property("status") == "success"
+            assert panel.message_label.text() == "Signed 1 file(s) successfully"
+            assert not panel.open_folder_button.isHidden()
+            assert not panel.dismiss_button.isHidden()
+            assert panel.cancel_button.isHidden()
+            assert panel.progress_bar.isHidden()
+            panel.open_folder_button.click()
+            assert opened == [tmp_path]
+            panel.dismiss_button.click()
+            assert dismissed == [True]
+
+            panel.finish("warning", "Signing cancelled", status="cancelled")
+            assert panel.status == "cancelled"
+            assert panel.property("status") == "warning"
+            assert panel.open_folder_button.isHidden()
+            assert not panel.dismiss_button.isHidden()
+
+            panel.finish("error", "Signed 0 of 1 file(s); 1 failed", status="failed")
+            assert panel.status == "failed"
+            assert panel.property("status") == "error"
+            assert panel.open_folder_button.isHidden()
+
+            panel.finish("info", "Validation complete: no signatures found")
+            assert panel.status == "done"
+            assert panel.property("status") == "info"
+            assert panel.open_folder_button.isHidden()
+        finally:
+            panel.deleteLater()
+
+    def test_finish_rejects_unknown_tone(self, qapp):
+        panel = JobPanel()
+        try:
+            with pytest.raises(ValueError):
+                panel.finish("purple", "Nope")
+        finally:
+            panel.deleteLater()
+
+
+class TestMainWindowStructure:
+    def test_window_and_core_widgets_exist(self, make_window):
+        window = make_window()
+        assert window.windowTitle() == "PDFSigner"
+        assert window.file_list is not None
+        assert window.cert_selector is not None
+        assert window.sign_button is not None
+        assert window.validate_button is not None
+        assert window.info_label is not None
+        assert window.progress_bar is window.job_panel.progress_bar
+        assert window.rail_panel is not None
+        assert window.job_panel is not None
+        assert not window.dry_run_badge.isHidden()
+
+    def test_menu_actions_and_shortcuts(self, make_window):
+        window = make_window()
+        assert window.open_action.shortcut() == QKeySequence("Ctrl+O")
+        assert window.sign_action.shortcut() == QKeySequence("Ctrl+S")
+        assert window.validate_action.shortcut() == QKeySequence("Ctrl+Shift+V")
+        assert window.refresh_action.shortcut() == QKeySequence("F5")
+        assert window.settings_action.shortcut() == QKeySequence("Ctrl+,")
+        assert window.shortcuts_action.shortcut() == QKeySequence("Ctrl+?")
+        assert window.help_action.shortcut() == QKeySequence("F1")
+        assert window.quit_action.shortcut() == QKeySequence("Ctrl+Q")
+        clear_shortcuts = [seq.toString() for seq in window.clear_action.shortcuts()]
+        assert "Ctrl+L" in clear_shortcuts
+        assert "Del" not in clear_shortcuts
+        assert "Delete" not in clear_shortcuts
+        menu_titles = [action.text().replace("&", "") for action in window.menuBar().actions()]
+        assert "File" in menu_titles
+        assert "Edit" in menu_titles
+        assert "Signatures" in menu_titles
+        assert "Help" in menu_titles
+        assert window.recent_menu is not None
+        for action in (
+            window.open_action,
+            window.sign_action,
+            window.validate_action,
+            window.refresh_action,
+            window.settings_action,
+            window.help_action,
+        ):
+            assert not action.icon().isNull()
+
+    def test_buttons_disabled_without_files(self, make_window):
+        window = make_window()
+        assert window.file_list.get_file_count() == 0
+        assert not window.sign_button.isEnabled()
+        assert not window.validate_button.isEnabled()
+        assert not window.sign_action.isEnabled()
+        assert not window.validate_action.isEnabled()
+        assert window.info_label.text() == "Drag PDF files here"
+        assert window.job_panel.status == "idle"
+        assert window.job_panel.message_label.text() == "Add PDF files to get started."
+
+    def test_accessibility_names(self, make_window):
+        window = make_window()
+        assert window.file_list.accessibleName()
+        assert window.cert_selector.accessibleName()
+        assert window.sign_button.accessibleName() or window.sign_button.text()
+        assert window.open_action.text()
+        for control in (
+            window.add_button,
+            window.clear_button,
+            window.sign_button,
+            window.validate_button,
+            window.file_panel,
+            window.rail_panel,
+            window.job_panel,
+            window.toast,
+            window.refresh_header_button,
+            window.settings_header_button,
+            window.help_header_button,
+        ):
+            assert control.accessibleName()
+            assert control.accessibleDescription()
+
+    def test_two_pane_signing_desk_layout(self, make_window, qapp):
+        window = make_window()
+        assert window.findChild(QFrame, "filePanel") is window.file_panel
+        assert window.findChild(QFrame, "railPanel") is window.rail_panel
+        assert window.file_panel.objectName() == "filePanel"
+        assert window.rail_panel.objectName() == "railPanel"
+        assert window.brand_tile.objectName() == "brandTile"
+        assert not window.brand_tile.pixmap().isNull()
+        assert window.title_label.objectName() == "wordmark"
+        assert window.title_label.text() == "PDFSigner"
+        assert window.subtitle_label.text()
+        assert window.findChild(QToolBar) is None
+        assert window.rail_panel.isAncestorOf(window.job_panel)
+        assert window.rail_panel.isAncestorOf(window.progress_bar)
+        assert window.rail_panel.isAncestorOf(window.cert_selector)
+        assert window.rail_panel.isAncestorOf(window.validate_button)
+        assert window.rail_panel.isAncestorOf(window.sign_button)
+        assert window.rail_panel.isAncestorOf(window.status_label)
+        assert not window.statusBar().isAncestorOf(window.progress_bar)
+        assert window.progress_bar.isHidden()
+        assert 300 <= window.rail_panel.minimumWidth() <= 340
+        assert window.rail_panel.minimumWidth() == window.rail_panel.maximumWidth()
+        assert window.sign_button.minimumHeight() >= 42
+        assert window.sign_button.objectName() == "primaryButton"
+        assert window.sign_button.property("role") == "sign"
+        assert not window.sign_button.icon().isNull()
+        assert not window.validate_button.icon().isNull()
+        assert window.validate_button.objectName() != "primaryButton"
+        for button in (
+            window.refresh_header_button,
+            window.settings_header_button,
+            window.help_header_button,
+        ):
+            assert isinstance(button, QToolButton)
+            assert button.objectName() == "iconButton"
+            assert not button.icon().isNull()
+            assert button.accessibleName()
+        assert not window.add_button.icon().isNull()
+        assert not window.clear_button.icon().isNull()
+
+        window.resize(1120, 740)
+        window.show()
+        qapp.processEvents()
+        assert window.file_panel.geometry().right() < window.rail_panel.geometry().left()
+        assert window.file_panel.width() > window.rail_panel.width()
+
+    def test_header_has_no_duplicate_open_action_button(self, make_window):
+        window = make_window()
+        assert not hasattr(window, "open_header_button")
+        header = window.findChild(QFrame, "pageHeader")
+        assert header is not None
+        header_buttons = header.findChildren(QToolButton, "iconButton")
+        assert len(header_buttons) == 3
+        for button in header_buttons:
+            assert "Open PDFs" not in button.toolTip()
+            assert button.accessibleName() not in ("Open PDF files", "Add PDF files")
+        open_buttons = [
+            button for button in window.findChildren(QPushButton) if button.text() == "Add PDFs…"
+        ]
+        assert open_buttons == [window.add_button]
+        file_menu = next(
+            action.menu()
+            for action in window.menuBar().actions()
+            if action.text().replace("&", "") == "File"
+        )
+        assert window.open_action in file_menu.actions()
+        assert window.open_action.shortcut() == QKeySequence("Ctrl+O")
+
+    def test_responsive_minimum_and_default_size(self, make_window):
+        window = make_window()
+        assert window.minimumWidth() >= 820
+        assert window.minimumHeight() >= 560
+        assert window.width() >= 1000
+        assert window.height() >= 680
+        assert window.file_panel.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Expanding
+
+
+class TestMainWindowFiles:
+    def test_add_files_filters_dedupes_and_updates_info(self, make_window, tmp_path):
+        window = make_window()
+        pdf1 = _make_pdf(tmp_path / "one.pdf")
+        pdf2 = _make_pdf(tmp_path / "two.PDF")
+        txt = tmp_path / "notes.txt"
+        txt.write_text("not a pdf")
+        folder = tmp_path / "folder"
+        folder.mkdir()
+        pdf3 = _make_pdf(folder / "three.pdf")
+        nested = folder / "nested"
+        nested.mkdir()
+        _make_pdf(nested / "four.pdf")
+
+        window.add_files([str(pdf1), str(pdf2), str(txt), str(folder), str(pdf1)])
+        assert window.file_list.get_files() == [pdf1, pdf2, pdf3]
+        assert window.file_list.get_file_count() == 3
+        assert "3 file(s) selected" in window.info_label.text()
+        assert window.sign_button.isEnabled()
+        assert window.validate_button.isEnabled()
+
+        window.file_list.remove_file(pdf2)
+        assert window.file_list.get_files() == [pdf1, pdf3]
+        assert "2 file(s) selected" in window.info_label.text()
+
+        window.clear_files()
+        assert window.file_list.get_file_count() == 0
+        assert window.info_label.text() == "Drag PDF files here"
+
+    def test_files_dropped_signal_adds_files(self, make_window, tmp_path, qapp):
+        window = make_window()
+        pdf = _make_pdf(tmp_path / "drop.pdf")
+        window.file_list.files_dropped.emit([str(pdf)])
+        qapp.processEvents()
+        assert window.file_list.get_files() == [pdf]
+
+    def test_recent_menu_reflects_store(self, make_window, gui_env, tmp_path):
+        settings, store, qapp = gui_env
+        settings.recent_files_enabled = True
+        pdf = _make_pdf(tmp_path / "recent.pdf")
+        store.add_file(pdf)
+        window = make_window()
+        window._refresh_recent_menu()
+        labels = [action.text() for action in window.recent_menu.actions()]
+        assert any("recent.pdf" in label for label in labels)
+        window._clear_recent_files()
+        assert store.get_recent() == []
+        assert window.toast.message_label.text() == "Recent files cleared"
+        assert window.toast.property("tone") == "info"
+
+    def test_idle_job_panel_hint_updates_for_files_certificate_and_dry_run(
+        self, make_window, tmp_path
+    ):
+        window = make_window()
+        assert window.job_panel.status == "idle"
+        assert window.job_panel.message_label.text() == "Add PDF files to get started."
+
+        pdf = _make_pdf(tmp_path / "summary.pdf")
+        window.add_files([str(pdf)])
+        assert window.job_panel.message_label.text() == "Simulation mode · 1 file(s) ready."
+
+        updated = Settings(
+            nss_db_path=window.settings.nss_db_path,
+            dry_run=False,
+            recent_files_enabled=False,
+            pin_cache_enabled=False,
+            system_notifications_enabled=False,
+            log_level="WARNING",
+            theme="light",
+            signature_template="default",
+        )
+        window._on_settings_saved(updated)
+        assert window.job_panel.message_label.text() == "Ready to sign 1 file(s) with Test Signer."
+
+        window.cert_selector.set_empty_state("No certificate loaded")
+        assert (
+            window.job_panel.message_label.text() == "1 file(s) ready · load a certificate to sign."
+        )
+
+        window.clear_files()
+        assert window.job_panel.message_label.text() == "Add PDF files to get started."
+
+    def test_dismissing_job_result_restores_idle_hint(self, make_window, tmp_path):
+        window = make_window()
+        pdf = _make_pdf(tmp_path / "dismiss.pdf")
+        window.add_files([str(pdf)])
+        window.job_panel.finish("success", "Signed 1 file(s) successfully", folder=tmp_path)
+        assert window.job_panel.status == "done"
+        window.job_panel.dismiss_button.click()
+        assert window.job_panel.status == "idle"
+        assert window.job_panel.message_label.text() == "Simulation mode · 1 file(s) ready."
+
+    def test_toast_confirms_file_add_and_clear(self, make_window, tmp_path):
+        window = make_window()
+        pdf = _make_pdf(tmp_path / "toast.pdf")
+        window.add_files([str(pdf)])
+        assert window.toast.isHidden() is False
+        assert window.toast.message_label.text() == "1 file(s) added"
+        assert window.toast.property("tone") == "success"
+
+        window.clear_files()
+        assert window.toast.message_label.text() == "File list cleared"
+        assert window.toast.property("tone") == "info"
+
+    def test_only_integrated_add_button_opens_file_chooser(self, make_window, monkeypatch):
+        window = make_window()
+        calls = []
+        monkeypatch.setattr(
+            "pdfsigner.gui.main_window.QFileDialog.getOpenFileNames",
+            lambda *args, **kwargs: calls.append(True) or ([], ""),
+        )
+        assert window.add_button.text() == "Add PDFs…"
+        window.add_button.click()
+        assert calls == [True]
+        assert window.file_list.empty_state.findChildren(QPushButton) == []
+        assert not hasattr(window.file_list.empty_state, "add_button")
+        assert not hasattr(window.file_list, "add_requested")
+        window.open_action.trigger()
+        assert calls == [True, True]
+
+
+class TestMainWindowCertificates:
+    def test_dry_run_certificates_loaded_in_background(self, make_window):
+        window = make_window()
+        assert not window._cert_loading
+        assert window.cert_selector.combo.count() == 2
+        selected = window.cert_selector.selected_certificate()
+        assert selected is not None
+        assert selected.display_name == "Test Signer"
+
+    def test_certificate_failure_surfaces_error_state(self, make_window, monkeypatch):
+        window = make_window()
+        errors = []
+        monkeypatch.setattr(
+            "pdfsigner.gui.main_window.QMessageBox.critical",
+            lambda parent, title, message: errors.append((title, message)),
+        )
+        window._cert_load_silent = False
+        window._pending_sign = (MagicMock(), "2468")
+        window._session_pin = "2468"
+        window._on_certificates_failed("USB token not detected. Check the connection.")
+        assert window.cert_selector.combo.count() == 0
+        assert "USB token not detected" in window.cert_selector.details_label.text()
+        assert errors and errors[0][0] == "Token error"
+        assert not window._cert_loading
+        assert window._pending_sign is None
+        assert window._session_pin is None
+
+
+class TestMainWindowSigning:
+    def test_dry_run_signing_end_to_end(self, make_window, gui_env, tmp_path, monkeypatch):
+        settings, _store, qapp = gui_env
+        window = make_window()
+        pdf = _make_pdf(tmp_path / "contract.pdf")
+        window.add_files([str(pdf)])
+        assert window.cert_selector.selected_certificate() is not None
+
+        class FastMockBatchManager:
+            def __init__(self, *args, **kwargs):
+                from pdfsigner.core.mock import MockBatchManager
+
+                self._inner = MockBatchManager(*args, **kwargs)
+
+            def sign_batch(self, **kwargs):
+                kwargs_with_delay = dict(kwargs)
+                self._inner.delay = 0.0
+                return self._inner.sign_batch(**kwargs_with_delay)
+
+        monkeypatch.setattr("pdfsigner.gui.services.MockBatchManager", FastMockBatchManager)
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", lambda *a, **k: "1234")
+
+        appearance = SignatureAppearance(
+            visible=True,
+            page="last",
+            position_preference=PositionPreference.BOTTOM_RIGHT,
+        )
+        result = SignatureOptionsResult(
+            appearance=appearance,
+            template="default",
+            metadata={"reason": "Approval", "location": "", "contact_info": ""},
+        )
+
+        class FakeOptionsDialog:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def exec(self):
+                return QDialog.DialogCode.Accepted
+
+            def get_result(self):
+                return result
+
+        monkeypatch.setattr("pdfsigner.gui.main_window.SignatureOptionsDialog", FakeOptionsDialog)
+        opened_urls: list[QUrl] = []
+        monkeypatch.setattr(
+            "pdfsigner.gui.main_window.QDesktopServices.openUrl",
+            lambda url: opened_urls.append(url) or True,
+        )
+        window.sign_files()
+        assert _wait_until(
+            qapp,
+            lambda: not window._signing_active
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=8.0,
+        )
+        output = tmp_path / "contract_signed.pdf"
+        assert output.exists()
+        assert window.file_list.get_status(pdf) == "signed"
+        assert "Saved as contract_signed.pdf" in window.file_list.get_message(pdf)
+        assert window.findChild(ProgressDialog) is None
+        assert not hasattr(window, "_progress_dialog")
+        assert window.job_panel.status == "done"
+        assert window.job_panel.busy is False
+        assert window.job_panel.message_label.text() == "Signed 1 file(s) successfully"
+        assert not window.job_panel.open_folder_button.isHidden()
+        assert window.job_panel.cancel_button.isHidden()
+        assert window.job_panel.progress_bar.isHidden()
+        window.job_panel.open_folder_button.click()
+        assert opened_urls == [QUrl.fromLocalFile(str(tmp_path))]
+
+    def test_signing_failure_shows_error_and_marks_rows(
+        self, make_window, gui_env, tmp_path, monkeypatch
+    ):
+        settings, _store, qapp = gui_env
+        window = make_window()
+        pdf = _make_pdf(tmp_path / "failure.pdf")
+        window.add_files([str(pdf)])
+        errors = []
+        monkeypatch.setattr(
+            "pdfsigner.gui.main_window.QMessageBox.critical",
+            lambda parent, title, message: errors.append((title, message)),
+        )
+        monkeypatch.setattr(
+            "pdfsigner.gui.workers.sign_files",
+            lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("Incorrect PIN")),
+        )
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", lambda *a, **k: "0000")
+
+        appearance = SignatureAppearance(visible=False)
+        result = SignatureOptionsResult(
+            appearance=appearance,
+            template="",
+            metadata={"reason": "", "location": "", "contact_info": ""},
+        )
+
+        class FakeOptionsDialog:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def exec(self):
+                return QDialog.DialogCode.Accepted
+
+            def get_result(self):
+                return result
+
+        monkeypatch.setattr("pdfsigner.gui.main_window.SignatureOptionsDialog", FakeOptionsDialog)
+        window.sign_files()
+        assert _wait_until(
+            qapp,
+            lambda: not window._signing_active
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=5.0,
+        )
+        assert window.file_list.get_status(pdf) == "error"
+        assert errors
+        assert errors[0][0] == "Token error"
+        assert "Incorrect PIN" in errors[0][1]
+        assert window.findChild(ProgressDialog) is None
+        assert window.job_panel.busy is False
+        assert window.job_panel.status == "failed"
+        assert window.job_panel.property("status") == "error"
+        assert "Incorrect PIN" in window.job_panel.message_label.text()
+        assert window.job_panel.open_folder_button.isHidden()
+        assert not window.job_panel.dismiss_button.isHidden()
+
+    def test_cancel_sets_worker_cancel_event(self, make_window):
+        window = make_window()
+        window.job_panel.start("Signing 1 file(s)", 1)
+        window._session_pin = "1234"
+        fake_worker = MagicMock()
+        window._sign_worker = fake_worker
+        window._on_cancel_signing()
+        fake_worker.cancel.assert_called_once()
+        assert window._session_pin is None
+        assert "Cancelling" in window.job_panel.message_label.text()
+        assert not window.job_panel.cancel_button.isEnabled()
+        window._sign_worker = None
+
+    def test_cancel_button_click_cancels_active_worker(self, make_window):
+        window = make_window()
+        window.job_panel.start("Signing 1 file(s)", 1)
+        fake_worker = MagicMock()
+        window._sign_worker = fake_worker
+        window.job_panel.cancel_button.click()
+        fake_worker.cancel.assert_called_once()
+        window._sign_worker = None
+
+    def test_signing_with_empty_list_is_noop(self, make_window):
+        window = make_window()
+        window.sign_files()
+        assert "No PDF" in window.statusBar().currentMessage()
+
+    def test_signing_uses_inline_job_panel_instead_of_modal_progress(
+        self, make_window, gui_env, tmp_path, monkeypatch
+    ):
+        settings, _store, qapp = gui_env
+        window = make_window()
+        pdf = _make_pdf(tmp_path / "inline.pdf")
+        window.add_files([str(pdf)])
+        started = threading.Event()
+        release = threading.Event()
+
+        def fake_sign(request, *, progress_callback=None, cancel_event=None):
+            from pdfsigner.gui.models import ProgressInfo, SignFileResult, SignOutcome
+
+            if progress_callback is not None:
+                progress_callback(
+                    ProgressInfo(
+                        total=1,
+                        completed=0,
+                        failed=0,
+                        current_file=pdf.name,
+                        current_path=pdf,
+                        percentage=50.0,
+                        status="processing",
+                    )
+                )
+            started.set()
+            release.wait(3.0)
+            return SignOutcome(
+                total=1,
+                successful=1,
+                failed=0,
+                results=[
+                    SignFileResult(
+                        success=True,
+                        input_path=pdf,
+                        output_path=tmp_path / "inline_signed.pdf",
+                    )
+                ],
+                dry_run=True,
+            )
+
+        monkeypatch.setattr("pdfsigner.gui.workers.sign_files", fake_sign)
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", lambda *a, **k: "1234")
+        self._patch_options(monkeypatch)
+
+        window.sign_files()
+        assert _wait_until(qapp, lambda: started.is_set() and window.job_panel.busy)
+        qapp.processEvents()
+        assert window.findChild(ProgressDialog) is None
+        assert window.job_panel.status == "busy"
+        assert "Signing" in window.job_panel.title_label.text()
+        assert not window.job_panel.progress_bar.isHidden()
+        assert window.job_panel.progress_bar.value() == 50
+        assert not window.job_panel.cancel_button.isHidden()
+        assert window.job_panel.open_folder_button.isHidden()
+        release.set()
+        assert _wait_until(
+            qapp,
+            lambda: not window._signing_active
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=6.0,
+        )
+        assert window.job_panel.busy is False
+        assert window.job_panel.status == "done"
+
+    @staticmethod
+    def _patch_options(monkeypatch):
+        appearance = SignatureAppearance(visible=False)
+        result = SignatureOptionsResult(
+            appearance=appearance,
+            template="",
+            metadata={"reason": "", "location": "", "contact_info": ""},
+        )
+
+        class FakeOptionsDialog:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def exec(self):
+                return QDialog.DialogCode.Accepted
+
+            def get_result(self):
+                return result
+
+        monkeypatch.setattr("pdfsigner.gui.main_window.SignatureOptionsDialog", FakeOptionsDialog)
+        return result
+
+    def test_reuses_session_pin_in_memory(self, make_window, monkeypatch):
+        window = make_window()
+        spy = MagicMock(return_value="9999")
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", spy)
+        window._session_pin = "2468"
+        assert window._request_signing_pin() == "2468"
+        spy.assert_not_called()
+        assert window._session_pin == "2468"
+
+    def test_sign_files_ignored_while_certificates_loading(self, make_window):
+        window = make_window()
+        pending = (MagicMock(), "2468")
+        window._cert_loading = True
+        window._pending_sign = pending
+        window._session_pin = "2468"
+        try:
+            window.sign_files()
+            assert "still loading" in window.statusBar().currentMessage().lower()
+            assert window._pending_sign is pending
+            assert window._session_pin == "2468"
+        finally:
+            window._cert_loading = False
+            window._pending_sign = None
+            window._session_pin = None
+
+    def test_clear_files_aborts_pending_sign_and_clears_session_pin(
+        self, make_window, monkeypatch, tmp_path
+    ):
+        window = make_window()
+        pdf = _make_pdf(tmp_path / "pending.pdf")
+        window.add_files([str(pdf)])
+        window.cert_selector.set_certificates([])
+        window.settings.dry_run = False
+        spy_pin = MagicMock(return_value="2468")
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", spy_pin)
+        window._start_certificate_load = MagicMock()  # type: ignore[method-assign]
+        self._patch_options(monkeypatch)
+        sign_spy = MagicMock()
+        monkeypatch.setattr("pdfsigner.gui.workers.sign_files", sign_spy)
+        window.sign_files()
+        assert window._pending_sign is not None
+        assert window._session_pin == "2468"
+        assert window._start_certificate_load.call_count == 1
+
+        window.clear_files()
+        assert window._pending_sign is None
+        assert window._session_pin is None
+
+        window._on_certificates_loaded(_fake_certificates())
+        assert not window._signing_active
+        sign_spy.assert_not_called()
+        window._start_certificate_load.assert_called_once()
+
+    def test_start_signing_with_empty_list_clears_pending_state(self, make_window):
+        window = make_window()
+        options = SignatureOptionsResult(
+            appearance=SignatureAppearance(visible=False),
+            template="",
+            metadata={"reason": "", "location": "", "contact_info": ""},
+        )
+        cert = _fake_certificates()[0]
+        window._pending_sign = (options, "2468")
+        window._session_pin = "2468"
+        window._start_signing(options, cert, "2468")
+        assert window._pending_sign is None
+        assert window._session_pin is None
+
+    def test_session_pin_moves_to_active_signing_and_is_cleared(
+        self, make_window, tmp_path, monkeypatch, qapp
+    ):
+        window = make_window()
+        pdf = _make_pdf(tmp_path / "active-pin.pdf")
+        window.add_files([str(pdf)])
+        self._patch_options(monkeypatch)
+        started = threading.Event()
+        release = threading.Event()
+
+        def fake_sign(request, *, progress_callback=None, cancel_event=None):
+            from pdfsigner.gui.models import SignFileResult, SignOutcome
+
+            started.set()
+            release.wait(3.0)
+            return SignOutcome(
+                total=1,
+                successful=1,
+                failed=0,
+                results=[
+                    SignFileResult(
+                        success=True,
+                        input_path=pdf,
+                        output_path=tmp_path / "active-pin_signed.pdf",
+                    )
+                ],
+                dry_run=True,
+            )
+
+        monkeypatch.setattr("pdfsigner.gui.workers.sign_files", fake_sign)
+        spy_pin = MagicMock(return_value="9999")
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", spy_pin)
+        window._session_pin = "1234"
+        window.sign_files()
+        try:
+            assert _wait_until(qapp, lambda: started.is_set() and window._signing_active)
+            assert window._sign_pin == "1234"
+            assert window._session_pin is None
+            assert not window.job_panel.cancel_button.isHidden()
+            spy_pin.assert_not_called()
+        finally:
+            release.set()
+        assert _wait_until(
+            qapp,
+            lambda: not window._signing_active
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=6.0,
+        )
+
+    def test_cache_takes_precedence_over_session_pin(self, make_window, monkeypatch):
+        window = make_window()
+        window.settings.pin_cache_enabled = True
+        clear_global_cache()
+        get_pin_cache(300).store("1111")
+        window._session_pin = "2468"
+        spy = MagicMock(return_value="9999")
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", spy)
+        try:
+            assert window._request_signing_pin() == "1111"
+            spy.assert_not_called()
+        finally:
+            clear_global_cache()
+
+    def test_session_pin_cleared_on_close(self, make_window):
+        window = make_window()
+        window._session_pin = "2468"
+        window.close()
+        assert window._session_pin is None
+
+    def test_close_event_no_preserves_session_pin_and_pending(self, make_window, monkeypatch):
+        window = make_window()
+        pending = (MagicMock(), "2468")
+        window._session_pin = "2468"
+        window._pending_sign = pending
+        window._signing_active = True
+        monkeypatch.setattr(
+            "pdfsigner.gui.main_window.QMessageBox.question",
+            lambda *args, **kwargs: QMessageBox.StandardButton.No,
+        )
+        event = QCloseEvent()
+        try:
+            window.closeEvent(event)
+            assert not event.isAccepted()
+            assert window._session_pin == "2468"
+            assert window._pending_sign is pending
+        finally:
+            window._signing_active = False
+            window._session_pin = None
+            window._pending_sign = None
+
+    def test_close_event_yes_clears_session_pin_and_pending(self, make_window, monkeypatch):
+        window = make_window()
+        window._session_pin = "2468"
+        window._pending_sign = (MagicMock(), "2468")
+        window._signing_active = True
+        worker = MagicMock()
+        window._sign_worker = worker
+        monkeypatch.setattr(
+            "pdfsigner.gui.main_window.QMessageBox.question",
+            lambda *args, **kwargs: QMessageBox.StandardButton.Yes,
+        )
+        event = QCloseEvent()
+        try:
+            window.closeEvent(event)
+            assert event.isAccepted()
+            worker.cancel.assert_called_once()
+            assert window._session_pin is None
+            assert window._pending_sign is None
+        finally:
+            window._signing_active = False
+            window._sign_worker = None
+
+    def test_close_event_clean_close_clears_pending_and_session_pin(self, make_window):
+        window = make_window()
+        window._session_pin = "2468"
+        window._pending_sign = (MagicMock(), "2468")
+        event = QCloseEvent()
+        window.closeEvent(event)
+        assert event.isAccepted()
+        assert window._session_pin is None
+        assert window._pending_sign is None
+
+    def test_session_pin_cleared_on_failure(self, make_window, monkeypatch):
+        window = make_window()
+        monkeypatch.setattr(
+            "pdfsigner.gui.main_window.QMessageBox.critical",
+            lambda *args, **kwargs: QMessageBox.StandardButton.Ok,
+        )
+        window._session_pin = "2468"
+        window._pending_sign = (MagicMock(), None)
+        window._on_sign_failed("Token error")
+        assert window._session_pin is None
+        assert window._pending_sign is None
+        assert window.job_panel.status == "failed"
+        assert window.job_panel.busy is False
+
+    def test_open_folder_slot_uses_desktop_services(self, make_window, tmp_path, monkeypatch):
+        window = make_window()
+        opened: list[QUrl] = []
+        monkeypatch.setattr(
+            "pdfsigner.gui.main_window.QDesktopServices.openUrl",
+            lambda url: opened.append(url) or True,
+        )
+        window._open_folder(tmp_path)
+        assert opened == [QUrl.fromLocalFile(str(tmp_path))]
+
+        window.job_panel.finish("success", "Signed", folder=tmp_path)
+        window.job_panel.open_folder_button.click()
+        assert len(opened) == 2
+        assert opened[-1] == QUrl.fromLocalFile(str(tmp_path))
+
+    def test_pending_sign_uses_selected_certificate_without_input_dialog(
+        self, make_window, gui_env, tmp_path, monkeypatch
+    ):
+        from pdfsigner.gui import main_window as main_window_module
+
+        _settings, _store, qapp = gui_env
+        window = make_window()
+        certs = _fake_certificates()
+        assert window.cert_selector.select_by_id(b"SECOND-ID") is True
+        assert window._select_pending_certificate(certs).pkcs11_id == b"SECOND-ID"
+        assert not hasattr(main_window_module, "QInputDialog")
+
+        pdf = _make_pdf(tmp_path / "selected-cert.pdf")
+        window.add_files([str(pdf)])
+        captured: dict[str, object] = {}
+
+        def fake_sign(request, *, progress_callback=None, cancel_event=None):
+            from pdfsigner.gui.models import SignFileResult, SignOutcome
+
+            captured["request"] = request
+            return SignOutcome(
+                total=1,
+                successful=1,
+                failed=0,
+                results=[
+                    SignFileResult(
+                        success=True,
+                        input_path=pdf,
+                        output_path=tmp_path / "selected-cert_signed.pdf",
+                    )
+                ],
+                dry_run=True,
+            )
+
+        monkeypatch.setattr("pdfsigner.gui.workers.sign_files", fake_sign)
+        spy = MagicMock(return_value="1234")
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", spy)
+        self._patch_options(monkeypatch)
+        window.sign_files()
+        assert _wait_until(
+            qapp,
+            lambda: "request" in captured
+            and not window._signing_active
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=6.0,
+        )
+        request = captured["request"]
+        assert getattr(request, "cert_id") == b"SECOND-ID"
+        assert spy.call_count == 1
+
+    def test_single_pin_flow_loads_certs_and_signs_with_one_prompt(
+        self, gui_env, tmp_path, monkeypatch, qapp
+    ):
+        settings, _store, qapp = gui_env
+        non_dry = Settings(
+            nss_db_path=settings.nss_db_path,
+            dry_run=False,
+            recent_files_enabled=False,
+            pin_cache_enabled=False,
+            system_notifications_enabled=False,
+            log_level="WARNING",
+            theme="light",
+            signature_template="default",
+        )
+        monkeypatch.setattr("pdfsigner.config.settings._settings", non_dry)
+        certs = _fake_certificates()
+        loader_calls: list[dict[str, object]] = []
+
+        def fake_loader(**kwargs):
+            loader_calls.append(kwargs)
+            return list(certs)
+
+        monkeypatch.setattr("pdfsigner.gui.workers.load_certificates", fake_loader)
+        clear_global_cache()
+        from pdfsigner.gui.main_window import MainWindow
+
+        window = MainWindow()
+        try:
+            pdf = _make_pdf(tmp_path / "single-pin.pdf")
+            window.add_files([str(pdf)])
+            assert window.cert_selector.selected_certificate() is None
+
+            prompts: list[str | None] = []
+
+            def fake_ask_pin(parent, message=None, **kwargs):
+                prompts.append(message)
+                return "2468"
+
+            monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", fake_ask_pin)
+            captured: dict[str, object] = {}
+
+            def fake_sign(request, *, progress_callback=None, cancel_event=None):
+                from pdfsigner.gui.models import SignFileResult, SignOutcome
+
+                captured["request"] = request
+                captured["pin"] = request.pin
+                captured["cert_id"] = request.cert_id
+                return SignOutcome(
+                    total=1,
+                    successful=1,
+                    failed=0,
+                    results=[
+                        SignFileResult(
+                            success=True,
+                            input_path=pdf,
+                            output_path=tmp_path / "single-pin_signed.pdf",
+                        )
+                    ],
+                    dry_run=False,
+                )
+
+            monkeypatch.setattr("pdfsigner.gui.workers.sign_files", fake_sign)
+            self._patch_options(monkeypatch)
+            window.sign_files()
+            assert _wait_until(
+                qapp,
+                lambda: "request" in captured
+                and not window._signing_active
+                and not window._cert_loading
+                and not any(t.isRunning() for t in list(window._threads)),
+                timeout=8.0,
+            )
+            assert len(prompts) == 1
+            assert len(loader_calls) == 1
+            assert loader_calls[0]["pin"] == "2468"
+            assert captured["pin"] == "2468"
+            assert captured["cert_id"] == certs[0].pkcs11_id
+            assert window._session_pin is None
+            assert window._pending_sign is None
+            assert get_pin_cache(300).get() is None
+            assert window.job_panel.status == "done"
+            assert window.findChild(ProgressDialog) is None
+        finally:
+            clear_global_cache()
+            window.close()
+            window.deleteLater()
+            qapp.processEvents()
+
+
+class TestMainWindowValidation:
+    def test_validation_hides_cancel_and_ignores_cancel_request(
+        self, make_window, gui_env, tmp_path, monkeypatch
+    ):
+        _settings, _store, qapp = gui_env
+        window = make_window()
+        pdf = _make_pdf(tmp_path / "blocked-validation.pdf")
+        window.add_files([str(pdf)])
+        assert _wait_until(qapp, lambda: not window._scan_running)
+        started = threading.Event()
+        release = threading.Event()
+
+        def fake_validate(files, *, result_callback):
+            from pdfsigner.core.validator.pdf_validator import ValidationResult
+
+            started.set()
+            release.wait(3.0)
+            results = [
+                ValidationResult(
+                    file_path=path,
+                    is_signed=False,
+                    signature_count=0,
+                    all_valid=True,
+                    signatures=[],
+                )
+                for path in files
+            ]
+            for result in results:
+                result_callback(result)
+            return results
+
+        monkeypatch.setattr("pdfsigner.gui.workers.validate_files", fake_validate)
+        window.validate_files()
+        try:
+            assert _wait_until(qapp, lambda: started.is_set())
+            assert window.job_panel.status == "busy"
+            assert window.job_panel.cancel_button.isHidden()
+            emitted: list[bool] = []
+            window.job_panel.cancel_requested.connect(lambda: emitted.append(True))
+            window.job_panel._on_cancel_clicked()
+            assert emitted == []
+            assert window.job_panel.cancel_button.isEnabled()
+        finally:
+            release.set()
+        assert _wait_until(
+            qapp,
+            lambda: not window._validation_active
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=6.0,
+        )
+
+    def test_validation_finished_all_errors_sets_error_state(self, make_window, tmp_path):
+        window = make_window()
+        pdf = _make_pdf(tmp_path / "broken.pdf")
+        result = ValidationResult(
+            file_path=pdf,
+            is_signed=False,
+            signature_count=0,
+            all_valid=False,
+            signatures=[],
+            error="boom",
+        )
+        window._validation_active = True
+        window._on_validation_finished([result])
+        message = "Validation failed: could not read 1 file(s)"
+        assert not window._validation_active
+        assert window.job_panel.status == "failed"
+        assert window.job_panel.property("status") == "error"
+        assert window.job_panel.message_label.text() == message
+        assert window.status_label.text() == message
+        assert window.statusBar().currentMessage() == message
+        assert window.toast.message_label.text() == message
+        assert window.toast.property("tone") == "error"
+
+    def test_validation_finished_mixed_error_and_signature_warns(self, make_window, tmp_path):
+        window = make_window()
+        broken = _make_pdf(tmp_path / "broken.pdf")
+        signed = _make_pdf(tmp_path / "signed.pdf")
+        results = [
+            ValidationResult(
+                file_path=broken,
+                is_signed=False,
+                signature_count=0,
+                all_valid=False,
+                signatures=[],
+                error="boom",
+            ),
+            ValidationResult(
+                file_path=signed,
+                is_signed=True,
+                signature_count=1,
+                all_valid=True,
+                signatures=[],
+            ),
+        ]
+        window._on_validation_finished(results)
+        message = "Validation complete: 1 error(s), 1 signature(s)"
+        assert window.job_panel.status == "warning"
+        assert window.job_panel.property("status") == "warning"
+        assert window.job_panel.message_label.text() == message
+        assert window.status_label.text() == message
+        assert window.statusBar().currentMessage() == message
+        assert window.toast.message_label.text() == message
+        assert window.toast.property("tone") == "warning"
+
+    def test_validation_finished_error_without_signatures_warns(self, make_window, tmp_path):
+        window = make_window()
+        broken = _make_pdf(tmp_path / "broken.pdf")
+        plain = _make_pdf(tmp_path / "plain.pdf")
+        results = [
+            ValidationResult(
+                file_path=broken,
+                is_signed=False,
+                signature_count=0,
+                all_valid=False,
+                signatures=[],
+                error="boom",
+            ),
+            ValidationResult(
+                file_path=plain,
+                is_signed=False,
+                signature_count=0,
+                all_valid=True,
+                signatures=[],
+            ),
+        ]
+        window._on_validation_finished(results)
+        message = "Validation complete: 1 error(s), no signatures found"
+        assert window.job_panel.status == "warning"
+        assert window.job_panel.property("status") == "warning"
+        assert window.job_panel.message_label.text() == message
+        assert window.toast.property("tone") == "warning"
+
+    def test_validation_finished_ignores_unsigned_all_valid_for_success(
+        self, make_window, tmp_path
+    ):
+        window = make_window()
+        plain = _make_pdf(tmp_path / "plain.pdf")
+        signed = _make_pdf(tmp_path / "signed.pdf")
+        results = [
+            ValidationResult(
+                file_path=plain,
+                is_signed=False,
+                signature_count=0,
+                all_valid=False,
+                signatures=[],
+            ),
+            ValidationResult(
+                file_path=signed,
+                is_signed=True,
+                signature_count=2,
+                all_valid=True,
+                signatures=[],
+            ),
+        ]
+        window._on_validation_finished(results)
+        message = "Validation complete: 2 valid signature(s)"
+        assert window.job_panel.status == "done"
+        assert window.job_panel.property("status") == "success"
+        assert window.job_panel.message_label.text() == message
+        assert window.toast.property("tone") == "success"
+
+    def test_validation_updates_rows_and_status(self, make_window, gui_env, tmp_path):
+        settings, _store, qapp = gui_env
+        window = make_window()
+        pdf = _make_pdf(tmp_path / "unsigned.pdf")
+        window.add_files([str(pdf)])
+        window.validate_files()
+        assert _wait_until(
+            qapp,
+            lambda: not window._validation_active
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=6.0,
+        )
+        assert window.file_list.get_status(pdf) == "pending"
+        assert "No signatures" in window.file_list.get_message(pdf)
+        assert "no signatures" in window.statusBar().currentMessage().lower()
+        assert window.findChild(ProgressDialog) is None
+        assert window.job_panel.busy is False
+        assert window.job_panel.status == "done"
+        assert window.job_panel.property("status") == "info"
+        assert "no signatures" in window.job_panel.message_label.text().lower()
+        assert window.job_panel.open_folder_button.isHidden()
+
+    def test_cached_validation_opens_details_dialog(self, make_window, tmp_path, monkeypatch):
+        window = make_window()
+        pdf = _make_pdf(tmp_path / "details.pdf")
+        window.add_files([str(pdf)])
+        result = ValidationResult(
+            file_path=pdf,
+            is_signed=False,
+            signature_count=0,
+            all_valid=True,
+            signatures=[],
+        )
+        window._validation_cache[pdf] = result
+        created = []
+
+        class FakeValidationDialog:
+            def __init__(self, parent=None, result=None):
+                created.append(result)
+
+            def exec(self):
+                return QDialog.DialogCode.Accepted
+
+        monkeypatch.setattr("pdfsigner.gui.main_window.ValidationDialog", FakeValidationDialog)
+        window._on_file_info_requested(pdf)
+        assert created == [result]
+
+
+class TestMainWindowSettings:
+    def test_settings_saved_updates_dry_run_badge(self, make_window, monkeypatch):
+        window = make_window()
+        updated = Settings(
+            dry_run=False,
+            recent_files_enabled=False,
+            log_level="WARNING",
+            theme="light",
+        )
+        monkeypatch.setattr("pdfsigner.gui.main_window.get_settings", lambda: updated)
+        window._on_settings_saved(updated)
+        assert window.dry_run_badge.isHidden()
+        assert "Settings saved" in window.statusBar().currentMessage()
+
+    def test_dialog_helpers_can_be_opened(self, make_window, monkeypatch):
+        window = make_window()
+        opened = []
+
+        class FakeDialog:
+            def __init__(self, parent=None):
+                self.parent = parent
+
+            def exec(self):
+                opened.append(type(self).__name__)
+                return QDialog.DialogCode.Accepted
+
+        for name in ("AboutDialog", "HelpDialog", "ShortcutsDialog"):
+            fake_cls = type(name, (FakeDialog,), {})
+            monkeypatch.setattr(f"pdfsigner.gui.main_window.{name}", fake_cls)
+        window.show_about()
+        window.show_help()
+        window.show_shortcuts()
+        assert opened == ["AboutDialog", "HelpDialog", "ShortcutsDialog"]
+
+
+class TestDragAndDrop:
+    def test_drop_event_with_urls_adds_pdf(self, make_window, tmp_path, qapp):
+        window = make_window()
+        pdf = _make_pdf(tmp_path / "dropped.pdf")
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(pdf))])
+        event = QDropEvent(
+            QPointF(10.0, 10.0),
+            Qt.DropAction.CopyAction,
+            mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        window.dropEvent(event)
+        qapp.processEvents()
+        assert window.file_list.get_files() == [pdf]

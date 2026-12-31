@@ -3,7 +3,7 @@
 # Author: Homero Thompson del Lago del Terror
 #
 # This script creates an AppImage that bundles Python and pip dependencies.
-# GTK4/PyGObject must be installed on the host system.
+# Qt/PySide6 runtime libraries must be available on the host system.
 #
 # Requirements:
 #   - Python 3.12+
@@ -116,7 +116,7 @@ install_dependencies() {
         --no-compile \
         --upgrade \
         pyhanko[pkcs11] python-pkcs11 pymupdf pydantic-settings \
-        loguru cryptography certifi urllib3 babel qrcode pillow
+        loguru cryptography certifi urllib3 babel qrcode pillow PySide6
 
     # Install pdfsigner itself
     python3 -m pip install \

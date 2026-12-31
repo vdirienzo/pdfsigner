@@ -349,7 +349,7 @@ class TestFieldData:
 
     def test_field_data_creation_default_values(self):
         """Test FieldData creation with defaults."""
-        from pdfsigner.gui.template_editor_dialog import FieldData
+        from pdfsigner.gui.dialogs.template_editor_dialog import FieldData
 
         field = FieldData(text="test", font_size=10, color="#000000")
         assert field.text == "test"
@@ -359,7 +359,7 @@ class TestFieldData:
 
     def test_field_data_variable_field(self):
         """Test FieldData for variable (predefined) fields."""
-        from pdfsigner.gui.template_editor_dialog import FieldData
+        from pdfsigner.gui.dialogs.template_editor_dialog import FieldData
 
         field = FieldData(
             text="{signer_name}",
@@ -372,7 +372,7 @@ class TestFieldData:
 
     def test_field_data_custom_text(self):
         """Test FieldData for custom text fields."""
-        from pdfsigner.gui.template_editor_dialog import FieldData
+        from pdfsigner.gui.dialogs.template_editor_dialog import FieldData
 
         field = FieldData(
             text="APPROVED",
@@ -389,21 +389,24 @@ class TestPredefinedFields:
 
     def test_predefined_fields_contains_signer_name(self):
         """Test that PREDEFINED_FIELDS contains signer_name."""
-        from pdfsigner.gui.template_editor_dialog import PREDEFINED_FIELDS
+        from pdfsigner.gui.dialogs.template_editor_dialog import PREDEFINED_FIELDS
 
-        assert "{signer_name}" in PREDEFINED_FIELDS
+        values = {value for _, value in PREDEFINED_FIELDS}
+        assert "{signer_name}" in values
 
     def test_predefined_fields_contains_org(self):
         """Test that PREDEFINED_FIELDS contains org."""
-        from pdfsigner.gui.template_editor_dialog import PREDEFINED_FIELDS
+        from pdfsigner.gui.dialogs.template_editor_dialog import PREDEFINED_FIELDS
 
-        assert "{org}" in PREDEFINED_FIELDS
+        values = {value for _, value in PREDEFINED_FIELDS}
+        assert "{org}" in values
 
     def test_predefined_fields_contains_date(self):
         """Test that PREDEFINED_FIELDS contains date."""
-        from pdfsigner.gui.template_editor_dialog import PREDEFINED_FIELDS
+        from pdfsigner.gui.dialogs.template_editor_dialog import PREDEFINED_FIELDS
 
-        assert "{date}" in PREDEFINED_FIELDS
+        values = {value for _, value in PREDEFINED_FIELDS}
+        assert "{date}" in values
 
 
 class TestDynamicFieldsBuilding:
@@ -411,7 +414,7 @@ class TestDynamicFieldsBuilding:
 
     def test_build_template_from_field_data_list(self):
         """Test building template layers from FieldData list."""
-        from pdfsigner.gui.template_editor_dialog import FieldData
+        from pdfsigner.gui.dialogs.template_editor_dialog import FieldData
 
         fields = [
             FieldData(text="{signer_name}", font_size=11, color="#000000", is_variable=True),
@@ -447,7 +450,7 @@ class TestDynamicFieldsBuilding:
 
     def test_build_template_with_mixed_fields(self):
         """Test building template with both variables and custom text."""
-        from pdfsigner.gui.template_editor_dialog import FieldData
+        from pdfsigner.gui.dialogs.template_editor_dialog import FieldData
 
         fields = [
             FieldData(text="{signer_name}", font_size=11, color="#000000", is_variable=True),
@@ -478,7 +481,7 @@ class TestDynamicFieldsBuilding:
 
     def test_empty_custom_text_filtered_out(self):
         """Test that empty custom text fields are filtered."""
-        from pdfsigner.gui.template_editor_dialog import FieldData
+        from pdfsigner.gui.dialogs.template_editor_dialog import FieldData
 
         fields = [
             FieldData(text="{signer_name}", font_size=11, color="#000000", is_variable=True),
@@ -500,7 +503,7 @@ class TestFieldReordering:
 
     def test_field_order_affects_y_positions(self):
         """Test that changing field order changes Y positions."""
-        from pdfsigner.gui.template_editor_dialog import FieldData
+        from pdfsigner.gui.dialogs.template_editor_dialog import FieldData
 
         # Order 1: name, org, date
         fields1 = [
@@ -535,7 +538,7 @@ class TestFieldReordering:
 
     def test_single_field_centered(self):
         """Test that single field is centered vertically."""
-        from pdfsigner.gui.template_editor_dialog import FieldData
+        from pdfsigner.gui.dialogs.template_editor_dialog import FieldData
 
         fields = [
             FieldData(text="{signer_name}", font_size=11, color="#000", is_variable=True),

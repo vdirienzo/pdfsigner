@@ -1,385 +1,435 @@
-"""
-export_report_dialog.py - Export validation report dialog
-
-Dialog for exporting validation reports in multiple formats (PDF, CSV, JSON).
-Shows export result with options to open file or close.
-"""
+"""Export validation report dialog (PySide6)."""
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
-from typing import TYPE_CHECKING
 
-import gi
-
-gi.require_version("Gtk", "4.0")
-gi.require_version("Adw", "1")
-from gi.repository import Adw, Gio, Gtk
 from loguru import logger
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
-from pdfsigner.core.reports.report_generator import ReportFormat, ReportOptions
+from pdfsigner.core.reports.report_generator import (
+    ReportOptions,
+    ValidationReportGenerator,
+)
+from pdfsigner.core.types.report_format import ReportFormat
+from pdfsigner.core.validator.validator_types import ValidationResult
+from pdfsigner.gui import icons
+from pdfsigner.gui.components import IconLabel, repolish
+from pdfsigner.gui.widgets.ui_kit import DialogHeader
 from pdfsigner.i18n import _
 
-if TYPE_CHECKING:
-    from pdfsigner.core.validator.pdf_validator import ValidationResult
+_FORMAT_ORDER: tuple[ReportFormat, ...] = (
+    ReportFormat.PDF,
+    ReportFormat.CSV,
+    ReportFormat.JSON,
+)
+
+_FORMAT_EXTENSIONS: dict[ReportFormat, str] = {
+    ReportFormat.PDF: "pdf",
+    ReportFormat.CSV: "csv",
+    ReportFormat.JSON: "json",
+}
 
 
-class ExportReportDialog(Adw.Window):
-    """
-    Dialog for exporting validation reports.
+def _file_filter(fmt: ReportFormat) -> str:
+    if fmt == ReportFormat.CSV:
+        return _("CSV Spreadsheet (*.csv)")
+    if fmt == ReportFormat.JSON:
+        return _("JSON Data (*.json)")
+    return _("PDF Report (*.pdf)")
 
-    Allows user to select format, options, and location.
-    Shows result status after export with action buttons.
-    """
+
+class ExportReportDialog(QDialog):
+    """Dialog for exporting a validation result as PDF, CSV or JSON."""
 
     def __init__(
         self,
-        parent: Gtk.Window,
+        parent: QWidget | None = None,
         validation_result: ValidationResult | None = None,
-        **kwargs,
-    ):
-        """
-        Initialize export report dialog.
+    ) -> None:
+        super().__init__(parent)
 
-        Args:
-            parent: Parent window
-            validation_result: The validation result to export
-        """
-        super().__init__(**kwargs)
-
-        self.set_title(_("Export Validation Report"))
-        self.set_default_size(450, 400)
-        self.set_modal(True)
-        self.set_transient_for(parent)
-
-        self._parent = parent
         self._validation_result = validation_result
-        self._output_path: str | None = None
-        self._cancelled = False
         self._export_success = False
+        self._cancelled = False
+        self._success_path: Path | None = None
+
+        self.setWindowTitle(_("Export Validation Report"))
+        self.setModal(True)
+        self.resize(560, 490)
+        self.setMinimumWidth(480)
 
         self._build_ui()
 
+    # ------------------------------------------------------------------
+    # UI
+    # ------------------------------------------------------------------
     def _build_ui(self) -> None:
-        """Build dialog UI."""
-        # Toast overlay for notifications
-        self._toast_overlay = Adw.ToastOverlay()
-        self.set_content(self._toast_overlay)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 20, 22, 16)
+        root.setSpacing(12)
 
-        # Main box
-        self._main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        self._toast_overlay.set_child(self._main_box)
+        self.stack = QStackedWidget(self)
+        self._stack = self.stack
+        self._form_page = self._build_form_page()
+        self._success_page = self._build_success_page()
+        self.stack.addWidget(self._form_page)
+        self.stack.addWidget(self._success_page)
+        self.stack.setCurrentWidget(self._form_page)
+        root.addWidget(self.stack, 1)
 
-        # Header bar
-        self._header = Adw.HeaderBar()
-        self._main_box.append(self._header)
+    def _build_form_page(self) -> QWidget:
+        page = QWidget(self)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
 
-        # Cancel button
-        self._cancel_btn = Gtk.Button(label=_("Cancel"))
-        self._cancel_btn.connect("clicked", self._on_cancel_clicked)
-        self._header.pack_start(self._cancel_btn)
-
-        # Export button
-        self._export_btn = Gtk.Button(label=_("Export"))
-        self._export_btn.add_css_class("suggested-action")
-        self._export_btn.connect("clicked", self._on_export_clicked)
-        self._header.pack_end(self._export_btn)
-
-        # Content stack (form vs result)
-        self._stack = Gtk.Stack()
-        self._stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT)
-        self._stack.set_vexpand(True)
-        self._main_box.append(self._stack)
-
-        # Build form page
-        self._build_form_page()
-
-        # Build result page (initially hidden)
-        self._build_result_page()
-
-        self._stack.set_visible_child_name("form")
-
-    def _build_form_page(self) -> None:
-        """Build the export options form."""
-        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        content.set_margin_top(12)
-        content.set_margin_bottom(12)
-        content.set_margin_start(12)
-        content.set_margin_end(12)
-        content.set_vexpand(True)
-
-        prefs = Adw.PreferencesPage()
-        prefs.set_vexpand(True)
-        content.append(prefs)
-
-        # Format group
-        format_group = Adw.PreferencesGroup()
-        format_group.set_title(_("Export Format"))
-        prefs.add(format_group)
-
-        # Format selector
-        self._format_row = Adw.ComboRow()
-        self._format_row.set_title(_("Format"))
-        format_model = Gtk.StringList.new(
-            [
-                _("PDF Report"),
-                _("CSV Spreadsheet"),
-                _("JSON Data"),
-            ]
+        self.header = DialogHeader(
+            _("Export validation report"),
+            _("Choose a format and where to save the validation results."),
+            page,
         )
-        self._format_row.set_model(format_model)
-        self._format_row.set_selected(0)
-        format_group.add(self._format_row)
+        layout.addWidget(self.header)
 
-        # File chooser
-        self._file_row = Adw.ActionRow()
-        self._file_row.set_title(_("Save to"))
-        self._file_row.set_subtitle(_("No file selected"))
+        form_group = QGroupBox(_("Export Options"), page)
+        form_group.setObjectName("exportOptionsGroup")
+        form_layout = QFormLayout(form_group)
+        form_layout.setContentsMargins(16, 18, 16, 14)
+        form_layout.setHorizontalSpacing(16)
+        form_layout.setVerticalSpacing(12)
 
-        choose_btn = Gtk.Button(label=_("Choose..."))
-        choose_btn.set_valign(Gtk.Align.CENTER)
-        choose_btn.connect("clicked", self._on_choose_file_clicked)
-        self._file_row.add_suffix(choose_btn)
-        self._file_row.set_activatable_widget(choose_btn)
-        format_group.add(self._file_row)
+        format_label = QLabel(_("Format"), form_group)
+        format_label.setObjectName("fieldLabel")
+        self.format_label = format_label
+        self.format_combo = QComboBox(form_group)
+        self.format_combo.setObjectName("formatCombo")
+        self.format_combo.addItem(_("PDF Report"))
+        self.format_combo.addItem(_("CSV Spreadsheet"))
+        self.format_combo.addItem(_("JSON Data"))
+        self.format_combo.setCurrentIndex(0)
+        self.format_combo.setAccessibleName(_("Report format"))
+        format_label.setBuddy(self.format_combo)
+        self._format_combo = self.format_combo
+        form_layout.addRow(format_label, self.format_combo)
 
-        # Options group
-        options_group = Adw.PreferencesGroup()
-        options_group.set_title(_("Report Options"))
-        prefs.add(options_group)
+        output_label = QLabel(_("Output File"), form_group)
+        output_label.setObjectName("fieldLabel")
+        self.output_label = output_label
+        path_container = QWidget(form_group)
+        path_layout = QHBoxLayout(path_container)
+        path_layout.setContentsMargins(0, 0, 0, 0)
+        path_layout.setSpacing(8)
+        self.path_edit = QLineEdit(path_container)
+        self.path_edit.setObjectName("outputPathEdit")
+        self.path_edit.setPlaceholderText(_("Select output file location"))
+        self.path_edit.setAccessibleName(_("Output file location"))
+        output_label.setBuddy(self.path_edit)
+        self._path_edit = self.path_edit
+        path_layout.addWidget(self.path_edit, 1)
+        self.browse_button = QPushButton(_("Browse..."), path_container)
+        self.browse_button.setObjectName("browseButton")
+        self.browse_button.setProperty("variant", "ghost")
+        self.browse_button.setAccessibleName(_("Browse output file"))
+        self.browse_button.setAutoDefault(False)
+        icons.apply_icon(self.browse_button, "folder-open", tone="ink", size=16)
+        self.browse_button.clicked.connect(self._on_browse_clicked)
+        repolish(self.browse_button)
+        self._browse_button = self.browse_button
+        path_layout.addWidget(self.browse_button)
+        form_layout.addRow(output_label, path_container)
 
-        self._summary_row = Adw.SwitchRow()
-        self._summary_row.set_title(_("Include Summary"))
-        self._summary_row.set_subtitle(_("Overall statistics and counts"))
-        self._summary_row.set_active(True)
-        options_group.add(self._summary_row)
+        layout.addWidget(form_group)
 
-        self._details_row = Adw.SwitchRow()
-        self._details_row.set_title(_("Include File Details"))
-        self._details_row.set_subtitle(_("Per-file validation results"))
-        self._details_row.set_active(True)
-        options_group.add(self._details_row)
+        options_group = QGroupBox(_("Report Options"), page)
+        options_group.setObjectName("reportOptionsGroup")
+        options_layout = QVBoxLayout(options_group)
+        options_layout.setContentsMargins(16, 18, 16, 14)
+        options_layout.setSpacing(10)
 
-        self._cert_info_row = Adw.SwitchRow()
-        self._cert_info_row.set_title(_("Include Certificate Information"))
-        self._cert_info_row.set_subtitle(_("Detailed certificate data"))
-        self._cert_info_row.set_active(True)
-        options_group.add(self._cert_info_row)
+        self.include_summary_checkbox = QCheckBox(_("Include Summary"), options_group)
+        self.include_summary_checkbox.setObjectName("includeSummaryCheck")
+        self.include_summary_checkbox.setToolTip(_("Overall statistics and counts"))
+        self.include_summary_checkbox.setChecked(True)
+        options_layout.addWidget(self.include_summary_checkbox)
 
-        self._stack.add_named(content, "form")
+        self.include_details_checkbox = QCheckBox(_("Include File Details"), options_group)
+        self.include_details_checkbox.setObjectName("includeDetailsCheck")
+        self.include_details_checkbox.setToolTip(_("Per-file validation results"))
+        self.include_details_checkbox.setChecked(True)
+        options_layout.addWidget(self.include_details_checkbox)
 
-    def _build_result_page(self) -> None:
-        """Build the export result page."""
-        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
-        content.set_margin_top(48)
-        content.set_margin_bottom(48)
-        content.set_margin_start(24)
-        content.set_margin_end(24)
-        content.set_valign(Gtk.Align.CENTER)
-        content.set_vexpand(True)
+        self.include_certificate_checkbox = QCheckBox(
+            _("Include Certificate Information"), options_group
+        )
+        self.include_certificate_checkbox.setObjectName("includeCertificateCheck")
+        self.include_certificate_checkbox.setToolTip(_("Detailed certificate data"))
+        self.include_certificate_checkbox.setChecked(True)
+        options_layout.addWidget(self.include_certificate_checkbox)
 
-        # Status icon
-        self._result_icon = Gtk.Image()
-        self._result_icon.set_pixel_size(64)
-        content.append(self._result_icon)
+        layout.addWidget(options_group)
 
-        # Status title
-        self._result_title = Gtk.Label()
-        self._result_title.add_css_class("title-1")
-        content.append(self._result_title)
+        self.error_label = QLabel("", page)
+        self.error_label.setObjectName("errorText")
+        self.error_label.setWordWrap(True)
+        self.error_label.setVisible(False)
+        self._error_label = self.error_label
+        layout.addWidget(self.error_label)
 
-        # Status message
-        self._result_message = Gtk.Label()
-        self._result_message.set_wrap(True)
-        self._result_message.set_justify(Gtk.Justification.CENTER)
-        self._result_message.add_css_class("dim-label")
-        content.append(self._result_message)
+        layout.addStretch(1)
 
-        # Action buttons box
-        buttons_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        buttons_box.set_halign(Gtk.Align.CENTER)
-        buttons_box.set_margin_top(12)
-        content.append(buttons_box)
+        footer = QFrame(page)
+        footer.setObjectName("dialogFooter")
+        buttons = QHBoxLayout(footer)
+        buttons.setContentsMargins(0, 12, 0, 0)
+        buttons.setSpacing(8)
+        buttons.addStretch(1)
+        self.cancel_button = QPushButton(_("Cancel"), footer)
+        self.cancel_button.setObjectName("cancelButton")
+        self.cancel_button.setProperty("variant", "ghost")
+        self.cancel_button.setAccessibleName(_("Cancel"))
+        icons.apply_icon(self.cancel_button, "x", tone="ink", size=16)
+        self.cancel_button.clicked.connect(self._on_cancel_clicked)
+        repolish(self.cancel_button)
+        buttons.addWidget(self.cancel_button)
 
-        # Open file button
-        self._open_file_btn = Gtk.Button(label=_("Open File"))
-        self._open_file_btn.add_css_class("suggested-action")
-        self._open_file_btn.add_css_class("pill")
-        self._open_file_btn.connect("clicked", self._on_open_file_clicked)
-        buttons_box.append(self._open_file_btn)
+        self.export_button = QPushButton(_("Export"), footer)
+        self.export_button.setObjectName("primaryButton")
+        self.export_button.setAccessibleName(_("Export"))
+        self.export_button.setDefault(True)
+        icons.apply_icon(self.export_button, "download", tone="on_accent", size=16)
+        self.export_button.clicked.connect(self._on_export_clicked)
+        self._export_button = self.export_button
+        buttons.addWidget(self.export_button)
+        layout.addWidget(footer)
 
-        # Show in folder button
-        self._show_folder_btn = Gtk.Button(label=_("Show in Folder"))
-        self._show_folder_btn.add_css_class("pill")
-        self._show_folder_btn.connect("clicked", self._on_show_folder_clicked)
-        buttons_box.append(self._show_folder_btn)
+        return page
 
-        # Close button
-        close_btn = Gtk.Button(label=_("Close"))
-        close_btn.add_css_class("pill")
-        close_btn.connect("clicked", self._on_cancel_clicked)
-        buttons_box.append(close_btn)
+    def _build_success_page(self) -> QWidget:
+        page = QWidget(self)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        self._stack.add_named(content, "result")
+        card = QFrame(page)
+        card.setObjectName("cardSurface")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(28, 28, 28, 24)
+        card_layout.setSpacing(12)
+        card_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-    def _on_choose_file_clicked(self, button: Gtk.Button) -> None:
-        """Handle file chooser button click."""
-        format_idx = self._format_row.get_selected()
-        extensions = {
-            0: ("pdf", _("PDF Report")),
-            1: ("csv", _("CSV File")),
-            2: ("json", _("JSON File")),
-        }
-        ext, desc = extensions.get(format_idx, ("pdf", _("PDF Report")))
+        icon = IconLabel(
+            "check",
+            "success",
+            32,
+            card,
+            accessible_name=_("Export successful"),
+        )
+        icon.setObjectName("validationSummaryIcon")
+        icon.setProperty("status", "valid")
+        icon.setFixedSize(64, 64)
+        repolish(icon)
+        self.success_icon = icon
+        card_layout.addWidget(icon, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        dialog = Gtk.FileDialog()
-        dialog.set_title(_("Save Report As"))
-        dialog.set_modal(True)
-        dialog.set_initial_name(f"validation_report.{ext}")
+        self.result_title = QLabel(_("Export Successful"), card)
+        self.result_title.setObjectName("dialogTitle")
+        self.result_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        card_layout.addWidget(self.result_title)
 
-        filter_list = Gio.ListStore.new(Gtk.FileFilter)
-        file_filter = Gtk.FileFilter()
-        file_filter.set_name(desc)
-        file_filter.add_pattern(f"*.{ext}")
-        filter_list.append(file_filter)
-        dialog.set_filters(filter_list)
-        dialog.set_default_filter(file_filter)
+        self.result_message = QLabel("", card)
+        self.result_message.setObjectName("muted")
+        self.result_message.setWordWrap(True)
+        self.result_message.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.result_message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        card_layout.addWidget(self.result_message)
 
-        dialog.save(self, None, self._on_file_dialog_response)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        buttons.addStretch(1)
 
-    def _on_file_dialog_response(self, dialog: Gtk.FileDialog, result) -> None:
-        """Handle file chooser dialog response."""
-        try:
-            file = dialog.save_finish(result)
-            if file:
-                self._output_path = file.get_path()
-                self._file_row.set_subtitle(Path(self._output_path).name)
-        except Exception as e:
-            logger.debug(f"File dialog cancelled or failed: {e}")
+        self.open_file_button = QPushButton(_("Open File"), card)
+        self.open_file_button.setObjectName("primaryButton")
+        self.open_file_button.setAccessibleName(_("Open exported report"))
+        icons.apply_icon(self.open_file_button, "document-check", tone="on_accent", size=16)
+        self.open_file_button.clicked.connect(self._on_open_file_clicked)
+        self.open_button = self.open_file_button
+        buttons.addWidget(self.open_file_button)
 
-    def _on_export_clicked(self, button: Gtk.Button) -> None:
-        """Handle export button click."""
-        if not self._output_path:
-            toast = Adw.Toast.new(_("Please select output file location"))
-            toast.set_timeout(3)
-            self._toast_overlay.add_toast(toast)
-            return
+        self.show_folder_button = QPushButton(_("Show in Folder"), card)
+        self.show_folder_button.setObjectName("folderButton")
+        self.show_folder_button.setProperty("variant", "ghost")
+        self.show_folder_button.setAccessibleName(_("Show report in folder"))
+        icons.apply_icon(self.show_folder_button, "folder-open", tone="ink", size=16)
+        self.show_folder_button.clicked.connect(self._on_show_folder_clicked)
+        repolish(self.show_folder_button)
+        self.folder_button = self.show_folder_button
+        buttons.addWidget(self.show_folder_button)
 
-        # Perform export
-        success, message = self._do_export()
-        self._show_result(success, message)
+        self.close_button = QPushButton(_("Close"), card)
+        self.close_button.setObjectName("closeButton")
+        self.close_button.setAccessibleName(_("Close"))
+        icons.apply_icon(self.close_button, "x", tone="ink", size=16)
+        self.close_button.clicked.connect(self.accept)
+        buttons.addWidget(self.close_button)
 
-    def _do_export(self) -> tuple[bool, str]:
-        """Perform the actual export."""
-        if not self._validation_result:
-            return False, _("No validation result to export")
+        buttons.addStretch(1)
+        card_layout.addLayout(buttons)
+        layout.addWidget(card)
+        return page
 
-        try:
-            from pdfsigner.core.reports.report_generator import (
-                ValidationReportGenerator,
-            )
-
-            options = ReportOptions(
-                include_summary=self._summary_row.get_active(),
-                include_details=self._details_row.get_active(),
-                include_certificate_info=self._cert_info_row.get_active(),
-                title=_("PDF Validation Report"),
-            )
-
-            if not self._output_path:
-                return False, _("No output path configured")
-
-            report_format = self.get_format()
-            generator = ValidationReportGenerator(options=options)
-            report_data = generator.generate(
-                results=[self._validation_result],
-                format=report_format,
-            )
-
-            # Write to file
-            if isinstance(report_data, bytes):
-                with open(self._output_path, "wb") as f:
-                    f.write(report_data)
-            else:
-                with open(self._output_path, "w", encoding="utf-8") as f:
-                    f.write(report_data)
-
-            logger.info(f"Report exported to: {self._output_path}")
-            return True, str(self._output_path)
-
-        except Exception as e:
-            logger.error(f"Export failed: {e}")
-            return False, str(e)
-
-    def _show_result(self, success: bool, message: str) -> None:
-        """Show export result page."""
-        self._export_success = success
-
-        # Update header
-        self._cancel_btn.set_visible(False)
-        self._export_btn.set_visible(False)
-
-        if success:
-            self._result_icon.set_from_icon_name("emblem-ok-symbolic")
-            self._result_icon.add_css_class("success")
-            self._result_title.set_text(_("Export Successful"))
-            self._result_message.set_text(Path(message).name)
-            self._open_file_btn.set_visible(True)
-            self._show_folder_btn.set_visible(True)
+    # ------------------------------------------------------------------
+    # State helpers
+    # ------------------------------------------------------------------
+    def _show_error(self, message: str) -> None:
+        if message:
+            self.error_label.setText(message)
+            self.error_label.setVisible(True)
         else:
-            self._result_icon.set_from_icon_name("dialog-error-symbolic")
-            self._result_icon.add_css_class("error")
-            self._result_title.set_text(_("Export Failed"))
-            self._result_message.set_text(message)
-            self._open_file_btn.set_visible(False)
-            self._show_folder_btn.set_visible(False)
+            self.error_label.clear()
+            self.error_label.setVisible(False)
 
-        self._stack.set_visible_child_name("result")
+    def _show_success(self, path: Path) -> None:
+        self._show_error("")
+        self._success_path = path
+        self.result_message.setText(_("Report saved to:\n{}").format(path))
+        self._form_page.setEnabled(False)
+        self.export_button.setEnabled(False)
+        self.stack.setCurrentWidget(self._success_page)
 
-    def _on_open_file_clicked(self, button: Gtk.Button) -> None:
-        """Open the exported file."""
-        if self._output_path:
-            try:
-                Gio.AppInfo.launch_default_for_uri(f"file://{self._output_path}", None)
-            except Exception as e:
-                logger.error(f"Failed to open file: {e}")
-                # Fallback to xdg-open
-                subprocess.Popen(["xdg-open", self._output_path])
-
-    def _on_show_folder_clicked(self, button: Gtk.Button) -> None:
-        """Show the file in file manager."""
-        if self._output_path:
-            try:
-                folder = str(Path(self._output_path).parent)
-                Gio.AppInfo.launch_default_for_uri(f"file://{folder}", None)
-            except Exception as e:
-                logger.error(f"Failed to open folder: {e}")
-                subprocess.Popen(["xdg-open", folder])
-
-    def _on_cancel_clicked(self, button: Gtk.Button) -> None:
-        """Handle cancel/close button click."""
-        self._cancelled = not self._export_success
-        self.close()
-
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
     def get_format(self) -> ReportFormat:
-        """Get selected report format."""
-        format_idx = self._format_row.get_selected()
-        format_map = {
-            0: ReportFormat.PDF,
-            1: ReportFormat.CSV,
-            2: ReportFormat.JSON,
-        }
-        return format_map.get(format_idx, ReportFormat.PDF)
+        """Return the currently selected report format."""
+        index = self.format_combo.currentIndex()
+        if 0 <= index < len(_FORMAT_ORDER):
+            return _FORMAT_ORDER[index]
+        return ReportFormat.PDF
 
-    def get_output_path(self) -> str | None:
-        """Get selected output file path."""
-        return self._output_path
+    def set_format(self, report_format: ReportFormat) -> None:
+        """Select a report format programmatically."""
+        try:
+            self.format_combo.setCurrentIndex(_FORMAT_ORDER.index(report_format))
+        except ValueError:
+            self.format_combo.setCurrentIndex(0)
 
-    def was_cancelled(self) -> bool:
-        """Check if dialog was cancelled."""
-        return self._cancelled
+    def get_output_path(self) -> Path | None:
+        """Return the configured output path, or None when empty."""
+        text = self.path_edit.text().strip()
+        if not text:
+            return None
+        return Path(text)
+
+    def set_output_path(self, path: Path | str) -> None:
+        """Set the output file path in the line edit."""
+        self.path_edit.setText(str(path))
+        self._show_error("")
 
     def was_successful(self) -> bool:
-        """Check if export was successful."""
+        """Return True if the report was exported successfully."""
         return self._export_success
+
+    def was_cancelled(self) -> bool:
+        """Return True if the dialog was cancelled without a successful export."""
+        return self._cancelled
+
+    def export(self) -> bool:
+        """Generate and write the report. Returns True on success."""
+        if self._export_success:
+            return True
+
+        self._show_error("")
+
+        if self._validation_result is None:
+            self._show_error(_("No validation result to export"))
+            return False
+
+        output_path = self.get_output_path()
+        if output_path is None:
+            self._show_error(_("Please select output file location"))
+            return False
+
+        try:
+            options = ReportOptions(
+                include_summary=self.include_summary_checkbox.isChecked(),
+                include_details=self.include_details_checkbox.isChecked(),
+                include_certificate_info=self.include_certificate_checkbox.isChecked(),
+                title=_("PDF Validation Report"),
+            )
+            generator = ValidationReportGenerator(options)
+            report_data = generator.generate(
+                results=[self._validation_result],
+                format=self.get_format(),
+            )
+
+            if not output_path.parent.exists():
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+
+            if isinstance(report_data, bytes):
+                output_path.write_bytes(report_data)
+            else:
+                output_path.write_text(report_data, encoding="utf-8")
+        except Exception as exc:  # noqa: BLE001 - report export boundary
+            logger.error(f"Export failed: {exc}")
+            self._show_error(_("Export failed: {}").format(exc))
+            return False
+
+        logger.info(f"Report exported to: {output_path}")
+        self._export_success = True
+        self._cancelled = False
+        self._show_success(output_path)
+        return True
+
+    # ------------------------------------------------------------------
+    # Slots
+    # ------------------------------------------------------------------
+    def _on_browse_clicked(self) -> None:
+        report_format = self.get_format()
+        extension = _FORMAT_EXTENSIONS.get(report_format, "pdf")
+        current = self.path_edit.text().strip()
+        start = current if current else f"validation_report.{extension}"
+        selected, _selected_filter = QFileDialog.getSaveFileName(
+            self,
+            _("Save Report As"),
+            start,
+            _file_filter(report_format),
+        )
+        if selected:
+            self.set_output_path(selected)
+
+    def _on_export_clicked(self) -> None:
+        self.export()
+
+    def _on_cancel_clicked(self) -> None:
+        self.reject()
+
+    def _on_open_file_clicked(self) -> None:
+        if self._success_path is not None:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._success_path)))
+
+    def _on_show_folder_clicked(self) -> None:
+        if self._success_path is not None:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._success_path.parent)))
+
+    def reject(self) -> None:
+        if not self._export_success:
+            self._cancelled = True
+        super().reject()

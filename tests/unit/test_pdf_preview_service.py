@@ -5,7 +5,7 @@ from pathlib import Path
 import fitz
 import pytest
 
-from pdfsigner.ui.pdf_preview import (
+from pdfsigner.gui.pdf_preview import (
     PdfPreviewError,
     RenderedPage,
     determine_preview_page,

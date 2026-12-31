@@ -39,8 +39,9 @@ dependencies = [
     "pdfminer-six>=20251230",
     "pynacl>=1.6.2",
     "nltk>=3.9.3",
+    # Cross-platform desktop GUI (Linux, macOS, Windows)
+    "PySide6>=6.8.0",
 ]
-# Note: PyGObject is used from system (python3-gi) for GTK4 bindings
 
 [project.optional-dependencies]
 dev = [
@@ -61,10 +62,7 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pdfsigner"]
-
-[tool.hatch.build.targets.wheel.force-include]
-"src/pdfsigner/gui/styles.css" = "pdfsigner/gui/styles.css"
-"src/pdfsigner/config/builtin_templates" = "pdfsigner/config/builtin_templates"
+artifacts = ["src/pdfsigner/gui/styles.qss", "src/pdfsigner/gui/resources/**"]
 
 [tool.ruff]
 target-version = "py312"
@@ -72,14 +70,11 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "W", "UP", "S"]
-# E402: Ignorar en archivos GTK (gi.require_version debe ir antes de imports)
+# E402: allow imports after optional path setup in entry points
 # S101: assert is OK in tests and non-production code
 ignore = ["E402", "S101"]
 
 [tool.ruff.lint.per-file-ignores]
-# Archivos que usan PyGObject necesitan imports después de gi.require_version
-"src/pdfsigner/gui/*.py" = ["E402"]
-"src/pdfsigner/ui/**/*.py" = ["E402"]
 # Tests: allow PascalCase for mock variables (common convention)
 "tests/**/*.py" = ["N806"]
 
@@ -92,14 +87,13 @@ markers = [
     "slow: marks tests as slow-running (> 30s)",
     "pkcs11: marks tests requiring SoftHSM or real PKCS#11 tokens",
     "integration: marks tests as integration tests (require external services)",
-    "gui: marks tests as GUI tests (GTK4/libadwaita with mocked display)",
+    "gui: marks tests as GUI tests (PySide6/Qt, runnable offscreen)",
 ]
 
 [tool.coverage.run]
 source = ["src/pdfsigner"]
 omit = [
     "src/pdfsigner/gui/*",
-    "src/pdfsigner/ui/*",
     "src/pdfsigner/cli/*",
     "src/pdfsigner/i18n/*",
 ]
@@ -113,7 +107,7 @@ exclude_lines = [
 
 [tool.mypy]
 python_version = "3.12"
-warn_return_any = false  # Demasiados falsos positivos con PyGObject
+warn_return_any = false
 warn_unused_ignores = true
 # Ignorar errores en módulos externos sin stubs
 ignore_missing_imports = true
@@ -123,7 +117,6 @@ module = [
     "pyhanko.*",
     "pkcs11.*",
     "fitz.*",
-    "gi.*",
 ]
 ignore_errors = true
 

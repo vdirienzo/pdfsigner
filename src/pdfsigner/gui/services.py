@@ -1,0 +1,365 @@
+"""Thin adapters between the PySide6 GUI and the existing PDFSigner core.
+
+No signing, PKCS#11 or validation logic is reimplemented here: these
+functions only normalize the real and dry-run core APIs into the small
+dataclasses consumed by Qt workers and widgets.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from loguru import logger
+
+from pdfsigner.config.settings import get_settings
+from pdfsigner.core.mock import MockBatchManager, MockNSSHandler
+from pdfsigner.core.signer.batch_manager import BatchManager
+from pdfsigner.core.token.cert_selector import CertificateSelector
+from pdfsigner.core.token.nss_handler import NSSHandler
+from pdfsigner.core.validator.pdf_validator import PDFValidator, ValidationResult
+from pdfsigner.exceptions import (
+    CertificateNotFoundError,
+    NSSConfigError,
+    TokenAuthenticationError,
+    TokenNotFoundError,
+)
+from pdfsigner.gui.models import (
+    CertificateChoice,
+    ProgressInfo,
+    SignFileResult,
+    SignOutcome,
+    SignRequest,
+)
+
+
+class SigningCancelledError(Exception):
+    """Internal signal used to stop a simulated batch immediately."""
+
+
+def friendly_error_message(exc: BaseException) -> str:
+    """Translate core exceptions into actionable, user-facing messages."""
+    if isinstance(exc, TokenNotFoundError):
+        detail = str(exc).strip() or "USB token not detected."
+        return f"{detail}\n\nCheck that the token is connected and its PKCS#11 driver is installed."
+    if isinstance(exc, NSSConfigError):
+        return (
+            f"{exc}\n\nSet a valid NSS database path in Preferences (Ctrl+,) or run the NSS setup."
+        )
+    if isinstance(exc, TokenAuthenticationError):
+        return str(exc).strip() or "Incorrect PIN or authentication failed."
+    if isinstance(exc, CertificateNotFoundError):
+        return (
+            f"{exc}\n\n"
+            "Make sure the token contains a valid signing certificate that has not expired."
+        )
+    message = str(exc).strip()
+    return message or exc.__class__.__name__
+
+
+def _display_name_from_subject(subject: str, fallback: str) -> str:
+    """Extract the common name from an RFC4514 subject, falling back to label."""
+    for part in subject.split(","):
+        stripped = part.strip()
+        if stripped.upper().startswith("CN="):
+            value = stripped[3:].strip()
+            if value:
+                return value
+    return fallback
+
+
+def _normalize_mock_certificate(cert: Any) -> CertificateChoice:
+    info = cert.info
+    not_before = info.not_before if isinstance(info.not_before, datetime) else None
+    not_after = info.not_after if isinstance(info.not_after, datetime) else None
+    display_name = str(getattr(cert, "display_name", "") or info.subject)
+    return CertificateChoice(
+        label=display_name,
+        display_name=display_name,
+        subject=str(info.subject),
+        issuer=str(info.issuer),
+        serial_number=str(info.serial_number),
+        not_before=(not_before.isoformat() if not_before else str(info.not_before)),
+        not_after=(not_after.isoformat() if not_after else str(info.not_after)),
+        pkcs11_id=bytes(info.pkcs11_id),
+        days_until_expiry=int(getattr(cert, "days_until_expiry", 0)),
+        is_expiring_soon=bool(getattr(cert, "is_expiring_soon", False)),
+        can_sign=True,
+    )
+
+
+def _normalize_valid_certificate(cert: Any) -> CertificateChoice:
+    info = cert.info
+    return CertificateChoice(
+        label=str(info.label),
+        display_name=str(cert.display_name),
+        subject=str(info.subject),
+        issuer=str(info.issuer),
+        serial_number=str(info.serial_number),
+        not_before=str(info.not_before),
+        not_after=str(info.not_after),
+        pkcs11_id=bytes(info.pkcs11_id),
+        days_until_expiry=int(cert.days_until_expiry),
+        is_expiring_soon=bool(cert.is_expiring_soon),
+        can_sign=bool(info.can_sign),
+    )
+
+
+def load_certificates(
+    *,
+    dry_run: bool,
+    pin: str | None = None,
+    nss_db_path: Path | None = None,
+) -> list[CertificateChoice]:
+    """Read signing certificates from the token (or the dry-run mock).
+
+    This function performs blocking PKCS#11 I/O and must run in a worker
+    thread, never on the GUI thread.
+
+    Raises:
+        TokenAuthenticationError: In real mode when no PIN / wrong PIN.
+        CertificateNotFoundError: When the token has no valid signing certs.
+        TokenNotFoundError: When the token or PKCS#11 driver is unavailable.
+    """
+    if dry_run:
+        mock = MockNSSHandler()
+        try:
+            mock.initialize()
+            mock.connect_token()
+            # The mock requires at least four characters; listing does not
+            # depend on the real PIN, so use a neutral placeholder if unsaved.
+            mock.authenticate(pin if pin and len(pin) >= 4 else "0000")
+            certs = [_normalize_mock_certificate(cert) for cert in mock.get_certificates()]
+            if not certs:
+                raise CertificateNotFoundError("No simulated certificates available")
+            return certs
+        finally:
+            mock.close()
+
+    if not pin:
+        raise TokenAuthenticationError(
+            "A PIN is required to unlock the token and read its certificates."
+        )
+
+    handler = NSSHandler(nss_db_path=nss_db_path) if nss_db_path is not None else NSSHandler()
+    try:
+        handler.initialize()
+        handler.connect_token()
+        handler.authenticate(pin)
+        valid_certs = CertificateSelector(handler).get_valid_certificates()
+        return [_normalize_valid_certificate(cert) for cert in valid_certs]
+    finally:
+        try:
+            handler.close()
+        except Exception as exc:  # pragma: no cover - defensive cleanup
+            logger.debug(f"Could not close token session after listing certs: {exc}")
+
+
+def _normalize_progress(progress: Any, files: list[Path]) -> ProgressInfo:
+    """Normalize BatchProgress / MockBatchProgress into ProgressInfo."""
+    total = int(getattr(progress, "total", len(files)) or len(files))
+    completed = int(getattr(progress, "completed", 0) or 0)
+    failed = int(getattr(progress, "failed", 0) or 0)
+    raw_current = getattr(progress, "current_file", None)
+    current_path: Path | None = None
+    current_file: str | None = None
+    if raw_current:
+        if isinstance(raw_current, Path):
+            current_path = raw_current
+            current_file = raw_current.name
+        else:
+            text = str(raw_current)
+            current_path = Path(text)
+            current_file = current_path.name
+            if current_path not in files:
+                # Real BatchManager reports only the basename.
+                match = next((p for p in files if p.name == current_file), None)
+                if match is not None:
+                    current_path = match
+    status = str(getattr(progress, "status", "") or "")
+    message = str(getattr(progress, "message", "") or "")
+    if not status:
+        status = "processing" if current_file else "completed"
+    percentage = float(getattr(progress, "percentage", 0.0) or 0.0)
+    if percentage <= 0.0 and total:
+        percentage = (completed + failed) / total * 100.0
+    return ProgressInfo(
+        total=total,
+        completed=completed,
+        failed=failed,
+        current_file=current_file,
+        current_path=current_path,
+        percentage=percentage,
+        status=status,
+        message=message,
+    )
+
+
+def _normalize_results(raw_results: list[Any]) -> list[SignFileResult]:
+    results: list[SignFileResult] = []
+    for raw in raw_results:
+        output_path = getattr(raw, "output_path", None)
+        results.append(
+            SignFileResult(
+                success=bool(getattr(raw, "success", False)),
+                input_path=Path(getattr(raw, "input_path")),
+                output_path=Path(output_path) if output_path else None,
+                error=getattr(raw, "error", None),
+                signed_at=getattr(raw, "signed_at", None),
+            )
+        )
+    return results
+
+
+def sign_files(
+    request: SignRequest,
+    *,
+    progress_callback: Callable[[ProgressInfo], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> SignOutcome:
+    """Sign files using BatchManager (real) or MockBatchManager (dry-run).
+
+    Blocking: always call from a worker thread.
+    """
+    files = [Path(path) for path in request.files]
+    if not files:
+        return SignOutcome(total=0, successful=0, failed=0, dry_run=request.dry_run)
+
+    settings = get_settings()
+    dry_run = request.dry_run
+    if not dry_run and not request.pin:
+        raise TokenAuthenticationError("A PIN is required to sign PDFs.")
+
+    def _on_progress(raw_progress: Any) -> None:
+        info = _normalize_progress(raw_progress, files)
+        if progress_callback is not None:
+            progress_callback(info)
+        if cancel_event is not None and cancel_event.is_set():
+            manager = active_manager[0]
+            if manager is not None and hasattr(manager, "cancel"):
+                manager.cancel()
+            if dry_run:
+                raise SigningCancelledError()
+
+    active_manager: list[Any] = [None]
+    cancelled = False
+    result: Any = None
+
+    if dry_run:
+        delay = request.simulation_delay
+        if delay is None:
+            delay = 0.5
+        mock_manager = MockBatchManager(delay=delay)
+        active_manager[0] = mock_manager
+        try:
+            result = mock_manager.sign_batch(
+                files=files,
+                pin=request.pin,
+                appearance=request.appearance,
+                cert_id=request.cert_id,
+                progress_callback=_on_progress,
+                template_override=request.template,
+                reason=request.reason,
+                location=request.location,
+                contact_info=request.contact_info,
+            )
+        except SigningCancelledError:
+            cancelled = True
+    else:
+        nss_path = request.nss_db_path if request.nss_db_path is not None else settings.nss_db_path
+        handler = NSSHandler(nss_db_path=nss_path)
+        try:
+            handler.initialize()
+            handler.connect_token()
+            handler.authenticate(request.pin)
+            batch_manager = BatchManager(handler)
+            active_manager[0] = batch_manager
+            result = batch_manager.sign_batch(
+                pdf_files=files,
+                appearance=request.appearance,
+                cert_id=request.cert_id,
+                progress_callback=_on_progress,
+                template_override=request.template,
+                reason=request.reason,
+                location=request.location,
+                contact_info=request.contact_info,
+            )
+        finally:
+            try:
+                handler.close()
+            except Exception as exc:  # pragma: no cover - defensive cleanup
+                logger.debug(f"Could not close token session after signing: {exc}")
+
+    raw_results = list(getattr(result, "results", []) or []) if result is not None else []
+    normalized_results = _normalize_results(raw_results)
+    successful = int(
+        getattr(
+            result,
+            "successful",
+            sum(1 for item in normalized_results if item.success),
+        )
+        or 0
+    )
+    failed = int(
+        getattr(
+            result,
+            "failed",
+            sum(1 for item in normalized_results if not item.success),
+        )
+        or 0
+    )
+    # A cancel requested after every file was processed is not a cancelled batch.
+    cancelled = bool(
+        cancel_event is not None
+        and cancel_event.is_set()
+        and (result is None or len(normalized_results) < len(files))
+    )
+    if result is None and cancelled:
+        successful = 0
+        failed = 0
+    return SignOutcome(
+        total=len(files),
+        successful=successful,
+        failed=failed,
+        results=normalized_results,
+        dry_run=dry_run,
+        cancelled=cancelled,
+    )
+
+
+def validate_files(
+    files: list[Path],
+    *,
+    result_callback: Callable[[ValidationResult], None] | None = None,
+) -> list[ValidationResult]:
+    """Validate PDF signatures using the existing PDFValidator.
+
+    Blocking: always call from a worker thread.
+    """
+    validator = PDFValidator()
+    results: list[ValidationResult] = []
+    for file_path in files:
+        try:
+            result = validator.validate(Path(file_path))
+        except Exception as exc:  # defensive: core normally catches all
+            logger.warning(f"Validation failed for {file_path}: {exc}")
+            result = ValidationResult(
+                file_path=Path(file_path),
+                is_signed=False,
+                signature_count=0,
+                all_valid=False,
+                signatures=[],
+                error=str(exc),
+            )
+        results.append(result)
+        if result_callback is not None:
+            result_callback(result)
+    return results
+
+
+def now_utc() -> datetime:
+    """Current UTC time (kept here so tests can monkeypatch if needed)."""
+    return datetime.now(UTC)

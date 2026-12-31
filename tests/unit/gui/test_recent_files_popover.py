@@ -2,6 +2,10 @@
 
 from datetime import datetime, timedelta
 
+import pytest
+
+pytestmark = pytest.mark.gui
+
 # Note: Full GTK widget testing is challenging with mocks.
 # These tests focus on testable pure logic.
 # More comprehensive tests are in integration/E2E suites.

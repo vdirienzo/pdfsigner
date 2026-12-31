@@ -89,12 +89,12 @@ install_deps_debian() {
     log_step "Installing dependencies for Debian/Ubuntu..."
 
     local PACKAGES=(
-        "python3-gi"
-        "python3-gi-cairo"
-        "gir1.2-gtk-4.0"
-        "gir1.2-adw-1"
         "libnss3-tools"
         "opensc"
+        "libxcb-cursor0"
+        "libxkbcommon-x11-0"
+        "libegl1"
+        "libgl1"
     )
 
     # Check which are missing
@@ -129,11 +129,12 @@ install_deps_fedora() {
     log_step "Installing dependencies for Fedora/RHEL..."
 
     local PACKAGES=(
-        "python3-gobject"
-        "gtk4"
-        "libadwaita"
         "nss-tools"
         "opensc"
+        "libxkbcommon-x11"
+        "xcb-util-cursor"
+        "mesa-libEGL"
+        "mesa-libGL"
     )
 
     # Check which are missing
@@ -167,11 +168,12 @@ install_deps_arch() {
     log_step "Installing dependencies for Arch Linux..."
 
     local PACKAGES=(
-        "python-gobject"
-        "gtk4"
-        "libadwaita"
         "nss"
         "opensc"
+        "libxkbcommon-x11"
+        "xcb-util-cursor"
+        "libegl"
+        "libgl"
     )
 
     # Check which are missing
@@ -205,12 +207,12 @@ install_deps_opensuse() {
     log_step "Installing dependencies for openSUSE..."
 
     local PACKAGES=(
-        "python3-gobject"
-        "python3-gobject-Gdk"
-        "gtk4"
-        "libadwaita-1-0"
         "mozilla-nss-tools"
         "opensc"
+        "libxkbcommon-x11-0"
+        "libxcb-cursor0"
+        "libEGL1"
+        "libGL1"
     )
 
     # Check which are missing
@@ -272,8 +274,7 @@ install_system_deps() {
             else
                 log_warning "Unrecognized distribution: $DISTRO_NAME"
                 log_info "Install the following packages manually:"
-                echo "  - Python GTK4 bindings (python3-gi, gir1.2-gtk-4.0)"
-                echo "  - libadwaita (gir1.2-adw-1)"
+                echo "  - Qt/PySide6 runtime libraries (libxcb-cursor0, libxkbcommon-x11-0, libegl1)"
                 echo "  - NSS tools (libnss3-tools)"
                 echo "  - OpenSC (opensc)"
             fi
@@ -316,23 +317,15 @@ install_uv() {
 }
 
 # ============================================================================
-# Configure venv with system site-packages
+# Configure venv
 # ============================================================================
 
 setup_venv() {
     log_step "Configuring virtual environment..."
 
-    # Sync dependencies
+    # Sync dependencies (installs PySide6 from pyproject.toml)
     uv sync
-
-    # Add access to system packages (for gi)
-    local VENV_SITE_PACKAGES
-    VENV_SITE_PACKAGES=$(find .venv/lib -type d -name "site-packages" | head -1)
-
-    if [ -n "$VENV_SITE_PACKAGES" ]; then
-        echo "/usr/lib/python3/dist-packages" > "$VENV_SITE_PACKAGES/system-packages.pth"
-        log_success "Configured access to system packages (PyGObject)"
-    fi
+    log_success "Virtual environment ready"
 }
 
 # ============================================================================
@@ -411,27 +404,11 @@ verify_installation() {
 
     local ALL_OK=true
 
-    # Verify gi
-    if python_pkg_installed gi; then
-        log_success "PyGObject (gi) available"
+    # Verify PySide6 (installed by uv sync)
+    if uv run python -c "from PySide6.QtWidgets import QApplication" &>/dev/null; then
+        log_success "PySide6 (Qt 6) available"
     else
-        log_error "PyGObject (gi) not available"
-        ALL_OK=false
-    fi
-
-    # Verify GTK4
-    if python3 -c "import gi; gi.require_version('Gtk', '4.0'); from gi.repository import Gtk" 2>/dev/null; then
-        log_success "GTK4 available"
-    else
-        log_error "GTK4 not available"
-        ALL_OK=false
-    fi
-
-    # Verify libadwaita
-    if python3 -c "import gi; gi.require_version('Adw', '1'); from gi.repository import Adw" 2>/dev/null; then
-        log_success "libadwaita available"
-    else
-        log_error "libadwaita not available"
+        log_error "PySide6 not available (run: uv sync)"
         ALL_OK=false
     fi
 

@@ -8,10 +8,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-import gi
+try:  # Optional GTK integration (the PySide6 GUI uses its own recent store)
+    import gi
 
-gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gtk
+except Exception:  # pragma: no cover - exercised on machines without PyGObject
+    Gtk = None  # type: ignore[assignment]
 
 
 @dataclass
@@ -31,11 +34,13 @@ class RecentFilesManager:
     APP_NAME = "pdfsigner"
 
     def __init__(self, limit: int = 10):
-        try:
-            self._manager = Gtk.RecentManager.get_default()
-        except Exception:
-            # May fail without a display (tests, CLI)
-            self._manager = None
+        self._manager = None
+        if Gtk is not None:
+            try:
+                self._manager = Gtk.RecentManager.get_default()
+            except Exception:
+                # May fail without a display (tests, CLI)
+                self._manager = None
         self._limit = limit
 
     def add_file(self, path: Path, operation: str = "signed") -> bool:

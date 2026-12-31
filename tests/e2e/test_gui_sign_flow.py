@@ -1,363 +1,501 @@
-"""
-test_gui_sign_flow.py - GUI structure tests for PDFSigner
+"""End-to-end tests for the PySide6 GUI (headless offscreen).
 
-Tests that verify GUI component structure exists correctly.
-These tests use GTK mocks and verify code structure, not runtime behavior.
-
-Note: Tests that require real GTK widgets to function were removed because
-the mocking approach doesn't allow testing actual widget behavior.
-For real GUI testing, use xvfb-run with unmocked GTK.
+Covers main-window launch, file loading, background token certificate
+reading, dry-run signing with progress/result handling, validation and
+error messaging. Widgets are real Qt widgets; only token/signing boundaries
+are replaced where a physical token would be required.
 """
+
+from __future__ import annotations
 
 import os
-import sys
-import tempfile
+import time
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import fitz  # PyMuPDF
 import pytest
-
-# Skip all tests if no display available
-DISPLAY_AVAILABLE = os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
-
-# Install GTK mocks before any GUI module import
-sys.path.insert(0, str(Path(__file__).parent.parent / "unit"))
-import conftest_gui  # noqa: F401
-import gi
-
-gi.require_version("Gtk", "4.0")
-gi.require_version("Adw", "1")
-from gi.repository import Adw, Gtk
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from pdfsigner.config.settings import Settings
-from pdfsigner.core.mock.mock_batch import MockBatchManager
 from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
 from pdfsigner.core.signer.pdf_signer import SignatureAppearance
-from pdfsigner.gui.file_list_widget import FileListWidget
-from pdfsigner.gui.main_window import MainWindow
-from pdfsigner.gui.signing_handler import SigningHandler
-
-# ============================================================================
-# Fixtures
-# ============================================================================
+from pdfsigner.exceptions import TokenNotFoundError
+from pdfsigner.gui.dialogs.progress_dialog import ProgressDialog
+from pdfsigner.gui.models import CertificateChoice
+from pdfsigner.gui.recent_files import RecentFilesStore
+from pdfsigner.gui.signature_options import SignatureOptionsResult
 
 
-@pytest.fixture
-def temp_dir():
-    """Create a temporary directory for test outputs."""
-    tmp = tempfile.mkdtemp(prefix="pdfsigner_gui_e2e_")
-    yield Path(tmp)
-    import shutil
-
-    shutil.rmtree(tmp, ignore_errors=True)
+@pytest.fixture(scope="session")
+def qapp():
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication([])
+    yield app
 
 
-@pytest.fixture
-def sample_pdf(temp_dir: Path) -> Path:
-    """Create a simple 1-page PDF for testing."""
-    pdf_path = temp_dir / "sample.pdf"
+def _wait_until(qapp, predicate, timeout: float = 8.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        qapp.processEvents()
+        if predicate():
+            return True
+        time.sleep(0.015)
+    qapp.processEvents()
+    return bool(predicate())
+
+
+def _make_pdf(path: Path, text: str = "PDFSigner E2E") -> Path:
     doc = fitz.open()
-    page = doc.new_page(width=595, height=842)  # A4
-    page.insert_text((72, 72), "Test Document", fontsize=24)
-    page.insert_text((72, 120), "Sample PDF for GUI E2E tests.", fontsize=12)
-    doc.save(pdf_path)
+    page = doc.new_page(width=595, height=842)
+    page.insert_text((72, 72), text, fontsize=18)
+    doc.save(path)
     doc.close()
-    return pdf_path
+    return path
+
+
+def _fake_certificates() -> list[CertificateChoice]:
+    return [
+        CertificateChoice(
+            label="E2E Signer",
+            display_name="E2E Signer",
+            subject="CN=E2E Signer,O=PDFSigner Tests",
+            issuer="CN=Test CA,O=PDFSigner Tests",
+            serial_number="E2E123",
+            not_before="2024-01-01T00:00:00+00:00",
+            not_after="2032-01-01T00:00:00+00:00",
+            pkcs11_id=b"E2E-CERT-ID",
+            days_until_expiry=900,
+        )
+    ]
+
+
+class FastMockBatchManager:
+    """Real MockBatchManager with zero artificial delay for fast tests."""
+
+    def __init__(self, *args, **kwargs):
+        from pdfsigner.core.mock import MockBatchManager
+
+        self._inner = MockBatchManager(*args, **kwargs)
+
+    def sign_batch(self, **kwargs):
+        self._inner.delay = 0.0
+        return self._inner.sign_batch(**kwargs)
 
 
 @pytest.fixture
-def multiple_pdfs(temp_dir: Path) -> list[Path]:
-    """Create multiple PDFs for batch testing."""
-    pdfs = []
-    for i in range(3):
-        pdf_path = temp_dir / f"batch_{i}.pdf"
-        doc = fitz.open()
-        page = doc.new_page(width=595, height=842)
-        page.insert_text((72, 72), f"Batch Document {i}", fontsize=24)
-        doc.save(pdf_path)
-        doc.close()
-        pdfs.append(pdf_path)
-    return pdfs
+def sample_pdf(tmp_path: Path) -> Path:
+    return _make_pdf(tmp_path / "sample.pdf")
 
 
 @pytest.fixture
-def mock_settings(temp_dir: Path, monkeypatch):
-    """Mock settings with temp directories and dry-run enabled."""
-    nss_dir = temp_dir / ".nss"
+def multiple_pdfs(tmp_path: Path) -> list[Path]:
+    return [_make_pdf(tmp_path / f"batch_{index}.pdf", f"Batch {index}") for index in range(3)]
+
+
+@pytest.fixture
+def mock_settings(tmp_path: Path, monkeypatch, qapp):
+    nss_dir = tmp_path / ".nss"
     nss_dir.mkdir()
-
     settings = Settings(
         nss_db_path=nss_dir,
-        tsa_url="https://test.tsa.example.com",
         dry_run=True,
-        recent_files_enabled=True,
-        recent_files_limit=10,
-        system_notifications_enabled=True,
+        recent_files_enabled=False,
+        pin_cache_enabled=False,
+        system_notifications_enabled=False,
+        log_level="WARNING",
+        theme="light",
+        signature_template="default",
     )
-
-    monkeypatch.setattr("pdfsigner.config.settings.get_settings", lambda: settings)
+    monkeypatch.setattr("pdfsigner.config.settings._settings", settings)
+    monkeypatch.setattr(
+        "pdfsigner.gui.workers.load_certificates",
+        lambda **kwargs: _fake_certificates(),
+    )
+    monkeypatch.setattr("pdfsigner.gui.services.MockBatchManager", FastMockBatchManager)
+    store = RecentFilesStore(path=tmp_path / "recent.json")
+    monkeypatch.setattr("pdfsigner.gui.main_window.get_recent_files_store", lambda: store)
     return settings
 
 
-# ============================================================================
-# Test Classes - Structure Verification
-# ============================================================================
+@pytest.fixture
+def errors(monkeypatch):
+    captured: list[tuple[str, str]] = []
+
+    def _critical(parent, title, message, *args, **kwargs):
+        captured.append((title, message))
+        return QMessageBox.StandardButton.Ok
+
+    monkeypatch.setattr("pdfsigner.gui.main_window.QMessageBox.critical", staticmethod(_critical))
+    return captured
 
 
-@pytest.mark.gui
-@pytest.mark.skipif(not DISPLAY_AVAILABLE, reason="No display available")
+@pytest.fixture
+def window(mock_settings, errors, qapp):
+    from pdfsigner.gui.main_window import MainWindow
+
+    win = MainWindow()
+    assert _wait_until(
+        qapp,
+        lambda: not win._cert_loading and win.cert_selector.selected_certificate() is not None,
+    )
+    yield win
+    win.close()
+    win.deleteLater()
+    qapp.processEvents()
+
+
 class TestMainWindowLaunch:
-    """Tests for main window initialization and structure."""
-
-    def test_main_window_launches(self, mock_settings):
-        """Test main window creation."""
-        window = MainWindow()
-
-        assert window is not None
-        assert isinstance(window, Adw.ApplicationWindow)
-        assert window.get_title() is not None
-
-        # Verify essential components exist
-        assert hasattr(window, "file_list")
-        assert hasattr(window, "sign_button")
-        assert hasattr(window, "info_label")
-        assert hasattr(window, "toast_overlay")
-
-    def test_main_window_has_handlers(self, mock_settings):
-        """Test main window has signing and validation handlers."""
-        window = MainWindow()
-
-        assert hasattr(window, "signing_handler")
-        assert hasattr(window, "validation_handler")
-        assert hasattr(window.signing_handler, "sign_files")
-
-    def test_main_window_default_size(self, mock_settings):
-        """Test main window has correct default size in source."""
-        import inspect
-
-        source = inspect.getsource(MainWindow.__init__)
-        assert "set_default_size(700, 500)" in source
-
-    def test_main_window_has_action_bar(self, mock_settings):
-        """Test main window has bottom action bar with buttons."""
-        window = MainWindow()
-
-        assert hasattr(window, "sign_button")
-        assert hasattr(window, "info_label")
-
-    def test_main_window_has_header_bar(self, mock_settings):
-        """Test main window has header bar with menu in source."""
-        import inspect
-
-        source = inspect.getsource(MainWindow._setup_ui)
-        assert "Adw.HeaderBar()" in source
-        assert "MenuButton" in source
-
-
-@pytest.mark.gui
-@pytest.mark.skipif(not DISPLAY_AVAILABLE, reason="No display available")
-class TestFileLoading:
-    """Tests for file loading structure."""
-
-    def test_add_nonpdf_files_ignored(self, mock_settings, temp_dir: Path):
-        """Test non-PDF files are filtered (verifies filter exists)."""
-        window = MainWindow()
-
-        txt_file = temp_dir / "test.txt"
-        txt_file.write_text("Not a PDF")
-
-        # The filter should reject .txt files
-        window.add_files([str(txt_file)])
-
-        # Files list should be empty (mocked but filter logic runs)
-        files = window.file_list.get_files()
-        assert len(files) == 0
-
-    def test_info_label_updates_method_exists(self, mock_settings):
-        """Test info label update method uses file count."""
-        import inspect
-
-        source = inspect.getsource(MainWindow._update_info_label)
-        assert "get_file_count()" in source
-
-
-@pytest.mark.gui
-@pytest.mark.skipif(not DISPLAY_AVAILABLE, reason="No display available")
-class TestSigningFlow:
-    """Tests for signing flow structure."""
-
-    def test_sign_button_exists(self, mock_settings, sample_pdf: Path):
-        """Test sign button exists after file loaded."""
-        window = MainWindow()
-        window.add_files([str(sample_pdf)])
-
+    def test_main_window_launches_with_core_widgets(self, window):
+        assert window.windowTitle() == "PDFSigner"
+        assert window.file_list is not None
+        assert window.cert_selector is not None
         assert window.sign_button is not None
+        assert window.validate_button is not None
+        assert window.info_label is not None
+        assert window.progress_bar is window.job_panel.progress_bar
+        assert window.sign_action.text() == "Sign PDFs…"
+        assert window.validate_action.text() == "Validate Signatures"
+        assert not hasattr(window, "open_header_button")
+        assert window.add_button.text() == "Add PDFs…"
+        assert not hasattr(window.file_list.empty_state, "add_button")
+        assert not hasattr(window.file_list, "add_requested")
 
-    def test_toast_notification_method_works(self, mock_settings):
-        """Test toast notification method executes without error."""
-        window = MainWindow()
-
-        # Should not raise
-        window.show_toast("Test message")
-
-        assert hasattr(window, "toast_overlay")
-
-    def test_show_error_method_exists(self, mock_settings):
-        """Test error display method exists on handler."""
-        window = MainWindow()
-
-        # Should not raise
-        window.signing_handler._show_error("Error", "Test error")
-
-        assert hasattr(window.signing_handler, "_show_error")
-
-
-@pytest.mark.gui
-@pytest.mark.skipif(not DISPLAY_AVAILABLE, reason="No display available")
-class TestRecentFiles:
-    """Tests for recent files structure."""
-
-    def test_recent_files_button_exists(self, mock_settings):
-        """Test recent files button exists when enabled."""
-        mock_settings.recent_files_enabled = True
-        window = MainWindow()
-
-        assert hasattr(window, "recent_button")
-
-
-@pytest.mark.gui
-@pytest.mark.skipif(not DISPLAY_AVAILABLE, reason="No display available")
-class TestKeyboardShortcuts:
-    """Tests for keyboard shortcuts structure."""
-
-    def test_file_chooser_method_exists(self, mock_settings):
-        """Test file chooser method exists for Ctrl+O."""
-        window = MainWindow()
-
-        assert hasattr(window, "show_file_chooser")
+    def test_main_window_has_workflow_methods(self, window):
+        assert callable(window.sign_files)
+        assert callable(window.validate_files)
+        assert callable(window.refresh_certificates)
         assert callable(window.show_file_chooser)
+        assert callable(window.show_settings)
 
-    def test_sign_action_exists(self, mock_settings, sample_pdf: Path):
-        """Test sign action exists for Ctrl+S."""
-        window = MainWindow()
+    def test_window_size_and_dry_run_indicator(self, window):
+        assert window.width() >= 760
+        assert window.height() >= 540
+        assert not window.dry_run_badge.isHidden()
+        assert "dry-run" in window.dry_run_badge.text().lower()
 
-        with patch("pdfsigner.gui.file_list_widget.PDFValidator"):
-            window.add_files([str(sample_pdf)])
+    def test_accessibility_names_present(self, window):
+        assert window.file_list.accessibleName()
+        assert window.cert_selector.accessibleName()
+        assert window.file_list.accessibleDescription()
 
-            action = window.lookup_action("sign")
-            assert action is not None
-            assert hasattr(action, "activate")
-
-    def test_clear_action_exists(self, mock_settings):
-        """Test clear action exists."""
-        window = MainWindow()
-
-        action = window.lookup_action("clear")
-        assert action is not None
-
-    def test_validate_action_exists(self, mock_settings):
-        """Test validate action exists."""
-        window = MainWindow()
-
-        action = window.lookup_action("validate")
-        assert action is not None
-
-
-@pytest.mark.gui
-@pytest.mark.skipif(not DISPLAY_AVAILABLE, reason="No display available")
-class TestBatchOperations:
-    """Tests for batch operations structure."""
-
-    def test_sign_files_accepts_multiple(self, mock_settings):
-        """Test sign_files method accepts multiple files."""
-        import inspect
-
-        source = inspect.getsource(SigningHandler.sign_files)
-        assert "files" in source
-
-    def test_clear_removes_files(self, mock_settings, multiple_pdfs: list[Path]):
-        """Test clear method exists and is callable."""
-        window = MainWindow()
-        window.add_files([str(p) for p in multiple_pdfs])
-
-        # Should not raise
-        window._on_clear_clicked(None)
-
-        # Method executed (actual clearing is mocked)
-        files = window.file_list.get_files()
-        assert len(files) == 0
+    def test_signing_desk_panels_and_initial_summary(self, window):
+        assert window.file_panel.objectName() == "filePanel"
+        assert window.rail_panel.objectName() == "railPanel"
+        assert window.brand_tile.objectName() == "brandTile"
+        assert window.rail_panel.isAncestorOf(window.job_panel)
+        assert window.rail_panel.isAncestorOf(window.progress_bar)
+        assert not window.statusBar().isAncestorOf(window.progress_bar)
+        assert window.job_panel.objectName() == "jobPanel"
+        assert window.job_panel.status == "idle"
+        assert window.job_panel.message_label.text() == "Add PDF files to get started."
+        assert window.toast.objectName() == "toast"
 
 
-@pytest.mark.gui
-@pytest.mark.skipif(not DISPLAY_AVAILABLE, reason="No display available")
-class TestWindowState:
-    """Tests for window state structure."""
+class TestFileLoading:
+    def test_add_nonpdf_files_ignored(self, window, tmp_path):
+        txt = tmp_path / "notes.txt"
+        txt.write_text("plain text")
+        window.add_files([str(txt)])
+        assert window.file_list.get_file_count() == 0
+        assert window.info_label.text() == "Drag PDF files here"
 
-    def test_window_title_in_source(self, mock_settings):
-        """Test window title is set in source code."""
-        import inspect
+    def test_add_multiple_pdfs_updates_info_and_buttons(self, window, multiple_pdfs):
+        window.add_files([str(path) for path in multiple_pdfs])
+        assert window.file_list.get_files() == multiple_pdfs
+        assert window.file_list.get_file_count() == 3
+        assert "3 file(s) selected" in window.info_label.text()
+        assert window.sign_button.isEnabled()
+        assert window.validate_button.isEnabled()
 
-        source = inspect.getsource(MainWindow.__init__)
-        assert 'set_title(_("PDFSigner"))' in source
-
-    def test_toast_overlay_exists(self, mock_settings):
-        """Test toast overlay is set up."""
-        window = MainWindow()
-
-        assert hasattr(window, "toast_overlay")
-        assert window.toast_overlay is not None
-
-
-@pytest.mark.gui
-@pytest.mark.skipif(not DISPLAY_AVAILABLE, reason="No display available")
-class TestFileListWidget:
-    """Tests for FileListWidget structure."""
-
-    def test_file_list_widget_creation(self):
-        """Test FileListWidget can be created."""
-        widget = FileListWidget()
-
-        assert widget is not None
-        assert isinstance(widget, Gtk.ScrolledWindow)
+    def test_remove_and_clear_keep_ui_in_sync(self, window, multiple_pdfs):
+        window.add_files([str(path) for path in multiple_pdfs])
+        window.file_list.remove_file(multiple_pdfs[1])
+        assert window.file_list.get_files() == [multiple_pdfs[0], multiple_pdfs[2]]
+        assert "2 file(s) selected" in window.info_label.text()
+        window.clear_files()
+        assert window.file_list.get_file_count() == 0
+        assert window.info_label.text() == "Drag PDF files here"
+        assert not window.sign_button.isEnabled()
 
 
-@pytest.mark.gui
-@pytest.mark.skipif(not DISPLAY_AVAILABLE, reason="No display available")
-class TestIntegrationWorkflows:
-    """Integration structure tests."""
+class TestCertificateFlow:
+    def test_dry_run_certificates_load_in_background(self, window):
+        assert window.cert_selector.combo.count() == 1
+        selected = window.cert_selector.selected_certificate()
+        assert selected is not None
+        assert selected.display_name == "E2E Signer"
+        assert "E2E Signer" in window.cert_selector.details_label.text()
 
-    def test_dry_run_batch_manager_works(self, mock_settings, sample_pdf: Path):
-        """Test MockBatchManager for dry-run signing."""
-        mock_batch = MockBatchManager()
-        mock_result = mock_batch.sign_batch(
-            pdf_files=[sample_pdf],
-            appearance=SignatureAppearance(
-                visible=True, page="last", position_preference=PositionPreference.BOTTOM_RIGHT
-            ),
+    def test_refresh_certificates_reloads(self, window, mock_settings, qapp, monkeypatch):
+        calls = {"count": 0}
+
+        def fake_loader(**kwargs):
+            calls["count"] += 1
+            return _fake_certificates()
+
+        monkeypatch.setattr("pdfsigner.gui.workers.load_certificates", fake_loader)
+        window.refresh_certificates()
+        assert _wait_until(
+            qapp,
+            lambda: not window._cert_loading and calls["count"] == 1,
+        )
+        assert window.cert_selector.combo.count() == 1
+
+    def test_missing_token_shows_clear_error(
+        self, window, mock_settings, errors, qapp, monkeypatch
+    ):
+        window.settings.dry_run = False
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", lambda *a, **k: "1234")
+
+        def fail_loader(**kwargs):
+            raise TokenNotFoundError(
+                "No PKCS#11 library found. Verify that your token driver is installed."
+            )
+
+        monkeypatch.setattr("pdfsigner.gui.workers.load_certificates", fail_loader)
+        window.refresh_certificates()
+        assert _wait_until(qapp, lambda: not window._cert_loading and bool(errors))
+        assert errors[0][0] == "Token error"
+        assert "No PKCS#11 library found" in errors[0][1]
+        assert window.cert_selector.combo.count() == 0
+        assert "No PKCS#11 library found" in window.cert_selector.details_label.text()
+
+
+class TestDryRunSigningFlow:
+    def _patch_options(self, monkeypatch, visible: bool = True, metadata=None):
+        appearance = SignatureAppearance(
+            visible=visible,
+            page="last",
+            position_preference=PositionPreference.BOTTOM_RIGHT,
+        )
+        result = SignatureOptionsResult(
+            appearance=appearance,
+            template="default" if visible else "",
+            metadata=metadata
+            or {"reason": "Approval", "location": "Buenos Aires", "contact_info": "a@b.c"},
         )
 
-        assert mock_result.all_successful
+        class FakeOptionsDialog:
+            def __init__(self, *args, **kwargs):
+                pass
 
-    def test_settings_dialog_method_exists(self, mock_settings):
-        """Test settings dialog open method exists."""
-        window = MainWindow()
+            def exec(self):
+                return QDialog.DialogCode.Accepted
 
-        with patch("pdfsigner.gui.main_window.SettingsDialog") as mock_dialog_class:
-            mock_dialog = MagicMock()
-            mock_dialog_class.return_value = mock_dialog
+            def get_result(self):
+                return result
 
-            window.show_settings()
+        monkeypatch.setattr("pdfsigner.gui.main_window.SignatureOptionsDialog", FakeOptionsDialog)
+        return result
 
-            # Dialog close handler exists
-            window._on_settings_closed(mock_dialog)
+    def test_dry_run_signing_flow_single_file(
+        self, window, mock_settings, sample_pdf, errors, qapp, monkeypatch
+    ):
+        self._patch_options(monkeypatch)
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", lambda *a, **k: "1234")
+        window.add_files([str(sample_pdf)])
+        window.sign_button.click()
+        assert _wait_until(
+            qapp,
+            lambda: not window._signing_active
+            and not any(t.isRunning() for t in list(window._threads)),
+        )
+        output = sample_pdf.parent / "sample_signed.pdf"
+        assert output.exists()
+        assert window.file_list.get_status(sample_pdf) == "signed"
+        assert "sample_signed.pdf" in window.file_list.get_message(sample_pdf)
+        assert window.findChild(ProgressDialog) is None
+        assert not hasattr(window, "_progress_dialog")
+        assert window.job_panel.busy is False
+        assert window.job_panel.status == "done"
+        assert window.job_panel.message_label.text() == "Signed 1 file(s) successfully"
+        assert not window.job_panel.open_folder_button.isHidden()
+        assert "Signed 1 file(s) successfully" in window.statusBar().currentMessage()
+        assert window.toast.message_label.text() == "Signed 1 file(s) successfully"
+        assert window.toast.property("tone") == "success"
+        assert errors == []
 
-            assert hasattr(window, "recent_button")
+    def test_dry_run_signing_batch(
+        self, window, mock_settings, multiple_pdfs, errors, qapp, monkeypatch
+    ):
+        self._patch_options(monkeypatch)
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", lambda *a, **k: "1234")
+        window.add_files([str(path) for path in multiple_pdfs])
+        window.sign_files()
+        assert _wait_until(
+            qapp,
+            lambda: not window._signing_active
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=10.0,
+        )
+        assert len(errors) == 0
+        for pdf in multiple_pdfs:
+            assert (pdf.parent / f"{pdf.stem}_signed.pdf").exists()
+            assert window.file_list.get_status(pdf) == "signed"
+        assert window.job_panel.busy is False
+        assert window.job_panel.status == "done"
+        assert window.job_panel.message_label.text() == "Signed 3 file(s) successfully"
+        assert not window.job_panel.open_folder_button.isHidden()
+        assert "Signed 3 file(s) successfully" in window.statusBar().currentMessage()
+
+    def test_signing_passes_options_and_metadata_to_core_request(
+        self, window, mock_settings, sample_pdf, qapp, monkeypatch
+    ):
+        result = self._patch_options(
+            monkeypatch,
+            metadata={"reason": "Approved", "location": "CABA", "contact_info": "sign@example.com"},
+        )
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", lambda *a, **k: "9876")
+        captured = {}
+
+        def fake_sign(request, *, progress_callback=None, cancel_event=None):
+            from pdfsigner.gui.models import SignFileResult, SignOutcome
+
+            captured["request"] = request
+            captured["pin"] = request.pin
+            if progress_callback:
+                from pdfsigner.gui.models import ProgressInfo
+
+                progress_callback(
+                    ProgressInfo(
+                        total=1,
+                        completed=1,
+                        failed=0,
+                        current_file=sample_pdf.name,
+                        current_path=sample_pdf,
+                        percentage=100.0,
+                        status="success",
+                    )
+                )
+            return SignOutcome(
+                total=1,
+                successful=1,
+                failed=0,
+                results=[
+                    SignFileResult(
+                        success=True,
+                        input_path=sample_pdf,
+                        output_path=sample_pdf.parent / "sample_signed.pdf",
+                    )
+                ],
+                dry_run=True,
+            )
+
+        monkeypatch.setattr("pdfsigner.gui.workers.sign_files", fake_sign)
+        window.add_files([str(sample_pdf)])
+        window.sign_files()
+        assert _wait_until(
+            qapp,
+            lambda: not window._signing_active
+            and not any(t.isRunning() for t in list(window._threads)),
+        )
+        request = captured["request"]
+        assert captured["pin"] == "9876"
+        assert request.dry_run is True
+        assert request.template == result.template
+        assert request.reason == "Approved"
+        assert request.location == "CABA"
+        assert request.contact_info == "sign@example.com"
+        assert request.appearance == result.appearance
+        assert request.cert_id == b"E2E-CERT-ID"
+        assert window.file_list.get_status(sample_pdf) == "signed"
+
+    def test_signing_failure_shows_message_and_marks_files(
+        self, window, mock_settings, sample_pdf, errors, qapp, monkeypatch
+    ):
+        self._patch_options(monkeypatch)
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", lambda *a, **k: "1234")
+
+        def fail_sign(*args, **kwargs):
+            raise RuntimeError("Incorrect PIN")
+
+        monkeypatch.setattr("pdfsigner.gui.workers.sign_files", fail_sign)
+        window.add_files([str(sample_pdf)])
+        window.sign_files()
+        assert _wait_until(
+            qapp,
+            lambda: not window._signing_active
+            and not any(t.isRunning() for t in list(window._threads)),
+        )
+        assert window.file_list.get_status(sample_pdf) == "error"
+        assert errors
+        assert errors[0][0] == "Token error"
+        assert "Incorrect PIN" in errors[0][1]
+        assert window.job_panel.busy is False
+        assert window.job_panel.status == "failed"
+        assert "Incorrect PIN" in window.job_panel.message_label.text()
 
 
-# ============================================================================
-# Main entry point
-# ============================================================================
+class TestValidationFlow:
+    def test_validation_reports_no_signatures_for_plain_pdf(self, window, sample_pdf, qapp, errors):
+        window.add_files([str(sample_pdf)])
+        # Wait for background scan first so validation starts cleanly.
+        _wait_until(qapp, lambda: not window._scan_running)
+        window.validate_button.click()
+        assert _wait_until(
+            qapp,
+            lambda: not window._validation_active
+            and not any(t.isRunning() for t in list(window._threads)),
+        )
+        assert window.file_list.get_status(sample_pdf) == "pending"
+        assert "No signatures" in window.file_list.get_message(sample_pdf)
+        assert "no signatures" in window.statusBar().currentMessage().lower()
+        assert window.job_panel.busy is False
+        assert window.job_panel.status == "done"
+        assert "no signatures" in window.job_panel.message_label.text().lower()
+        assert errors == []
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v", "--tb=short", "-m", "gui"])
+    def test_validation_details_dialog_opens_from_details_button(
+        self, window, sample_pdf, qapp, monkeypatch
+    ):
+        from pdfsigner.core.validator.pdf_validator import ValidationResult
+
+        window.add_files([str(sample_pdf)])
+        _wait_until(qapp, lambda: not window._scan_running)
+        result = ValidationResult(
+            file_path=sample_pdf,
+            is_signed=False,
+            signature_count=0,
+            all_valid=True,
+            signatures=[],
+        )
+        window._validation_cache[sample_pdf] = result
+        opened = []
+
+        class FakeValidationDialog:
+            def __init__(self, parent=None, result=None):
+                opened.append(result)
+
+            def exec(self):
+                return QDialog.DialogCode.Accepted
+
+        monkeypatch.setattr("pdfsigner.gui.main_window.ValidationDialog", FakeValidationDialog)
+        window._on_file_info_requested(sample_pdf)
+        assert opened == [result]
+
+
+class TestAboutHelpAndPreferences:
+    def test_about_help_shortcuts_dialogs_open(self, window, monkeypatch):
+        from pdfsigner.gui.dialogs.about_dialog import AboutDialog
+        from pdfsigner.gui.dialogs.help_dialog import HelpDialog
+        from pdfsigner.gui.dialogs.shortcuts_dialog import ShortcutsDialog
+
+        for cls in (AboutDialog, HelpDialog, ShortcutsDialog):
+            dialog = cls(window)
+            assert dialog.windowTitle()
+            dialog.close()
+            dialog.deleteLater()
+
+    def test_preferences_dialog_constructs(self, window):
+        from pdfsigner.gui.dialogs.settings_dialog import SettingsDialog
+
+        dialog = SettingsDialog(window)
+        assert "Preferences" in dialog.windowTitle() or "Settings" in dialog.windowTitle()
+        updates = dialog.collect_updates()
+        assert "theme" in updates
+        assert "nss_db_path" in updates
+        dialog.close()
+        dialog.deleteLater()

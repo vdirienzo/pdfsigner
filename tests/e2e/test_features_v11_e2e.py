@@ -506,69 +506,6 @@ class TestSettingsFlow:
         assert settings.recent_files_limit == 25
         assert settings.system_notifications_enabled is False
 
-    def test_settings_validation_page_integration(self, temp_dir: Path):
-        """Test validation page creation and widget references."""
-        # Import conftest_gui to install mocks first
-        import sys
-
-        sys.path.insert(0, str(Path(__file__).parent.parent / "unit"))
-        import conftest_gui  # noqa: F401
-
-        from pdfsigner.config.settings import Settings
-        from pdfsigner.gui.settings_pages.validation_page import create_validation_page
-
-        settings = Settings(
-            revocation_check_enabled=True,
-            revocation_check_timeout=20,
-            revocation_cache_ttl=7200,
-            revocation_prefer_ocsp=True,
-        )
-
-        # Create mock dialog
-        dialog = MagicMock()
-
-        # Create validation page
-        page = create_validation_page(settings, dialog)
-
-        # Verify page created
-        assert page is not None
-
-        # Verify widget references stored in dialog
-        assert hasattr(dialog, "revocation_switch")
-        assert hasattr(dialog, "revocation_timeout_spin")
-        assert hasattr(dialog, "revocation_cache_ttl_spin")
-        assert hasattr(dialog, "revocation_prefer_ocsp_switch")
-
-    def test_settings_behavior_page_integration(self, temp_dir: Path):
-        """Test behavior page creation and widget references."""
-        import sys
-
-        sys.path.insert(0, str(Path(__file__).parent.parent / "unit"))
-        import conftest_gui  # noqa: F401
-
-        from pdfsigner.config.settings import Settings
-        from pdfsigner.gui.settings_pages.behavior_page import create_behavior_page
-
-        settings = Settings(
-            recent_files_enabled=True,
-            recent_files_limit=15,
-            system_notifications_enabled=True,
-        )
-
-        # Create mock dialog
-        dialog = MagicMock()
-
-        # Create behavior page
-        page = create_behavior_page(settings, dialog)
-
-        # Verify page created
-        assert page is not None
-
-        # Verify widget references stored in dialog
-        assert hasattr(dialog, "recent_files_switch")
-        assert hasattr(dialog, "recent_files_limit_spin")
-        assert hasattr(dialog, "notifications_switch")
-
     def test_settings_full_workflow(self, temp_dir: Path):
         """Test complete settings save/load workflow."""
         from pdfsigner.config.settings import Settings
@@ -603,124 +540,6 @@ class TestSettingsFlow:
             assert settings2.revocation_check_enabled is True
             assert settings2.recent_files_enabled is False
             assert settings2.system_notifications_enabled is False
-
-
-class TestAccessibilityFlow:
-    """E2E tests for accessibility features."""
-
-    def test_a11y_set_accessible_name(self):
-        """Test set_accessible_name function."""
-        import sys
-
-        sys.path.insert(0, str(Path(__file__).parent.parent / "unit"))
-        import conftest_gui  # noqa: F401
-
-        from pdfsigner.gui.a11y import set_accessible_name
-
-        # Create mock widget
-        widget = MagicMock()
-        widget.update_property = MagicMock()
-
-        # Set accessible name
-        set_accessible_name(widget, "Test Button")
-
-        # Verify update_property was called
-        widget.update_property.assert_called_once()
-        args = widget.update_property.call_args[0]
-        # First arg is list of properties, second is list of values
-        assert len(args) == 2
-        assert "Test Button" in args[1]
-
-    def test_a11y_set_accessible_description(self):
-        """Test set_accessible_description function."""
-        import sys
-
-        sys.path.insert(0, str(Path(__file__).parent.parent / "unit"))
-        import conftest_gui  # noqa: F401
-
-        from pdfsigner.gui.a11y import set_accessible_description
-
-        widget = MagicMock()
-        widget.update_property = MagicMock()
-
-        # Set accessible description
-        set_accessible_description(widget, "This button does something")
-
-        # Verify called
-        widget.update_property.assert_called_once()
-
-    def test_a11y_set_accessible_both(self):
-        """Test set_accessible with both name and description."""
-        import sys
-
-        sys.path.insert(0, str(Path(__file__).parent.parent / "unit"))
-        import conftest_gui  # noqa: F401
-
-        from pdfsigner.gui.a11y import set_accessible
-
-        widget = MagicMock()
-        widget.update_property = MagicMock()
-
-        # Set both name and description
-        set_accessible(
-            widget,
-            name="Sign Button",
-            description="Sign all selected PDF documents",
-        )
-
-        # Verify called with both
-        widget.update_property.assert_called_once()
-        args = widget.update_property.call_args[0]
-        assert len(args) == 2
-        # Should have both values
-        assert "Sign Button" in args[1]
-        assert "Sign all selected PDF documents" in args[1]
-
-    def test_a11y_critical_widgets_have_labels(self):
-        """Verify critical widgets in behavior page have accessible labels."""
-        import sys
-
-        sys.path.insert(0, str(Path(__file__).parent.parent / "unit"))
-        import conftest_gui  # noqa: F401
-
-        from pdfsigner.config.settings import Settings
-        from pdfsigner.gui.settings_pages.behavior_page import create_behavior_page
-
-        settings = Settings()
-        dialog = MagicMock()
-
-        # Create page (should call set_accessible on widgets)
-        page = create_behavior_page(settings, dialog)
-
-        assert page is not None
-
-        # Verify critical widgets have been created with accessibility
-        # (The page creation calls set_accessible internally)
-        assert hasattr(dialog, "recent_files_switch")
-        assert hasattr(dialog, "notifications_switch")
-
-    def test_a11y_validation_widgets_have_labels(self):
-        """Verify validation page widgets have accessible labels."""
-        import sys
-
-        sys.path.insert(0, str(Path(__file__).parent.parent / "unit"))
-        import conftest_gui  # noqa: F401
-
-        from pdfsigner.config.settings import Settings
-        from pdfsigner.gui.settings_pages.validation_page import create_validation_page
-
-        settings = Settings()
-        dialog = MagicMock()
-
-        # Create page
-        page = create_validation_page(settings, dialog)
-
-        assert page is not None
-
-        # Verify accessibility widget references
-        assert hasattr(dialog, "revocation_switch")
-        assert hasattr(dialog, "revocation_timeout_spin")
-        assert hasattr(dialog, "revocation_cache_ttl_spin")
 
 
 class TestIntegrationWorkflows:
@@ -851,7 +670,7 @@ class TestEdgeCases:
         recent_manager._manager = None
 
         # Operations should not crash
-        fake_path = Path("/tmp/test.pdf")
+        fake_path = Path("/tmp/test.pdf")  # noqa: S108
         success = recent_manager.add_file(fake_path)
         assert not success
 
@@ -893,7 +712,7 @@ class TestEdgeCases:
                 # If validation passes, values should be constrained
                 assert settings.recent_files_limit >= 5
                 assert settings.revocation_check_timeout <= 60
-            except Exception:
+            except Exception:  # noqa: S110
                 # Or validation error is raised (also acceptable)
                 pass
 

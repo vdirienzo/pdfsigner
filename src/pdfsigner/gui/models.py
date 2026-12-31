@@ -1,0 +1,104 @@
+"""GUI data models shared between services, workers and widgets."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from pdfsigner.core.signer.pdf_signer import SignatureAppearance
+
+
+@dataclass(frozen=True)
+class CertificateChoice:
+    """Normalized certificate information from a real or simulated token."""
+
+    label: str
+    display_name: str
+    subject: str
+    issuer: str
+    serial_number: str
+    not_before: str
+    not_after: str
+    pkcs11_id: bytes
+    days_until_expiry: int
+    is_expiring_soon: bool = False
+    can_sign: bool = True
+
+    @property
+    def issuer_name(self) -> str:
+        """Best-effort common name of the issuer for compact display."""
+        for part in self.issuer.split(","):
+            stripped = part.strip()
+            if stripped.upper().startswith("CN="):
+                return stripped[3:].strip()
+        return self.issuer
+
+
+@dataclass(frozen=True)
+class ProgressInfo:
+    """Normalized progress event for both real and simulated batches."""
+
+    total: int
+    completed: int
+    failed: int
+    current_file: str | None = None
+    current_path: Path | None = None
+    percentage: float = 0.0
+    status: str = ""
+    message: str = ""
+
+    @property
+    def done(self) -> int:
+        """Number of files already completed or failed."""
+        return self.completed + self.failed
+
+
+@dataclass
+class SignRequest:
+    """Everything needed to sign one or more PDF files."""
+
+    files: list[Path]
+    pin: str = ""
+    dry_run: bool = False
+    appearance: SignatureAppearance | None = None
+    template: str | None = None
+    reason: str | None = None
+    location: str | None = None
+    contact_info: str | None = None
+    cert_id: bytes | None = None
+    nss_db_path: Path | None = None
+    simulation_delay: float | None = None
+
+
+@dataclass(frozen=True)
+class SignFileResult:
+    """Normalized result for one signed file."""
+
+    success: bool
+    input_path: Path
+    output_path: Path | None
+    error: str | None = None
+    signed_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class SignOutcome:
+    """Normalized batch signing outcome."""
+
+    total: int
+    successful: int
+    failed: int
+    results: list[SignFileResult] = field(default_factory=list)
+    dry_run: bool = False
+    cancelled: bool = False
+
+    @property
+    def all_successful(self) -> bool:
+        """True when every file was signed and the batch was not cancelled."""
+        return self.failed == 0 and self.successful == self.total and not self.cancelled
+
+    @property
+    def failed_files(self) -> list[SignFileResult]:
+        """Failed results only."""
+        return [result for result in self.results if not result.success]
