@@ -16,7 +16,7 @@ from loguru import logger
 
 from pdfsigner.core.pdf_analyzer.page_geometry import CustomPosition
 from pdfsigner.core.signature import get_builtin_templates_dir, load_template, render_preview
-from pdfsigner.gui.a11y import set_accessible
+from pdfsigner.gui.a11y import set_accessible, set_accessible_description
 from pdfsigner.i18n import _
 from pdfsigner.ui.pdf_preview import (
     PdfPreviewError,
@@ -170,6 +170,7 @@ class PositionPreviewDialog(Adw.Window):
         self._update_page_label()
         self._update_navigation()
         self.connect("map", self._on_map)
+        self.connect("close-request", self._on_close_request)
 
     # -- UI construction -------------------------------------------------
 
@@ -207,7 +208,9 @@ class PositionPreviewDialog(Adw.Window):
         self.file_label.set_label(format_scope_label(self._pdf_path.name, self._file_count))
         self.file_label.set_xalign(0)
         self.file_label.add_css_class("dim-label")
-        set_accessible(self.file_label, _("Preview file and signing scope"))
+        set_accessible_description(
+            self.file_label, _("File name and scope of the position selection")
+        )
         content.append(self.file_label)
 
         nav_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -219,7 +222,7 @@ class PositionPreviewDialog(Adw.Window):
 
         self.page_label = Gtk.Label()
         self.page_label.set_hexpand(True)
-        set_accessible(self.page_label, _("Preview page"))
+        set_accessible_description(self.page_label, _("Current preview page"))
         nav_box.append(self.page_label)
 
         self.next_button = Gtk.Button(icon_name="go-next-symbolic")
@@ -242,7 +245,7 @@ class PositionPreviewDialog(Adw.Window):
         self.error_label.set_wrap(True)
         self.error_label.add_css_class("error")
         self.error_label.set_visible(False)
-        set_accessible(self.error_label, _("Preview error"))
+        set_accessible_description(self.error_label, _("Preview error details"))
         content.append(self.error_label)
 
         self.placement_view = PdfPlacementView(
@@ -266,7 +269,10 @@ class PositionPreviewDialog(Adw.Window):
 
         self.readout_label = Gtk.Label()
         self.readout_label.set_xalign(0)
-        set_accessible(self.readout_label, _("Current signature position"))
+        set_accessible_description(
+            self.readout_label,
+            _("Signature stamp center position on the current page"),
+        )
         content.append(self.readout_label)
 
         self.hint_label = Gtk.Label(

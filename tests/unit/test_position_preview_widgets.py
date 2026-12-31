@@ -354,7 +354,9 @@ class TestPositionPreviewDialogWiring:
         assert dialog.prev_button.connect.called
         assert dialog.next_button.connect.called
 
-        assert "map" in [call.args[0] for call in dialog.connect.call_args_list]
+        connected_signals = [call.args[0] for call in dialog.connect.call_args_list]
+        assert "map" in connected_signals
+        assert "close-request" in connected_signals
 
         readout = dialog.readout_label.set_label.call_args.args[0]
         assert "25%" in readout
@@ -368,6 +370,18 @@ class TestPositionPreviewDialogWiring:
         readout = dialog.readout_label.set_label.call_args.args[0]
         assert "40%" in readout
         assert "60%" in readout
+
+    def test_dynamic_labels_do_not_shadow_accessible_name(self, dialog_env):
+        dialog, _ = _make_dialog(dialog_env)
+        for label in (
+            dialog.file_label,
+            dialog.page_label,
+            dialog.error_label,
+            dialog.readout_label,
+        ):
+            props = [prop for call in label.update_property.call_args_list for prop in call.args[0]]
+            assert Gtk.AccessibleProperty.LABEL not in props
+            assert Gtk.AccessibleProperty.DESCRIPTION in props
 
     def test_cancel_apply_callbacks_guard(self, dialog_env):
         apply_cb = MagicMock()
@@ -508,6 +522,21 @@ class TestPositionPreviewDialogRendering:
         assert dialog._handle_error(4, PdfPreviewError("encrypted")) is False
         assert dialog._state == "loading"
         assert not dialog.error_label.set_label.called
+
+    def test_close_request_cancels_and_discards_in_flight_callbacks(self, dialog_env):
+        cancel_cb = MagicMock()
+        dialog, view = _make_dialog(dialog_env, on_cancel=cancel_cb)
+        dialog._state = "loading"
+        dialog._generation = 3
+
+        assert dialog._on_close_request(dialog) is False
+        cancel_cb.assert_called_once_with()
+
+        view.calls.clear()
+        assert dialog._apply_rendered_page(3, _rendered_page(0)) is False
+        assert dialog._apply_template_pixbuf(MagicMock()) is False
+        assert dialog._handle_error(3, PdfPreviewError("corrupt")) is False
+        assert view.calls == []
 
     def test_handles_preview_errors_inline(self, dialog_env, monkeypatch):
         mod = dialog_env.mod
