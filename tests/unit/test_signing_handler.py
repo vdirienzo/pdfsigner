@@ -82,9 +82,23 @@ class TestSigningHandlerSignFiles:
         files = [Path("/test/doc.pdf")]
         handler.sign_files(files)
 
-        mock_options_dialog_cls.assert_called_once_with(parent=window)
+        mock_options_dialog_cls.assert_called_once_with(parent=window, preview_files=files)
         mock_dialog.connect.assert_called_once()
         mock_dialog.present.assert_called_once()
+
+    @patch("pdfsigner.gui.signing_handler.SignatureOptionsDialog")
+    def test_sign_files_passes_preview_files(self, mock_options_dialog_cls):
+        """sign_files passes ordered files as preview files without opening them."""
+        from pdfsigner.gui.signing_handler import SigningHandler
+
+        window = create_mock_window()
+        handler = SigningHandler(window)
+        mock_options_dialog_cls.return_value = MagicMock()
+
+        files = [Path("/test/doc.pdf"), Path("/test/other.pdf")]
+        handler.sign_files(files)
+
+        mock_options_dialog_cls.assert_called_once_with(parent=window, preview_files=files)
 
 
 class TestSigningHandlerOptionsResponse:
