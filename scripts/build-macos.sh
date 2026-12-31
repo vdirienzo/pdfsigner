@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-# Build an unsigned PDFSigner.app, .zip and .dmg with PyInstaller on macOS.
+# Build an unsigned PDFSigner.app, .zip and .dmg for Apple Silicon (arm64)
+# with PyInstaller on macOS.
 #
-# Usage (on a Mac):
+# Usage (on an Apple Silicon Mac):
 #   ./scripts/build-macos.sh
 #
 # On Linux/Windows use the GitHub Actions workflow
 # .github/workflows/build-macos.yml instead; macOS bundles cannot be
-# cross-compiled.
+# cross-compiled and this project targets arm64 Macs (M1 and newer).
 set -euo pipefail
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "error: macOS builds must run on macOS (this host is $(uname -s))." >&2
   echo "Use the GitHub Actions workflow .github/workflows/build-macos.yml" >&2
-  echo "or run this script on a Mac." >&2
+  echo "or run this script on an Apple Silicon Mac." >&2
   exit 1
 fi
 
@@ -20,6 +21,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 ARCH="$(uname -m)"
+if [[ "$ARCH" != "arm64" ]]; then
+  echo "error: PDFSigner macOS builds target Apple Silicon (arm64) only; this Mac is $ARCH." >&2
+  exit 1
+fi
 BUILD_DIR="$ROOT/build/macos"
 DIST_DIR="$ROOT/dist"
 APP_NAME="PDFSigner"
@@ -42,9 +47,12 @@ iconutil -c icns "$ICONSET" -o "$BUILD_DIR/PDFSigner.icns"
 
 # 2. Bundle the application with PyInstaller (PySide6 hooks included).
 uv sync --frozen --python 3.12
+uv run --python 3.12 python -c \
+  'import platform, sys; m = platform.machine(); print("build arch:", m); assert m == "arm64", m'
 uv run --python 3.12 --with pyinstaller pyinstaller \
   --noconfirm --clean --windowed \
   --name "$APP_NAME" \
+  --target-architecture arm64 \
   --osx-bundle-identifier com.pdfsigner.app \
   --icon "$BUILD_DIR/PDFSigner.icns" \
   --distpath "$DIST_DIR" \
@@ -66,6 +74,13 @@ if [[ ! -d "$APP" ]]; then
   echo "error: PyInstaller did not produce $APP" >&2
   exit 1
 fi
+
+BINARY_ARCHS="$(lipo -archs "$APP/Contents/MacOS/$APP_NAME")"
+if [[ "$BINARY_ARCHS" != "arm64" ]]; then
+  echo "error: expected an arm64 binary, got: $BINARY_ARCHS" >&2
+  exit 1
+fi
+echo "Verified Apple Silicon binary: $BINARY_ARCHS"
 
 # Ad-hoc signature so macOS can launch the local unsigned build.
 codesign --force --deep --sign - "$APP"

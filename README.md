@@ -21,10 +21,10 @@ PKCS#11/NSS cryptographic tokens (SafeNet eToken, OpenSC, YubiKey, SoftHSM and
 others). It combines a focused desktop UI built with PySide6/Qt 6, a CLI and a
 FastAPI REST API on top of the same pyHanko-based signing core.
 
-The desktop app ships as **Linux, macOS and Windows** source with a bundled
-design system (IBM Plex fonts, custom SVG icons, light/dark themes) and a
-two-pane "signing desk" workspace: documents on the left, certificate, inline
-progress/results and primary actions on the right.
+The desktop app ships as **Linux, Windows and Apple Silicon macOS** source with
+a bundled design system (IBM Plex fonts, custom SVG icons, light/dark themes)
+and a two-pane "signing desk" workspace: documents on the left, certificate,
+inline progress/results and primary actions on the right.
 
 ## Screenshots
 
@@ -135,17 +135,16 @@ architecture, threading and packaging notes.
 | `F1` | Help |
 | `Ctrl+Q` | Quit |
 
-## macOS
+## macOS (Apple Silicon)
 
-macOS bundles cannot be cross-compiled from Linux or Windows. This repository
-includes a native PyInstaller build that runs on macOS (locally or on GitHub
-Actions):
+macOS bundles are built **for Apple Silicon (arm64, M1 and newer) only** and
+cannot be cross-compiled from Linux or Windows. The build supports:
 
 - **GitHub Actions**: run the **Build macOS app** workflow
-  (`.github/workflows/build-macos.yml`, manual dispatch or `v*` tags). It
-  produces `PDFSigner.app` plus `PDFSigner-macOS-<arch>.zip` and
-  `PDFSigner-macOS-<arch>.dmg` artifacts on a macOS runner.
-- **Local Mac build**:
+  (`.github/workflows/build-macos.yml`, manual dispatch or `v*` tags). It runs
+  on a macOS arm64 runner (`macos-15`) and produces `PDFSigner.app` plus
+  `PDFSigner-macOS-arm64.zip` and `PDFSigner-macOS-arm64.dmg` artifacts.
+- **Local Apple Silicon Mac build**:
 
 ```bash
 git clone https://github.com/vdirienzo/pdfsigner.git
@@ -153,8 +152,10 @@ cd pdfsigner
 ./scripts/build-macos.sh
 ```
 
-The script creates `dist/PDFSigner.app`, a `.zip` and a `.dmg`. Install the
-token's PKCS#11 driver on the Mac and configure NSS like on Linux.
+The script rejects non-arm64 Macs, builds an arm64-only app, verifies the
+executable architecture with `lipo`, and creates `dist/PDFSigner.app`, a `.zip`
+and a `.dmg`. Install the token's PKCS#11 driver on the Mac and configure NSS
+like on Linux.
 
 Builds are **ad-hoc signed and not notarized** (no Apple Developer ID is
 configured). On first launch macOS Gatekeeper may block the app; allow it from
@@ -166,7 +167,8 @@ xattr -dr com.apple.quarantine /Applications/PDFSigner.app
 ```
 
 For distribution to other users, sign and notarize the `.app` with an Apple
-Developer ID certificate and `notarytool` before packaging.
+Developer ID certificate and `notarytool` before packaging. Intel Macs are not
+supported by these builds.
 
 ## CLI
 
@@ -325,7 +327,8 @@ QT_QPA_PLATFORM=offscreen uv run python scripts/capture_gui_screens.py --out /tm
 ## Packaging
 
 - **Wheel**: `uv build --wheel` (bundles QSS, fonts, icons and templates).
-- **macOS**: `.github/workflows/build-macos.yml` or `./scripts/build-macos.sh`.
+- **macOS (Apple Silicon / arm64 only)**: `.github/workflows/build-macos.yml`
+  or `./scripts/build-macos.sh` on an M-series Mac.
 - **Linux**: `./scripts/build-packages.sh` (AppImage, Flatpak, Debian, Snap).
 - **Windows**: run from source with `uv sync` and `uv run pdfsigner-gui`.
 
