@@ -12,6 +12,7 @@ from pathlib import Path
 from pyhanko.sign.fields import SigFieldSpec
 
 from pdfsigner.core.pdf_analyzer.content_analyzer import ContentAnalyzer
+from pdfsigner.core.pdf_analyzer.page_geometry import CustomPosition
 from pdfsigner.core.pdf_analyzer.position_finder import (
     PositionFinder,
     PositionPreference,
@@ -128,6 +129,8 @@ def create_signature_field_specs(
     height_mm: float,
     position_preference: PositionPreference,
     existing_signature_count: int = 0,
+    *,
+    custom_position: CustomPosition | None = None,
 ) -> list[SigFieldSpec]:
     """
     Creates visible signature field specifications.
@@ -144,6 +147,7 @@ def create_signature_field_specs(
         height_mm: Signature height in millimeters
         position_preference: Position preference strategy
         existing_signature_count: Number of existing signatures in the PDF
+        custom_position: Normalized custom position for CUSTOM preference
 
     Returns:
         List with one SigFieldSpec (empty if invisible signature)
@@ -159,6 +163,7 @@ def create_signature_field_specs(
         height_mm,
         position_preference,
         existing_signature_count,
+        custom_position=custom_position,
     )
 
     if result.field_spec:
@@ -174,6 +179,8 @@ def create_signature_field_with_stamps(
     height_mm: float,
     position_preference: PositionPreference,
     existing_signature_count: int = 0,
+    *,
+    custom_position: CustomPosition | None = None,
 ) -> SignatureFieldResult:
     """
     Creates a signature field and positions for visual stamps on other pages.
@@ -189,6 +196,7 @@ def create_signature_field_with_stamps(
         height_mm: Signature height in millimeters
         position_preference: Position preference strategy
         existing_signature_count: Number of existing signatures in the PDF
+        custom_position: Normalized custom position for CUSTOM preference
 
     Returns:
         SignatureFieldResult with field_spec and visual_stamps positions
@@ -216,6 +224,7 @@ def create_signature_field_with_stamps(
                 sig_width,
                 sig_height,
                 position_preference,
+                custom_position=custom_position,
             )
 
             if idx == 0:

@@ -13,6 +13,7 @@ from pathlib import Path
 from pyhanko.pdf_utils.reader import PdfFileReader
 from pyhanko.sign.fields import SigFieldSpec
 
+from pdfsigner.core.pdf_analyzer.page_geometry import CustomPosition
 from pdfsigner.core.signer.pdf_signer import SignatureAppearance
 from pdfsigner.core.validator.pdf_validator import PDFValidator
 
@@ -133,19 +134,17 @@ class MultiSignatureHandler:
         # For visible signature, create spec with position
         from pdfsigner.core.pdf_analyzer.content_analyzer import ContentAnalyzer
         from pdfsigner.core.pdf_analyzer.position_finder import PositionFinder
+        from pdfsigner.core.signer.signature_field import get_pages_to_sign
+
+        raw_custom_position = getattr(appearance, "custom_position", None)
+        custom_position = (
+            raw_custom_position if isinstance(raw_custom_position, CustomPosition) else None
+        )
 
         with ContentAnalyzer(pdf_path) as analyzer:
             total_pages = analyzer.page_count
-
-            # Determine page
-            if appearance.page == "last":
-                page_num = total_pages - 1
-            elif appearance.page == "first":
-                page_num = 0
-            elif isinstance(appearance.page, int):
-                page_num = min(appearance.page, total_pages - 1)
-            else:
-                page_num = total_pages - 1
+            pages = get_pages_to_sign(total_pages, appearance.page)
+            page_num = pages[0] if pages else total_pages - 1
 
             # Find position
             finder = PositionFinder(analyzer)
@@ -157,6 +156,7 @@ class MultiSignatureHandler:
                 sig_width,
                 sig_height,
                 appearance.position_preference,
+                custom_position=custom_position,
             )
 
         box = (

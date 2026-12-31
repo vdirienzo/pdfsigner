@@ -138,22 +138,21 @@ def add_visual_stamps_to_pdf(
     """
     import fitz  # PyMuPDF
 
+    from pdfsigner.core.pdf_analyzer.page_geometry import pdf_box_to_fitz_rect
+
     doc = fitz.open(input_path)
     try:
         for pos in stamp_positions:
             if pos.page < len(doc):
                 page = doc[pos.page]
-                # PDF coordinates: origin at bottom-left, but fitz uses top-left
-                # The position from position_finder is already in PDF coords (bottom-left)
-                # fitz.Rect uses (x0, y0, x1, y1) with origin at TOP-LEFT
-                page_height = page.rect.height
-                rect = fitz.Rect(
-                    pos.x,
-                    page_height - pos.y - pos.height,  # Convert Y from bottom to top
-                    pos.x + pos.width,
-                    page_height - pos.y,
+                pdf_box = (pos.x, pos.y, pos.x + pos.width, pos.y + pos.height)
+                rect = pdf_box_to_fitz_rect(page, pdf_box)
+                # Counter the page /Rotate so the stamp image stays upright.
+                page.insert_image(
+                    rect,
+                    filename=str(stamp_image_path),
+                    rotate=page.rotation,
                 )
-                page.insert_image(rect, filename=str(stamp_image_path))
                 logger.debug(f"Added visual stamp to page {pos.page + 1}")
 
         doc.save(output_path)

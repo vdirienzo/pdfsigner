@@ -14,6 +14,7 @@ from pyhanko.pdf_utils.reader import PdfFileReader
 from pyhanko.sign import signers
 
 from pdfsigner.config.settings import get_settings
+from pdfsigner.core.pdf_analyzer.page_geometry import CustomPosition
 from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
 from pdfsigner.core.signer.archive_ts_manager import ArchiveTimestampManager
 from pdfsigner.core.signer.dss_manager import DSSManager
@@ -46,6 +47,21 @@ class SignatureAppearance:
     show_name: bool = True
     qr_enabled: bool = False
     qr_position: str = "left"
+    custom_position: CustomPosition | None = None
+
+    def __post_init__(self) -> None:
+        if not self.visible:
+            self.custom_position = None
+            return
+        if self.custom_position is not None and not isinstance(
+            self.custom_position, CustomPosition
+        ):
+            raise TypeError("custom_position must be a CustomPosition")
+        if self.position_preference is PositionPreference.CUSTOM:
+            if self.custom_position is None:
+                raise ValueError("CUSTOM position preference requires custom_position")
+        elif self.custom_position is not None:
+            raise ValueError("custom_position requires PositionPreference.CUSTOM")
 
 
 @dataclass
@@ -256,6 +272,10 @@ class PDFSigner:
                 create_signature_field_with_stamps,
             )
 
+            raw_custom_position = getattr(appearance, "custom_position", None)
+            custom_position = (
+                raw_custom_position if isinstance(raw_custom_position, CustomPosition) else None
+            )
             field_result = create_signature_field_with_stamps(
                 input_path,
                 appearance.visible,
@@ -264,6 +284,7 @@ class PDFSigner:
                 appearance.height_mm,
                 appearance.position_preference,
                 existing_signature_count=existing_sig_count,
+                custom_position=custom_position,
             )
 
             # Phase 3: Preprocess PDF with visual stamps if multi-page
