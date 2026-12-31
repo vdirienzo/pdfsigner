@@ -138,7 +138,9 @@ architecture, threading and packaging notes.
 ## macOS (Apple Silicon)
 
 macOS bundles are built **for Apple Silicon (arm64, M1 and newer) only** and
-cannot be cross-compiled from Linux or Windows. The build supports:
+cannot be cross-compiled from Linux or Windows. Download the latest
+`PDFSigner-macOS-arm64.dmg` from the [Releases page](https://github.com/vdirienzo/pdfsigner/releases/latest),
+or build it yourself. The build supports:
 
 - **GitHub Actions**: run the **Build macOS app** workflow
   (`.github/workflows/build-macos.yml`, manual dispatch or `v*` tags). It runs
