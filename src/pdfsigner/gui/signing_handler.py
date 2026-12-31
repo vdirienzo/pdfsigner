@@ -71,7 +71,7 @@ class SigningHandler:
         if not files:
             return
 
-        options_dialog = SignatureOptionsDialog(parent=self.window)
+        options_dialog = SignatureOptionsDialog(parent=self.window, preview_files=files)
         options_dialog.connect("response", self._on_options_response, files)
         options_dialog.present()
 

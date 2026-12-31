@@ -17,6 +17,11 @@ from pdfsigner.core.pdf_analyzer.content_analyzer import (
     ContentAnalyzer,
     PageInfo,
 )
+from pdfsigner.core.pdf_analyzer.page_geometry import (
+    CustomPosition,
+    display_rect_to_pdf_box,
+    resolve_custom_display_rect,
+)
 
 
 class PositionPreference(Enum):
@@ -28,6 +33,7 @@ class PositionPreference(Enum):
     TOP_RIGHT = "top_right"
     TOP_LEFT = "top_left"
     AUTO = "auto"  # Search for best position automatically
+    CUSTOM = "custom"  # Normalized custom position in displayed page space
 
 
 @dataclass
@@ -84,6 +90,8 @@ class PositionFinder:
         sig_width: float,
         sig_height: float,
         preference: PositionPreference = PositionPreference.AUTO,
+        *,
+        custom_position: CustomPosition | None = None,
     ) -> SignaturePosition:
         """
         Find best position for signature.
@@ -93,10 +101,42 @@ class PositionFinder:
             sig_width: Signature width in points
             sig_height: Signature height in points
             preference: Position preference
+            custom_position: Normalized custom position (required for CUSTOM)
 
         Returns:
             Calculated position for signature
         """
+        if not isinstance(preference, PositionPreference):
+            raise ValueError(f"Unknown position preference: {preference!r}")
+        if custom_position is not None and preference is not PositionPreference.CUSTOM:
+            raise ValueError("custom_position requires PositionPreference.CUSTOM")
+
+        if preference is PositionPreference.CUSTOM:
+            if custom_position is None:
+                raise ValueError("custom_position is required for CUSTOM preference")
+            if not isinstance(custom_position, CustomPosition):
+                raise TypeError("custom_position must be a CustomPosition")
+            page = self.analyzer.get_page(page_number)
+            display_rect = resolve_custom_display_rect(
+                custom_position,
+                page.rect.width,
+                page.rect.height,
+                sig_width,
+                sig_height,
+            )
+            box = display_rect_to_pdf_box(page, display_rect)
+            logger.debug(
+                f"Using custom position: center=({custom_position.x:.3f}, {custom_position.y:.3f})"
+            )
+            return SignaturePosition(
+                x=box[0],
+                y=box[1],
+                width=box[2] - box[0],
+                height=box[3] - box[1],
+                page_number=page_number,
+                is_optimal=True,
+            )
+
         page_info = self.analyzer.analyze_page(page_number)
 
         # If user selected a specific position (not AUTO), respect it always
@@ -143,7 +183,12 @@ class PositionFinder:
             PositionPreference.TOP_LEFT: (m, h - m - sig_height),
         }
 
-        x, y = positions.get(preference, positions[PositionPreference.BOTTOM_RIGHT])
+        if preference is PositionPreference.CUSTOM:
+            raise ValueError("CUSTOM preference requires custom_position")
+        if preference not in positions:
+            raise ValueError(f"Unsupported position preference: {preference!r}")
+
+        x, y = positions[preference]
 
         return SignaturePosition(
             x=x,

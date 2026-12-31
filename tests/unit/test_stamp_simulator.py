@@ -374,3 +374,209 @@ class TestAddStampToPdf:
         finally:
             multi_pdf.unlink(missing_ok=True)
             output.unlink(missing_ok=True)
+
+
+class TestAddStampToPdfCustomAndTemplate:
+    """Tests for custom placement, explicit size and template rendering."""
+
+    @pytest.fixture
+    def a4_pdf(self, temp_dir: Path) -> Path:
+        pdf_path = temp_dir / "a4.pdf"
+        doc = fitz.open()
+        doc.new_page(width=595, height=842)
+        doc.save(str(pdf_path))
+        doc.close()
+        return pdf_path
+
+    @staticmethod
+    def _image_rect_and_info(output_path: Path):
+        doc = fitz.open(str(output_path))
+        try:
+            page = doc[0]
+            page_rect = page.rect
+            images = page.get_images(full=True)
+            assert images
+            xref = images[0][0]
+            rect = page.get_image_rects(xref)[0]
+            info = doc.extract_image(xref)
+            return rect, info, page_rect
+        finally:
+            doc.close()
+
+    @pytest.mark.parametrize(
+        "qr_enabled,expected_size,expected_pt_size",
+        [
+            (False, (380, 130), (182, 63)),
+            (True, (460, 170), (221, 82)),
+        ],
+    )
+    def test_add_stamp_to_pdf_legacy_defaults_unchanged(
+        self, a4_pdf: Path, qr_enabled: bool, expected_size: tuple[int, int], expected_pt_size
+    ):
+        output = a4_pdf.parent / f"legacy_{qr_enabled}.pdf"
+        from pdfsigner.core.mock.stamp_simulator import add_stamp_to_pdf
+
+        add_stamp_to_pdf(
+            input_path=a4_pdf,
+            output_path=output,
+            page_spec="last",
+            visible=True,
+            position="bottom_right",
+            qr_enabled=qr_enabled,
+        )
+
+        rect, info, page_rect = self._image_rect_and_info(output)
+        assert (info["width"], info["height"]) == expected_size
+        expected_rect = get_stamp_rect(
+            page_rect.width,
+            page_rect.height,
+            "bottom_right",
+            stamp_width=expected_pt_size[0],
+            stamp_height=expected_pt_size[1],
+        )
+        assert (rect.x0, rect.y0, rect.x1, rect.y1) == pytest.approx(
+            (expected_rect.x0, expected_rect.y0, expected_rect.x1, expected_rect.y1),
+            abs=0.5,
+        )
+
+    def test_add_stamp_to_pdf_custom_position_explicit_size(self, a4_pdf: Path):
+        from pdfsigner.core.mock.stamp_simulator import add_stamp_to_pdf
+        from pdfsigner.core.pdf_analyzer.page_geometry import (
+            CustomPosition,
+            fit_stamp_in_box,
+            resolve_custom_display_rect,
+        )
+
+        output = a4_pdf.parent / "custom_stamp.pdf"
+        custom_position = CustomPosition(0.3, 0.4)
+        add_stamp_to_pdf(
+            input_path=a4_pdf,
+            output_path=output,
+            visible=True,
+            custom_position=custom_position,
+            stamp_width_pt=120,
+            stamp_height_pt=60,
+        )
+
+        rect, info, page_rect = self._image_rect_and_info(output)
+        field = resolve_custom_display_rect(
+            custom_position,
+            page_rect.width,
+            page_rect.height,
+            120,
+            60,
+        )
+        fx0, fy0, fx1, fy1 = field
+        x_off, y_off, width, height = fit_stamp_in_box(380, 130, fx1 - fx0, fy1 - fy0)
+        expected = (fx0 + x_off, fy0 + y_off, fx0 + x_off + width, fy0 + y_off + height)
+        assert (rect.x0, rect.y0, rect.x1, rect.y1) == pytest.approx(expected, abs=0.1)
+        assert (info["width"], info["height"]) == (380, 130)
+
+    def test_add_stamp_to_pdf_template_name_renders_template(self, a4_pdf: Path):
+        from pdfsigner.core.mock.stamp_simulator import add_stamp_to_pdf
+        from pdfsigner.core.signature import load_template
+        from pdfsigner.core.signature.template_renderer import _mm_to_px
+
+        output = a4_pdf.parent / "template_stamp.pdf"
+        template = load_template("minimal")
+        assert template is not None
+        add_stamp_to_pdf(
+            input_path=a4_pdf,
+            output_path=output,
+            visible=True,
+            template_name="minimal",
+        )
+
+        rect, info, page_rect = self._image_rect_and_info(output)
+        assert (info["width"], info["height"]) == (
+            _mm_to_px(template.width_mm),
+            _mm_to_px(template.height_mm),
+        )
+        expected_width = template.width_mm * 72 / 25.4
+        expected_height = template.height_mm * 72 / 25.4
+        assert rect.width == pytest.approx(expected_width, abs=0.2)
+        assert rect.height == pytest.approx(expected_height, abs=0.2)
+
+    def test_add_stamp_to_pdf_template_contained_in_explicit_box(self, a4_pdf: Path):
+        from pdfsigner.core.mock.stamp_simulator import add_stamp_to_pdf
+        from pdfsigner.core.pdf_analyzer.page_geometry import (
+            CustomPosition,
+            resolve_custom_display_rect,
+        )
+
+        output = a4_pdf.parent / "template_box.pdf"
+        custom_position = CustomPosition(0.5, 0.5)
+        add_stamp_to_pdf(
+            input_path=a4_pdf,
+            output_path=output,
+            visible=True,
+            custom_position=custom_position,
+            stamp_width_pt=100,
+            stamp_height_pt=60,
+            template_name="minimal",
+        )
+
+        rect, _info, page_rect = self._image_rect_and_info(output)
+        field = resolve_custom_display_rect(
+            custom_position,
+            page_rect.width,
+            page_rect.height,
+            100,
+            60,
+        )
+        # minimal is 60x12 mm: contained in 100x60 pt, anchored bottom-left.
+        assert rect.width == pytest.approx(100, abs=0.2)
+        assert rect.height == pytest.approx(20, abs=0.2)
+        assert rect.x0 == pytest.approx(field[0], abs=0.2)
+        assert rect.y1 == pytest.approx(field[3], abs=0.2)
+
+
+def test_add_stamp_to_pdf_custom_position_contains_demo_bitmap_bottom_left(
+    temp_dir: Path,
+):
+    from pdfsigner.core.mock.stamp_simulator import add_stamp_to_pdf
+    from pdfsigner.core.pdf_analyzer.page_geometry import (
+        CustomPosition,
+        fit_stamp_in_box,
+        resolve_custom_display_rect,
+    )
+
+    a4_pdf = temp_dir / "a4.pdf"
+    doc = fitz.open()
+    doc.new_page(width=595, height=842)
+    doc.save(str(a4_pdf))
+    doc.close()
+
+    output = temp_dir / "custom_stamp_contained.pdf"
+    custom_position = CustomPosition(0.3, 0.4)
+    add_stamp_to_pdf(
+        input_path=a4_pdf,
+        output_path=output,
+        visible=True,
+        custom_position=custom_position,
+        stamp_width_pt=120,
+        stamp_height_pt=60,
+    )
+
+    doc = fitz.open(str(output))
+    try:
+        page = doc[0]
+        images = page.get_images(full=True)
+        assert images
+        xref = images[0][0]
+        rect = page.get_image_rects(xref)[0]
+        page_rect = page.rect
+    finally:
+        doc.close()
+
+    field = resolve_custom_display_rect(
+        custom_position,
+        page_rect.width,
+        page_rect.height,
+        120,
+        60,
+    )
+    fx0, fy0, fx1, fy1 = field
+    x_off, y_off, width, height = fit_stamp_in_box(380, 130, fx1 - fx0, fy1 - fy0)
+    expected = (fx0 + x_off, fy0 + y_off, fx0 + x_off + width, fy0 + y_off + height)
+    assert (rect.x0, rect.y0, rect.x1, rect.y1) == pytest.approx(expected, abs=0.1)

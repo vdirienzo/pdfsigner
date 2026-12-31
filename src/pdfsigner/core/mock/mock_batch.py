@@ -7,6 +7,7 @@ Simulates batch signing with visual stamp simulation.
 Uses stamp_simulator for visual stamp generation.
 """
 
+import math
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -15,6 +16,40 @@ from pathlib import Path
 from loguru import logger
 
 from pdfsigner.core.mock.stamp_simulator import add_stamp_to_pdf
+from pdfsigner.core.pdf_analyzer.page_geometry import CustomPosition
+from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
+
+MM_TO_PT = 72 / 25.4
+
+
+def _positive_float(value: object) -> float | None:
+    """Return a finite positive float for int/float values (excluding bool)."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        numeric = float(value)
+        if math.isfinite(numeric) and numeric > 0:
+            return numeric
+    return None
+
+
+def _resolve_template_name(template_override: str | None) -> str | None:
+    """Resolve the template name from override or settings.
+
+    An explicit empty override disables templating, matching the real signer.
+    """
+    if template_override is not None:
+        if isinstance(template_override, str) and template_override:
+            return template_override
+        return None
+    try:
+        from pdfsigner.config.settings import get_settings
+
+        settings = get_settings()
+    except Exception:
+        return None
+    value = getattr(settings, "signature_template", None)
+    if isinstance(value, str) and value:
+        return value
+    return None
 
 
 @dataclass
@@ -36,6 +71,14 @@ class MockBatchProgress:
     def failed(self) -> int:
         """Failed files (for BatchProgress compatibility)."""
         return 0  # In dry-run there are no failures during progress
+
+    @property
+    def percentage(self) -> float:
+        """Completion percentage (for BatchProgress compatibility)."""
+        if self.total == 0:
+            return 100.0
+        done = self.current if self.status in ("success", "error") else max(0, self.current - 1)
+        return done / self.total * 100
 
 
 @dataclass
@@ -72,10 +115,17 @@ class MockBatchManager:
     to PDFs when visible=True, or just copying them when visible=False.
     """
 
-    def __init__(self, nss_handler=None, lta_handler=None):
-        """Initializes the mock manager."""
+    def __init__(self, nss_handler=None, lta_handler=None, *, delay: float = 0.5):
+        """Initializes the mock manager.
+
+        Args:
+            nss_handler: Ignored, kept for interface compatibility.
+            lta_handler: Ignored, kept for interface compatibility.
+            delay: Per-file simulated signing delay in seconds (default 0.5).
+        """
         self.nss_handler = nss_handler
         self.lta_handler = lta_handler
+        self.delay = delay
         logger.info("[DRY-RUN] MockBatchManager created")
 
     def sign_batch(
@@ -94,6 +144,8 @@ class MockBatchManager:
         reason: str | None = None,
         location: str | None = None,
         contact_info: str | None = None,
+        *,
+        delay: float | None = None,
     ) -> MockBatchResult:
         """
         Simulates batch file signing.
@@ -112,6 +164,7 @@ class MockBatchManager:
             progress_callback: Progress callback
             qr_enabled: Include QR verification code in stamp
             template_override: Template name to use instead of settings default
+            delay: Optional override for the simulated per-file delay in seconds
 
         Returns:
             Simulated signing result
@@ -122,14 +175,47 @@ class MockBatchManager:
         if not file_list:
             return MockBatchResult(successful=0, failed=0, all_successful=True, errors={})
 
-        # Extract settings from appearance if provided
+        custom_position: CustomPosition | None = None
+        width_mm: float | None = None
+        height_mm: float | None = None
+
+        # Extract settings from appearance if provided. New attributes are only
+        # accepted when they have the expected runtime shape so MagicMock
+        # appearances in existing tests are ignored rather than truthy.
         if appearance is not None:
-            visible = getattr(appearance, "visible", visible)
-            page = getattr(appearance, "page", page)
+            appearance_visible = getattr(appearance, "visible", None)
+            if isinstance(appearance_visible, bool):
+                visible = appearance_visible
+
+            appearance_page = getattr(appearance, "page", None)
+            if isinstance(appearance_page, (str, int)) and not isinstance(appearance_page, bool):
+                page = appearance_page
+
             pos_pref = getattr(appearance, "position_preference", None)
-            if pos_pref is not None:
-                position = pos_pref.value if hasattr(pos_pref, "value") else str(pos_pref)
-            qr_enabled = getattr(appearance, "qr_enabled", qr_enabled)
+            if isinstance(pos_pref, PositionPreference):
+                position = pos_pref.value
+            elif isinstance(pos_pref, str) and pos_pref:
+                position = pos_pref
+            else:
+                pos_pref_value = getattr(pos_pref, "value", None)
+                if isinstance(pos_pref_value, str) and pos_pref_value:
+                    position = pos_pref_value
+
+            appearance_qr = getattr(appearance, "qr_enabled", None)
+            if isinstance(appearance_qr, bool):
+                qr_enabled = appearance_qr
+
+            appearance_custom = getattr(appearance, "custom_position", None)
+            if isinstance(appearance_custom, CustomPosition):
+                custom_position = appearance_custom
+
+            width_mm = _positive_float(getattr(appearance, "width_mm", None))
+            height_mm = _positive_float(getattr(appearance, "height_mm", None))
+
+        stamp_width_pt = width_mm * MM_TO_PT if width_mm is not None else None
+        stamp_height_pt = height_mm * MM_TO_PT if height_mm is not None else None
+        template_name = _resolve_template_name(template_override) if visible else None
+        effective_delay = self.delay if delay is None else delay
 
         total = len(file_list)
         successful = 0
@@ -159,7 +245,8 @@ class MockBatchManager:
                 progress_callback(progress)
 
             # Simulate signing time
-            time.sleep(0.5)
+            if effective_delay > 0:
+                time.sleep(effective_delay)
 
             try:
                 # Create "signed" file with stamp
@@ -171,6 +258,10 @@ class MockBatchManager:
                     visible=visible,
                     position=position,
                     qr_enabled=qr_enabled,
+                    custom_position=custom_position,
+                    stamp_width_pt=stamp_width_pt,
+                    stamp_height_pt=stamp_height_pt,
+                    template_name=template_name,
                 )
 
                 logger.info(f"[DRY-RUN] Signed: {pdf_path.name} → {output_path.name}")

@@ -15,12 +15,17 @@ from pdfsigner.core.signature.template_loader import (
     load_template,
     save_user_template,
 )
-from pdfsigner.core.signature.template_renderer import render_preview, render_template
+from pdfsigner.core.signature.template_renderer import (
+    render_preview,
+    render_template,
+    render_template_image,
+)
 
 __all__ = [
     "Layer",
     "Template",
     "render_template",
+    "render_template_image",
     "render_preview",
     "load_template",
     "list_builtin_templates",

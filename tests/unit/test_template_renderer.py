@@ -4,6 +4,7 @@ test_template_renderer.py - Tests for template rendering
 Tests PNG rendering, layer composition, and variable substitution.
 """
 
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,7 @@ from pdfsigner.core.signature.template_renderer import (
     _substitute_variables,
     render_preview,
     render_template,
+    render_template_image,
 )
 
 
@@ -434,6 +436,57 @@ class TestRenderTemplate:
             png_path.unlink()
 
 
+class TestRenderTemplateImage:
+    """Tests for render_template_image function."""
+
+    def test_render_template_image_no_tempfile_and_no_variable_mutation(self, monkeypatch):
+        """Shared renderer returns a PIL image without temp files or mutating variables."""
+        template = Template(
+            name="test",
+            width_mm=50,
+            height_mm=20,
+            layers=[
+                Layer(type="background", color="#ffffff"),
+                Layer(type="text", x=5, y=30, text="{signer_name} {date}", font_size=12),
+            ],
+        )
+        variables = {"signer_name": "Test User"}
+
+        def fail_tempfile(*args, **kwargs):
+            raise AssertionError("render_template_image must not create temp files")
+
+        monkeypatch.setattr(tempfile, "NamedTemporaryFile", fail_tempfile)
+
+        image = render_template_image(template, variables)
+
+        assert isinstance(image, Image.Image)
+        assert image.mode == "RGB"
+        assert image.size == (_mm_to_px(50), _mm_to_px(20))
+        assert variables == {"signer_name": "Test User"}
+
+    def test_render_template_still_writes_png(self):
+        """render_template keeps returning a temp PNG path that can be removed."""
+        template = Template(
+            name="test",
+            width_mm=50,
+            height_mm=20,
+            layers=[Layer(type="background", color="#ffffff")],
+        )
+
+        png_path = render_template(template, {})
+
+        try:
+            assert isinstance(png_path, Path)
+            assert png_path.exists()
+            assert png_path.suffix == ".png"
+            with Image.open(png_path) as img:
+                assert img.mode == "RGB"
+        finally:
+            png_path.unlink()
+
+        assert not png_path.exists()
+
+
 class TestRenderPreview:
     """Tests for render_preview function."""
 
@@ -528,6 +581,45 @@ class TestRenderPreview:
 
         assert preview.width == 400
         assert preview.height == 100
+
+    def test_render_preview_uses_shared_renderer(self, monkeypatch):
+        """render_preview delegates rendering to render_template_image and resizes."""
+        template = Template(name="test", width_mm=60, height_mm=30, layers=[])
+        source = Image.new("RGB", (600, 300), color=(10, 20, 30))
+        calls = []
+
+        def fake_render(tmpl, variables=None, templates_dir=None, qr_image=None):
+            calls.append((tmpl, variables, templates_dir, qr_image))
+            return source
+
+        monkeypatch.setattr(
+            "pdfsigner.core.signature.template_renderer.render_template_image",
+            fake_render,
+        )
+
+        preview = render_preview(template, width_px=300, height_px=100)
+
+        assert len(calls) == 1
+        assert calls[0][0] is template
+        assert isinstance(preview, Image.Image)
+        assert preview.mode == "RGB"
+        assert preview.size == (300, 100)
+        assert preview.getpixel((0, 0)) == (10, 20, 30)
+
+    def test_render_preview_builtin_templates_are_non_blank(self):
+        """Every builtin template yields a non-blank preview through the shared renderer."""
+        from pdfsigner.core.signature.template_loader import load_template
+
+        for name in ("default", "corporate", "minimal", "with_qr"):
+            template = load_template(name)
+            assert template is not None, f"Template {name} should exist"
+
+            preview = render_preview(template, width_px=300)
+
+            assert preview.mode == "RGB"
+            assert preview.width == 300
+            low, high = preview.convert("L").getextrema()
+            assert low < 255, f"Template {name} rendered a blank preview"
 
 
 class TestBuiltinTemplateRendering:

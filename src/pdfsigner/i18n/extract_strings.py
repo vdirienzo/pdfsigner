@@ -34,6 +34,7 @@ def get_source_dirs() -> list[Path]:
     root = get_project_root()
     return [
         root / "src" / "pdfsigner" / "gui",
+        root / "src" / "pdfsigner" / "ui",
         root / "src" / "pdfsigner" / "cli",
         root / "src" / "pdfsigner" / "api",
         root / "src" / "pdfsigner" / "core",

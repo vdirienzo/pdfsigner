@@ -107,6 +107,12 @@ class ContentAnalyzer:
             raise ValueError("Document not opened")
         return len(self._doc)
 
+    def get_page(self, page_number: int) -> fitz.Page:
+        """Return the PyMuPDF page for a 0-indexed page number."""
+        if self._doc is None:
+            raise ValueError("Document not opened")
+        return self._doc[page_number]
+
     def analyze_page(self, page_number: int) -> PageInfo:
         """
         Analyze page content.
