@@ -37,6 +37,14 @@ class MockBatchProgress:
         """Failed files (for BatchProgress compatibility)."""
         return 0  # In dry-run there are no failures during progress
 
+    @property
+    def percentage(self) -> float:
+        """Completion percentage (for BatchProgress compatibility)."""
+        if self.total == 0:
+            return 100.0
+        done = self.current if self.status in ("success", "error") else max(0, self.current - 1)
+        return done / self.total * 100
+
 
 @dataclass
 class MockSigningResult:

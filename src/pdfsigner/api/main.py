@@ -241,13 +241,12 @@ def create_app() -> FastAPI:
 app = create_app()
 
 
-if __name__ == "__main__":
+def run_server() -> None:
     """
-    Run with: python -m pdfsigner.api.main
-    Better: uvicorn pdfsigner.api.main:app --reload
+    Run the API server (entry point for the ``pdfsigner-api`` command).
 
-    For TLS/HTTPS:
-        uvicorn pdfsigner.api.main:app --ssl-keyfile=key.pem --ssl-certfile=cert.pem
+    For TLS/HTTPS, configure the PDFSIGNER_API_TLS_* settings or run uvicorn
+    directly with --ssl-keyfile/--ssl-certfile.
     """
     import uvicorn
 
@@ -277,3 +276,14 @@ if __name__ == "__main__":
         ssl_certfile=ssl_certfile,
         ssl_ca_certs=ssl_ca_certs,
     )
+
+
+if __name__ == "__main__":
+    """
+    Run with: python -m pdfsigner.api.main
+    Better: uvicorn pdfsigner.api.main:app --reload
+
+    For TLS/HTTPS:
+        uvicorn pdfsigner.api.main:app --ssl-keyfile=key.pem --ssl-certfile=cert.pem
+    """
+    run_server()
