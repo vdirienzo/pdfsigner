@@ -9,15 +9,19 @@ Handles visual stamp creation for PDF signatures:
 - Stamp style configuration (text, image, QR)
 """
 
+from __future__ import annotations
+
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from loguru import logger
+from PIL import Image
 
 from pdfsigner.config.settings import get_settings
 
 if TYPE_CHECKING:
+    from pdfsigner.core.signature.template import Template
     from pdfsigner.core.signer.pdf_signer import SignatureAppearance
 
 
@@ -42,15 +46,109 @@ def create_stretch_layout():
     )
 
 
+def _prepare_template_stamp(
+    template_name: str,
+    signer_name: str | None,
+    input_path: Path | None,
+    organization: str | None,
+) -> tuple[Template, dict[str, str], Path, Image.Image | None] | None:
+    """Load a template and prepare its rendering variables and QR image."""
+    from pdfsigner.core.signature import get_builtin_templates_dir, load_template
+
+    template = load_template(template_name)
+    if not template:
+        logger.warning(f"Template not found: {template_name}")
+        return None
+
+    # Prepare variables for substitution
+    variables = {
+        "signer_name": signer_name or "Digital Signature",
+        "date": datetime.now(UTC).strftime("%Y-%m-%d %H:%M"),
+        "org": organization or "",
+    }
+
+    # Check if template has QR layer and generate QR if needed
+    qr_image = None
+    has_qr_layer = any(layer.type == "qr" for layer in template.layers)
+    if has_qr_layer and input_path:
+        try:
+            from pdfsigner.core.stamp.qr_generator import (
+                QRData,
+                calculate_document_hash,
+                generate_qr_image,
+            )
+
+            doc_hash = calculate_document_hash(input_path)
+            qr_data = QRData(
+                document_hash=doc_hash,
+                signer_name=signer_name or "Digital Signature",
+            )
+            qr_image = generate_qr_image(qr_data)
+        except Exception as e:
+            logger.warning(f"Could not generate QR for template: {e}")
+
+    templates_dir = get_builtin_templates_dir()
+    return template, variables, templates_dir, qr_image
+
+
+def render_template_stamp_image(
+    template_name: str,
+    signer_name: str | None,
+    input_path: Path | None,
+    appearance: SignatureAppearance,
+    organization: str | None = None,
+) -> Image.Image | None:
+    """Render a signature stamp template directly to an RGB PIL image.
+
+    Args:
+        template_name: Name of template to use
+        signer_name: Certificate CN for {signer_name} variable
+        input_path: PDF path (for QR hash if template has QR layer)
+        appearance: Signature appearance config
+        organization: Organization from certificate for {org} variable
+
+    Returns:
+        Rendered PIL image or None if failed
+    """
+    try:
+        from pdfsigner.core.signature import render_template_image
+
+        prepared = _prepare_template_stamp(
+            template_name,
+            signer_name,
+            input_path,
+            organization,
+        )
+        if prepared is None:
+            return None
+        template, variables, templates_dir, qr_image = prepared
+
+        stamp_image = render_template_image(
+            template,
+            variables=variables,
+            templates_dir=templates_dir,
+            qr_image=qr_image,
+        )
+
+        logger.debug(f"Rendered template stamp image: {template_name}")
+        return stamp_image
+
+    except Exception as e:
+        logger.error(f"Failed to render template image '{template_name}': {e}")
+        return None
+
+
 def render_template_stamp(
     template_name: str,
     signer_name: str | None,
     input_path: Path | None,
-    appearance: "SignatureAppearance",
+    appearance: SignatureAppearance,
     organization: str | None = None,
 ) -> Path | None:
-    """
-    Render a signature stamp using a template.
+    """Render a signature stamp using a template to a temporary PNG path.
+
+    Kept for callers that need an image path (for example PyMuPDF visual
+    stamps); prefer :func:`render_template_stamp_image` for new code.
 
     Args:
         template_name: Name of template to use
@@ -63,45 +161,18 @@ def render_template_stamp(
         Path to rendered PNG or None if failed
     """
     try:
-        from pdfsigner.core.signature import (
-            get_builtin_templates_dir,
-            load_template,
-            render_template,
+        from pdfsigner.core.signature import render_template
+
+        prepared = _prepare_template_stamp(
+            template_name,
+            signer_name,
+            input_path,
+            organization,
         )
-
-        template = load_template(template_name)
-        if not template:
-            logger.warning(f"Template not found: {template_name}")
+        if prepared is None:
             return None
+        template, variables, templates_dir, qr_image = prepared
 
-        # Prepare variables for substitution
-        variables = {
-            "signer_name": signer_name or "Digital Signature",
-            "date": datetime.now(UTC).strftime("%Y-%m-%d %H:%M"),
-            "org": organization or "",
-        }
-
-        # Check if template has QR layer and generate QR if needed
-        qr_image = None
-        has_qr_layer = any(layer.type == "qr" for layer in template.layers)
-        if has_qr_layer and input_path:
-            try:
-                from pdfsigner.core.stamp.qr_generator import (
-                    QRData,
-                    calculate_document_hash,
-                    generate_qr_image,
-                )
-
-                doc_hash = calculate_document_hash(input_path)
-                qr_data = QRData(
-                    document_hash=doc_hash,
-                    signer_name=signer_name or "Digital Signature",
-                )
-                qr_image = generate_qr_image(qr_data)
-            except Exception as e:
-                logger.warning(f"Could not generate QR for template: {e}")
-
-        templates_dir = get_builtin_templates_dir()
         stamp_path = render_template(
             template,
             variables=variables,
@@ -161,7 +232,7 @@ def add_visual_stamps_to_pdf(
 
 
 def build_stamp_style(
-    appearance: "SignatureAppearance",
+    appearance: SignatureAppearance,
     input_path: Path | None = None,
     signer_name: str | None = None,
     organization: str | None = None,
@@ -197,19 +268,19 @@ def build_stamp_style(
     has_template = bool(template_name)
 
     if has_template:
-        stamp_path = render_template_stamp(
+        stamp_image = render_template_stamp_image(
             template_name,
             signer_name,
             input_path,
             appearance,
             organization=organization,
         )
-        if stamp_path:
+        if stamp_image is not None:
             try:
                 bg_layout = create_stretch_layout()
                 return stamp.TextStampStyle(
                     stamp_text="",
-                    background=images.PdfImage(str(stamp_path)),
+                    background=images.PdfImage(stamp_image),
                     background_opacity=1.0,  # Full opacity for crisp image
                     background_layout=bg_layout,
                     border_width=0,  # No additional border

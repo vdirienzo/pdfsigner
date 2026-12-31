@@ -222,18 +222,22 @@ def _render_layer(
     return base_image
 
 
-def render_template(
+def render_template_image(
     template: Template,
     variables: dict[str, str] | None = None,
     templates_dir: Path | None = None,
     qr_image: Image.Image | None = None,
-) -> Path:
-    """Render a template to a PNG image file, returning path to temp file."""
-    variables = variables or {}
+) -> Image.Image:
+    """Render a template to an RGB PIL image without creating temp files.
+
+    Caller-provided variables are never mutated; missing defaults such as
+    ``date`` are filled on an internal copy.
+    """
+    render_vars = dict(variables) if variables else {}
 
     # Add default variables if not provided
-    if "date" not in variables:
-        variables["date"] = datetime.now(UTC).strftime("%Y-%m-%d %H:%M")
+    if "date" not in render_vars:
+        render_vars["date"] = datetime.now(UTC).strftime("%Y-%m-%d %H:%M")
 
     # Calculate dimensions in pixels (300 DPI)
     width_px = _mm_to_px(template.width_mm)
@@ -261,14 +265,29 @@ def render_template(
             image.paste(qr_resized, (x, y), qr_resized)
         else:
             result = _render_layer(
-                draw, layer, width_px, height_px, variables, templates_dir, image
+                draw, layer, width_px, height_px, render_vars, templates_dir, image
             )
             if result:
                 image = result
                 draw = ImageDraw.Draw(image)
 
     # Convert to RGB for PNG (drop alpha if fully opaque)
-    final_image = image.convert("RGB")
+    return image.convert("RGB")
+
+
+def render_template(
+    template: Template,
+    variables: dict[str, str] | None = None,
+    templates_dir: Path | None = None,
+    qr_image: Image.Image | None = None,
+) -> Path:
+    """Render a template to a PNG image file, returning path to temp file."""
+    final_image = render_template_image(
+        template,
+        variables=variables,
+        templates_dir=templates_dir,
+        qr_image=qr_image,
+    )
 
     # Save to temporary file
     temp_file = tempfile.NamedTemporaryFile(
@@ -282,53 +301,6 @@ def render_template(
     logger.debug(f"Rendered template '{template.name}' to: {temp_file.name}")
 
     return Path(temp_file.name)
-
-
-def _render_preview_qr(
-    draw: ImageDraw.ImageDraw, layer: Layer, width_px: int, height_px: int
-) -> None:
-    """Render a QR checkerboard pattern for preview."""
-    x = int(layer.x / 100 * width_px)
-    y = int(layer.y / 100 * height_px)
-    w = int((layer.width or 20) / 100 * width_px)
-    h = int((layer.height or 20) / 100 * height_px)
-    qr_size = min(w, h)
-
-    draw.rectangle([(x, y), (x + qr_size, y + qr_size)], outline="#666666")
-    cell = qr_size // 5
-    for i in range(5):
-        for j in range(5):
-            if (i + j) % 2 == 0:
-                draw.rectangle(
-                    [
-                        (x + i * cell, y + j * cell),
-                        (x + (i + 1) * cell, y + (j + 1) * cell),
-                    ],
-                    fill="#333333",
-                )
-
-
-def _render_preview_image(
-    layer: Layer, width_px: int, height_px: int, templates_dir: Path, image: Image.Image
-) -> None:
-    """Render an image layer for the preview."""
-    safe_image_path = _sanitize_image_path(layer.image_path, templates_dir)
-    if safe_image_path is None:
-        return
-
-    try:
-        img = Image.open(safe_image_path).convert("RGBA")
-        img_x = int(layer.x / 100 * width_px)
-        img_y = int(layer.y / 100 * height_px)
-        img_w: int | None = int((layer.width or 20) / 100 * width_px) if layer.width else None
-        img_h: int | None = int((layer.height or 20) / 100 * height_px) if layer.height else None
-
-        if img_w and img_h:
-            img = img.resize((img_w, img_h), Image.Resampling.LANCZOS)
-
-        image.paste(img, (img_x, img_y), img)
-    except Exception as e:
-        logger.warning(f"Preview: could not load image {safe_image_path}: {e}")
 
 
 def render_preview(
@@ -350,47 +322,10 @@ def render_preview(
         "org": "Acme Corp",
     }
 
-    # Create preview image
-    image = Image.new("RGBA", (width_px, height_px), (255, 255, 255, 255))
-    draw = ImageDraw.Draw(image)
-
-    # Scale factor for preview
-    full_width = _mm_to_px(template.width_mm)
-    scale = width_px / full_width
-
-    # Render layers with scaled font sizes
-    for layer in template.layers:
-        if layer.type == "background":
-            color = _parse_color(layer.color, "#ffffff")
-            draw.rectangle([(0, 0), (width_px, height_px)], fill=color[:3])
-
-        elif layer.type == "border":
-            color = _parse_color(layer.color, "#333333")
-            border_w = max(1, int(layer.border_width * scale))
-            for i in range(border_w):
-                draw.rectangle(
-                    [(i, i), (width_px - 1 - i, height_px - 1 - i)],
-                    outline=color[:3],
-                )
-
-        elif layer.type == "text" and layer.text:
-            text = _substitute_variables(layer.text, variables)
-            if not text:
-                continue
-
-            x = int(layer.x / 100 * width_px)
-            y = int(layer.y / 100 * height_px)
-
-            font_size_px = max(8, int(layer.font_size * scale * DPI / 72))
-            font = _load_font(layer.font_family, font_size_px)
-
-            color = _parse_color(layer.color, "#000000")
-            draw.text((x, y), text, fill=color[:3], font=font)
-
-        elif layer.type == "qr":
-            _render_preview_qr(draw, layer, width_px, height_px)
-
-        elif layer.type == "image" and layer.image_path and templates_dir:
-            _render_preview_image(layer, width_px, height_px, templates_dir, image)
-
-    return image.convert("RGB")
+    image = render_template_image(
+        template,
+        variables=variables,
+        templates_dir=templates_dir,
+    )
+    resized = image.resize((width_px, height_px), Image.Resampling.LANCZOS)
+    return resized.convert("RGB")
