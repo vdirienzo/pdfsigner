@@ -82,12 +82,15 @@ fi
 # Stamp the real application version into the bundle metadata.
 VERSION="$(uv run --python 3.12 python -c \
   'from importlib.metadata import version; print(version("pdfsigner"))')"
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" \
-  "$APP/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" \
-  "$APP/Contents/Info.plist"
-ALREADY_SET="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
-  "$APP/Contents/Info.plist")"
+PLIST="$APP/Contents/Info.plist"
+set_plist_key() {
+  local key="$1" value="$2"
+  /usr/libexec/PlistBuddy -c "Set :$key $value" "$PLIST" 2>/dev/null ||
+    /usr/libexec/PlistBuddy -c "Add :$key string $value" "$PLIST"
+}
+set_plist_key CFBundleShortVersionString "$VERSION"
+set_plist_key CFBundleVersion "$VERSION"
+ALREADY_SET="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")"
 if [[ "$ALREADY_SET" != "$VERSION" ]]; then
   echo "error: failed to stamp bundle version ($ALREADY_SET != $VERSION)" >&2
   exit 1
