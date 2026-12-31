@@ -175,9 +175,9 @@ class FileRow(Gtk.Box):
                 break
             widget = widget.get_parent()
 
-        # Remove from the path set first (before removing from UI)
+        # Remove from the tracked paths first (before removing from UI)
         if file_list_widget is not None:
-            file_list_widget._file_paths.discard(self.file_path)
+            file_list_widget._file_paths.pop(self.file_path, None)
 
         # Remove from UI
         row = self.get_parent()  # ListBoxRow
@@ -252,8 +252,8 @@ class FileListWidget(Gtk.ScrolledWindow):
 
         self.set_child(frame)
 
-        # Set de paths para evitar duplicados
-        self._file_paths: set[Path] = set()
+        # Ordered mapping of paths to avoid duplicates while preserving order
+        self._file_paths: dict[Path, None] = {}
 
     def _create_placeholder(self) -> Gtk.Box:
         """Creates the placeholder when there are no files."""
@@ -287,7 +287,7 @@ class FileListWidget(Gtk.ScrolledWindow):
         if file_path in self._file_paths:
             return False
 
-        self._file_paths.add(file_path)
+        self._file_paths[file_path] = None
 
         row = FileRow(file_path)
         self.listbox.append(row)
@@ -296,7 +296,7 @@ class FileListWidget(Gtk.ScrolledWindow):
 
     def remove_file(self, file_path: Path) -> None:
         """Removes a file from the list."""
-        self._file_paths.discard(file_path)
+        self._file_paths.pop(file_path, None)
 
         # Buscar y quitar la fila
         child = self.listbox.get_first_child()
