@@ -6,6 +6,7 @@ from .conflict_dialog import ConflictChoice, ConflictDialog
 from .export_report_dialog import ExportReportDialog
 from .help_dialog import HelpDialog
 from .nss_wizard import NSSSetupWizard
+from .password_dialog import PasswordDialog, ask_password
 from .pin_dialog import PinDialog, ask_pin
 from .position_preview_dialog import PositionPreviewDialog
 from .progress_dialog import ProgressDialog
@@ -23,6 +24,7 @@ __all__ = [
     "ExportReportDialog",
     "HelpDialog",
     "NSSSetupWizard",
+    "PasswordDialog",
     "PinDialog",
     "PositionPreviewDialog",
     "ProgressDialog",
@@ -33,5 +35,6 @@ __all__ = [
     "TemplateEditorDialog",
     "ValidationDialog",
     "ValidationResultDialog",
+    "ask_password",
     "ask_pin",
 ]

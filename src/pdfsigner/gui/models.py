@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 from pdfsigner.core.signer.pdf_signer import SignatureAppearance
 
@@ -24,6 +25,8 @@ class CertificateChoice:
     days_until_expiry: int
     is_expiring_soon: bool = False
     can_sign: bool = True
+    source: Literal["token", "pkcs12"] = "token"
+    p12_path: Path | None = None
 
     @property
     def issuer_name(self) -> str:
@@ -33,6 +36,11 @@ class CertificateChoice:
             if stripped.upper().startswith("CN="):
                 return stripped[3:].strip()
         return self.issuer
+
+    @property
+    def selection_key(self) -> tuple[str, Path | None, bytes]:
+        """Identity tuple used to preserve selection across refreshes."""
+        return (self.source, self.p12_path, self.pkcs11_id)
 
 
 @dataclass(frozen=True)
@@ -59,7 +67,7 @@ class SignRequest:
     """Everything needed to sign one or more PDF files."""
 
     files: list[Path]
-    pin: str = ""
+    pin: str = field(default="", repr=False)
     dry_run: bool = False
     appearance: SignatureAppearance | None = None
     template: str | None = None
@@ -70,6 +78,11 @@ class SignRequest:
     nss_db_path: Path | None = None
     simulation_delay: float | None = None
     overwrite: bool = False
+    certificate_source: Literal["token", "pkcs12"] = "token"
+    p12_path: Path | None = None
+    p12_password: str = field(default="", repr=False)
+    field_name: str | None = None
+    pdf_passwords: dict[Path, str] = field(default_factory=dict, repr=False)
 
 
 @dataclass(frozen=True)

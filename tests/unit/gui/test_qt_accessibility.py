@@ -55,6 +55,7 @@ from pdfsigner.gui.dialogs.certificate_details_dialog import CertificateDetailsD
 from pdfsigner.gui.dialogs.export_report_dialog import ExportReportDialog
 from pdfsigner.gui.dialogs.help_dialog import HelpDialog, help_html
 from pdfsigner.gui.dialogs.nss_wizard import NSSSetupWizard
+from pdfsigner.gui.dialogs.password_dialog import PasswordDialog
 from pdfsigner.gui.dialogs.pin_dialog import PinDialog
 from pdfsigner.gui.dialogs.position_preview_dialog import PositionPreviewDialog
 from pdfsigner.gui.dialogs.progress_dialog import ProgressDialog
@@ -365,6 +366,19 @@ def test_conflict_dialog_accessible(qapp, tmp_path):
     dialog = ConflictDialog(paths=[tmp_path / "a_signed.pdf", tmp_path / "b_signed.pdf"])
     try:
         assert_accessible(dialog, "ConflictDialog")
+    finally:
+        _cleanup(qapp, dialog)
+
+
+def test_password_dialog_accessible(qapp):
+    dialog = PasswordDialog(
+        title="PKCS#12 Password",
+        message="Enter the password for signer.p12:",
+        placeholder="PKCS#12 password",
+        error="Incorrect password",
+    )
+    try:
+        assert_accessible(dialog, "PasswordDialog")
     finally:
         _cleanup(qapp, dialog)
 

@@ -47,6 +47,7 @@ from pdfsigner.gui.dialogs.about_dialog import AboutDialog
 from pdfsigner.gui.dialogs.conflict_dialog import ConflictChoice, ConflictDialog
 from pdfsigner.gui.dialogs.help_dialog import HelpDialog
 from pdfsigner.gui.dialogs.nss_wizard import NSSSetupWizard
+from pdfsigner.gui.dialogs.password_dialog import PasswordDialog
 from pdfsigner.gui.dialogs.pin_dialog import ask_pin
 from pdfsigner.gui.dialogs.settings_dialog import SettingsDialog
 from pdfsigner.gui.dialogs.shortcuts_dialog import ShortcutsDialog
@@ -94,7 +95,12 @@ class MainWindow(QMainWindow):
         self._cert_loading = False
         self._cert_load_pin_for_cache: str | None = None
         self._cert_load_silent = False
+        self._cert_load_p12_path: Path | None = None
+        self._p12_import_path: Path | None = None
+        self._p12_import_previous: CertificateChoice | None = None
         self._pending_sign: tuple[SignatureOptionsResult, str | None] | None = None
+        self._pending_p12_sign: tuple[SignatureOptionsResult, CertificateChoice, bool] | None = None
+        self._sign_source = "token"
 
         self._validation_active = False
         self._validation_cache: dict[Path, ValidationResult] = {}
@@ -523,6 +529,7 @@ class MainWindow(QMainWindow):
         self.file_list.files_dropped.connect(self.add_files)
         self.file_list.info_requested.connect(self._on_file_info_requested)
         self.cert_selector.refresh_requested.connect(self.refresh_certificates)
+        self.cert_selector.import_requested.connect(self._import_p12_certificate)
         self.cert_selector.selection_changed.connect(self._update_signing_summary)
         self.job_panel.cancel_requested.connect(self._on_cancel_signing)
         self.job_panel.open_folder_requested.connect(self._open_folder)
@@ -691,6 +698,7 @@ class MainWindow(QMainWindow):
         if self._cert_loading or self._signing_active:
             return
         if self.settings.dry_run:
+            self._clear_p12_import_state()
             self._start_certificate_load(dry_run=True, pin=None)
             return
         pin = ask_pin(
@@ -699,11 +707,85 @@ class MainWindow(QMainWindow):
         )
         if pin is None:
             return
+        self._clear_p12_import_state()
         self._start_certificate_load(dry_run=False, pin=pin, cache_pin=True)
 
     def _load_dry_run_certificates(self) -> None:
         if not self._cert_loading and self.settings.dry_run:
             self._start_certificate_load(dry_run=True, pin=None, silent=True)
+
+    def _clear_p12_import_state(self) -> None:
+        self._p12_import_path = None
+        self._p12_import_previous = None
+        self._cert_load_p12_path = None
+
+    def _import_p12_certificate(self) -> None:
+        """Choose a PKCS#12 file and load its certificate after password entry."""
+        if self._cert_loading or self._signing_active:
+            return
+        if self.settings.dry_run:
+            message = _("PKCS#12 import is unavailable in simulation mode.")
+            self.statusBar().showMessage(message, 4000)
+            self.show_toast(message, tone="warning")
+            return
+        filename, _selected_filter = QFileDialog.getOpenFileName(
+            self,
+            _("Import PKCS#12 Certificate"),
+            self._last_dir,
+            _("PKCS#12 certificates (*.p12 *.pfx)"),
+        )
+        if not filename:
+            return
+        path = Path(filename)
+        self._p12_import_path = path
+        self._p12_import_previous = self.cert_selector.selected_certificate()
+        self._prompt_p12_password(path)
+
+    def _prompt_p12_password(self, path: Path, *, error: str | None = None) -> None:
+        password = PasswordDialog.ask_password(
+            self,
+            title=_("Import PKCS#12 Certificate"),
+            message=_("Enter the password for {}:").format(path.name),
+            placeholder=_("PKCS#12 password"),
+            error=error,
+        )
+        if password is None:
+            self._cancel_p12_import()
+            return
+        self._start_certificate_load(
+            dry_run=False,
+            pin=None,
+            p12_path=path,
+            p12_password=password,
+        )
+
+    def _cancel_p12_import(self) -> None:
+        previous = self._p12_import_previous
+        self._cert_loading = False
+        self._cert_load_silent = False
+        self._cert_load_pin_for_cache = None
+        self._clear_p12_import_state()
+        self.cert_selector.set_loading(False)
+        if previous is not None:
+            self.cert_selector.select_by_key(previous.selection_key)
+        self._update_signing_summary()
+        self._update_action_states()
+        self.statusBar().showMessage(_("PKCS#12 import cancelled"), 3000)
+
+    def _on_certificate_password_rejected(self, message: str) -> None:
+        path = self._p12_import_path or self._cert_load_p12_path
+        self._cert_loading = False
+        self._cert_load_silent = False
+        self._cert_load_pin_for_cache = None
+        self._cert_load_p12_path = None
+        self.cert_selector.set_loading(False)
+        self._update_signing_summary()
+        self._update_action_states()
+        if path is None:
+            self._on_certificates_failed(message)
+            return
+        self._prompt_p12_password(path, error=message)
+        self._update_action_states()
 
     def _start_certificate_load(
         self,
@@ -712,6 +794,8 @@ class MainWindow(QMainWindow):
         pin: str | None,
         cache_pin: bool = False,
         silent: bool = False,
+        p12_path: Path | None = None,
+        p12_password: str | None = None,
     ) -> None:
         if self._cert_loading:
             self._clear_pending_sign()
@@ -719,21 +803,33 @@ class MainWindow(QMainWindow):
         self._cert_loading = True
         self._cert_load_silent = silent
         self._cert_load_pin_for_cache = pin if cache_pin else None
-        self.cert_selector.set_loading(True)
-        self.statusBar().showMessage(_("Reading certificates from token…"))
+        self._cert_load_p12_path = Path(p12_path) if p12_path is not None else None
+        if p12_path is not None:
+            loading_message = _("Reading PKCS#12 certificate…")
+            self.cert_selector.set_loading(True, message=loading_message)
+            self.statusBar().showMessage(loading_message)
+        else:
+            self.cert_selector.set_loading(True)
+            self.statusBar().showMessage(_("Reading certificates from token…"))
         self._update_action_states()
 
         worker = ListCertificatesWorker(
             dry_run=dry_run,
             pin=pin,
             nss_db_path=self.settings.nss_db_path,
+            p12_path=p12_path,
+            p12_password=p12_password,
         )
         worker.finished.connect(self._on_certificates_loaded)
         worker.failed.connect(self._on_certificates_failed)
+        worker.password_rejected.connect(self._on_certificate_password_rejected)
         start_worker(worker, self, self._threads)
 
     def _on_certificates_loaded(self, certificates: object) -> None:
         certs = list(certificates) if isinstance(certificates, (list, tuple)) else []
+        self._cert_load_p12_path = None
+        self._p12_import_path = None
+        self._p12_import_previous = None
         self._cert_loading = False
         self._cert_load_silent = False
         self.cert_selector.set_loading(False)
@@ -766,7 +862,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(_("Signing cancelled"), 3000)
             self.show_toast(_("Signing cancelled"), tone="warning")
             return
-        self.cert_selector.select_by_id(cert.pkcs11_id)
+        self.cert_selector.select_by_key(cert.selection_key)
         pin = pending_pin
         if pin is None:
             pin = self._request_signing_pin()
@@ -786,6 +882,10 @@ class MainWindow(QMainWindow):
         return certificates[0] if certificates else None
 
     def _on_certificates_failed(self, message: str) -> None:
+        p12_path = self._cert_load_p12_path
+        self._cert_load_p12_path = None
+        self._p12_import_path = None
+        self._p12_import_previous = None
         self._cert_loading = False
         silent = self._cert_load_silent
         self._cert_load_silent = False
@@ -793,16 +893,19 @@ class MainWindow(QMainWindow):
         self._clear_pending_sign()
         self.cert_selector.set_loading(False)
         self.cert_selector.set_empty_state(message, is_error=True)
-        clear_global_cache()
+        if p12_path is None:
+            clear_global_cache()
         self._update_signing_summary()
         self._update_action_states()
         self.statusBar().showMessage(_("Could not load certificates"), 4000)
         self.show_toast(_("Could not load certificates"), tone="error")
         if not silent:
-            self._show_error(_("Token error"), message)
+            title = _("Certificate error") if p12_path is not None else _("Token error")
+            self._show_error(title, message)
 
     def _clear_pending_sign(self) -> None:
         self._pending_sign = None
+        self._pending_p12_sign = None
         self._session_pin = None
 
     def _request_signing_pin(self) -> str | None:
@@ -859,41 +962,102 @@ class MainWindow(QMainWindow):
             self._start_certificate_load(dry_run=False, pin=pin, cache_pin=True)
             return
 
+        if selected_cert.source == "pkcs12":
+            password = self._ask_p12_signing_password(selected_cert)
+            if password is None:
+                self.statusBar().showMessage(_("Signing cancelled"), 3000)
+                self.show_toast(_("Signing cancelled"), tone="warning")
+                return
+            self._start_signing(options, selected_cert, "", p12_password=password)
+            return
+
         pin = self._request_signing_pin()
         if pin is None:
             return
         self._start_signing(options, selected_cert, pin)
+
+    def _ask_p12_signing_password(
+        self,
+        cert: CertificateChoice,
+        *,
+        error: str | None = None,
+    ) -> str | None:
+        name = cert.p12_path.name if cert.p12_path is not None else cert.display_name
+        return PasswordDialog.ask_password(
+            self,
+            title=_("PKCS#12 Password"),
+            message=_("Enter the password for {}:").format(name),
+            placeholder=_("PKCS#12 password"),
+            error=error,
+        )
+
+    def _on_sign_password_rejected(self, message: str) -> None:
+        self._signing_active = False
+        self._sign_worker = None
+        self._sign_pin = None
+        self._sign_source = "token"
+        self._update_action_states()
+        context = self._pending_p12_sign
+        if context is None:
+            self._on_sign_failed(message)
+            return
+        options, cert, overwrite = context
+        self.job_panel.reset()
+        self._update_signing_summary()
+        password = self._ask_p12_signing_password(cert, error=message)
+        if password is None:
+            self._pending_p12_sign = None
+            self._clear_pending_sign()
+            cancelled = _("Signing cancelled")
+            self.status_label.setText(cancelled)
+            self.statusBar().showMessage(cancelled, 3000)
+            self.show_toast(cancelled, tone="warning")
+            return
+        self._start_signing(
+            options,
+            cert,
+            "",
+            p12_password=password,
+            resolved_overwrite=overwrite,
+        )
 
     def _start_signing(
         self,
         options: SignatureOptionsResult,
         cert: CertificateChoice,
         pin: str,
+        *,
+        p12_password: str = "",
+        resolved_overwrite: bool | None = None,
     ) -> None:
         files = self.file_list.get_files()
         if not files:
             self._clear_pending_sign()
             return
-        overwrite = bool(getattr(self.settings, "output_overwrite", False))
-        if not overwrite:
-            suffix = getattr(self.settings, "output_suffix", "_signed")
-            if not isinstance(suffix, str) or not suffix:
-                suffix = "_signed"
-            conflicts = find_output_conflicts(files, suffix=suffix)
-            if conflicts:
-                # The signer takes a single batch-wide overwrite flag, so the
-                # dialog informs the user that its choice covers every conflict.
-                choice, _apply_to_all = ConflictDialog.ask(self, conflicts)
-                if choice is ConflictChoice.CANCEL:
-                    self._clear_pending_sign()
-                    self.statusBar().showMessage(_("Signing cancelled"), 3000)
-                    self.show_toast(_("Signing cancelled"), tone="warning")
-                    return
-                overwrite = choice is ConflictChoice.REPLACE
+        is_p12 = cert.source == "pkcs12"
+        if resolved_overwrite is not None:
+            overwrite = bool(resolved_overwrite)
+        else:
+            overwrite = bool(getattr(self.settings, "output_overwrite", False))
+            if not overwrite:
+                suffix = getattr(self.settings, "output_suffix", "_signed")
+                if not isinstance(suffix, str) or not suffix:
+                    suffix = "_signed"
+                conflicts = find_output_conflicts(files, suffix=suffix)
+                if conflicts:
+                    # The signer takes a single batch-wide overwrite flag, so the
+                    # dialog informs the user that its choice covers every conflict.
+                    choice, _apply_to_all = ConflictDialog.ask(self, conflicts)
+                    if choice is ConflictChoice.CANCEL:
+                        self._clear_pending_sign()
+                        self.statusBar().showMessage(_("Signing cancelled"), 3000)
+                        self.show_toast(_("Signing cancelled"), tone="warning")
+                        return
+                    overwrite = choice is ConflictChoice.REPLACE
         metadata = options.metadata
         request = SignRequest(
             files=files,
-            pin=pin,
+            pin="" if is_p12 else pin,
             dry_run=bool(self.settings.dry_run),
             appearance=options.appearance,
             template=options.template,
@@ -903,10 +1067,15 @@ class MainWindow(QMainWindow):
             cert_id=cert.pkcs11_id,
             nss_db_path=self.settings.nss_db_path,
             overwrite=overwrite,
+            certificate_source=cert.source,
+            p12_path=cert.p12_path if is_p12 else None,
+            p12_password=p12_password if is_p12 else "",
         )
         self._signing_active = True
         self._active_sign_files = files
-        self._sign_pin = pin
+        self._sign_pin = None if is_p12 else pin
+        self._sign_source = "pkcs12" if is_p12 else "token"
+        self._pending_p12_sign = (options, cert, overwrite) if is_p12 else None
         self._session_pin = None
         self._update_action_states()
         self.job_panel.start(_("Signing {} file(s)").format(len(files)), len(files))
@@ -918,6 +1087,7 @@ class MainWindow(QMainWindow):
         worker.progress.connect(self._on_sign_progress)
         worker.finished.connect(self._on_sign_finished)
         worker.failed.connect(self._on_sign_failed)
+        worker.password_rejected.connect(self._on_sign_password_rejected)
         start_worker(worker, self, self._threads)
 
     def _on_sign_progress(self, progress: object) -> None:
@@ -953,6 +1123,7 @@ class MainWindow(QMainWindow):
         if not isinstance(outcome, SignOutcome):
             return
         files = list(self._active_sign_files)
+        source = self._sign_source
         self._signing_active = False
         self._sign_worker = None
         self._update_action_states()
@@ -1023,21 +1194,31 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(message, 6000)
         self.show_toast(message, tone=toast_tone)
 
-        if self.settings.pin_cache_enabled and outcome.successful > 0 and self._sign_pin:
+        if (
+            source == "token"
+            and self.settings.pin_cache_enabled
+            and outcome.successful > 0
+            and self._sign_pin
+        ):
             get_pin_cache(self.settings.pin_cache_timeout_seconds).store(self._sign_pin)
         if outcome.failed or outcome.cancelled:
-            if outcome.failed:
+            if outcome.failed and source == "token":
                 clear_global_cache()
         self._sign_pin = None
+        self._sign_source = "token"
         self._clear_pending_sign()
 
     def _on_sign_failed(self, message: str) -> None:
         files = list(self._active_sign_files)
+        source = self._sign_source
         self._signing_active = False
         self._sign_worker = None
         self._sign_pin = None
+        self._sign_source = "token"
+        self._pending_p12_sign = None
         self._clear_pending_sign()
-        clear_global_cache()
+        if source == "token":
+            clear_global_cache()
         self._update_action_states()
         status_text = _("Signing failed")
         self.status_label.setText(status_text)
@@ -1047,14 +1228,14 @@ class MainWindow(QMainWindow):
 
         for path in files:
             self.file_list.update_file_status(path, "error", message)
-        title = (
-            _("Token error")
-            if any(
-                keyword in message.lower()
-                for keyword in ("token", "pin", "pkcs", "certificate", "nss")
-            )
-            else _("Signing error")
-        )
+        if source == "pkcs12" or "pkcs#12" in message.lower():
+            title = _("Certificate error")
+        elif any(
+            keyword in message.lower() for keyword in ("token", "pin", "pkcs", "certificate", "nss")
+        ):
+            title = _("Token error")
+        else:
+            title = _("Signing error")
         self._show_error(title, message)
 
     # -------------------------------------------------------- validation
@@ -1332,6 +1513,7 @@ class MainWindow(QMainWindow):
         new_settings: Settings = settings if isinstance(settings, Settings) else get_settings()
         self.settings = new_settings
         if previous_nss is not None and previous_nss != self.settings.nss_db_path:
+            self._clear_p12_import_state()
             self.cert_selector.set_empty_state(
                 _("NSS database changed. Press Refresh (F5) to load certificates.")
             )
@@ -1344,6 +1526,7 @@ class MainWindow(QMainWindow):
     def _update_dry_run_indicator(self) -> None:
         enabled = bool(self.settings.dry_run)
         self.dry_run_badge.setVisible(enabled)
+        self.cert_selector.set_import_enabled(not enabled)
         self._update_signing_summary()
 
     # ------------------------------------------------------- help/about
