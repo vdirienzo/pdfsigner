@@ -14,7 +14,7 @@
 #
 # Requirements vary by format:
 #   AppImage: Python 3.12+, pip
-#   Debian:   debhelper, dh-python, dpkg-dev
+#   Debian:   uv, dpkg-dev (self-contained bundle via build-debian.sh)
 #   Flatpak:  flatpak, flatpak-builder
 #   Snap:     snapcraft, LXD or Multipass
 
@@ -75,13 +75,13 @@ ${BOLD}Examples:${NC}
 
 ${BOLD}Output:${NC}
     dist/appimage/PDFSigner-{VERSION}-x86_64.AppImage
-    dist/deb/pdfsigner_{VERSION}-1_all.deb
+    dist/PDFSigner-Debian-<arch>.deb
     dist/flatpak/PDFSigner-{VERSION}.flatpak
     dist/snap/pdfsigner_{VERSION}_amd64.snap
 
 ${BOLD}Requirements:${NC}
     AppImage: Python 3.12+, pip, wget/curl
-    Debian:   debhelper, dh-python, python3-build, dpkg-dev
+    Debian:   uv, dpkg-dev
     Flatpak:  flatpak, flatpak-builder, GNOME runtime
     Snap:     snapcraft, LXD or Multipass
 

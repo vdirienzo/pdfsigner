@@ -1,0 +1,71 @@
+name: Build Debian package
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-debian:
+    runs-on: ubuntu-24.04
+    container: debian:bookworm
+    timeout-minutes: 45
+    steps:
+      - name: Install build prerequisites
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git \
+            libatk-bridge2.0-0 libatspi2.0-0 libcairo-gobject2 \
+            libdbus-1-3 libdrm2 libegl1 libepoxy0 libfontconfig1 libfreetype6 \
+            libgbm1 libgdk-pixbuf-2.0-0 libgl1 libglvnd0 libglx0 libgtk-3-0 \
+            libnss3-tools libpango-1.0-0 libpangocairo-1.0-0 libwayland-client0 \
+            libwayland-cursor0 libwayland-egl1 \
+            libx11-6 libx11-xcb1 libxcb-cursor0 libxcb-glx0 libxcb-icccm4 \
+            libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
+            libxcb-render0 libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-util1 \
+            libxcb-xfixes0 libxcb-xkb1 libxcb1 libxcomposite1 libxcursor1 \
+            libxdamage1 libxext6 libxfixes3 libxi6 libxinerama1 libxkbcommon-x11-0 \
+            libxkbcommon0 libxrandr2 libxrender1 libxres1
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Build Debian package
+        run: |
+          chmod +x scripts/build-debian.sh
+          ./scripts/build-debian.sh
+
+      - name: Smoke-test packaged app
+        run: |
+          rm -rf /tmp/pdfsigner-deb-test /tmp/pdfsigner-home
+          mkdir -p /tmp/pdfsigner-deb-test /tmp/pdfsigner-home
+          dpkg-deb -x dist/PDFSigner-Debian-*.deb /tmp/pdfsigner-deb-test
+          PDFSIGNER_LAUNCH_MODE=cli /tmp/pdfsigner-deb-test/opt/pdfsigner/PDFSigner --help >/dev/null
+          export QT_QPA_PLATFORM=offscreen
+          export PDFSIGNER_DRY_RUN=true
+          export HOME=/tmp/pdfsigner-home
+          timeout 10 /tmp/pdfsigner-deb-test/opt/pdfsigner/PDFSigner \
+            > /tmp/pdfsigner-gui-smoke.log 2>&1 && rc=0 || rc=$?
+          if [ "$rc" -ne 124 ]; then
+            cat /tmp/pdfsigner-gui-smoke.log
+            exit 1
+          fi
+          echo "GUI smoke test passed (offscreen)"
+
+      - name: Upload Debian package
+        uses: actions/upload-artifact@v4
+        with:
+          name: PDFSigner-Debian
+          path: dist/PDFSigner-Debian-*.deb
+          if-no-files-found: error
+          retention-days: 30

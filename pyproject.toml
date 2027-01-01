@@ -39,6 +39,7 @@ dependencies = [
     "pdfminer-six>=20251230",
     "pynacl>=1.6.2",
     "nltk>=3.9.3",
+    "rich>=13.0.0",
     # Cross-platform desktop GUI (Linux, macOS, Windows)
     "PySide6>=6.8.0",
 ]

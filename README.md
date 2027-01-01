@@ -14,6 +14,7 @@
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/PAdES-B--LTA-orange?style=flat-square" alt="PAdES B-LTA">
   <a href="https://github.com/vdirienzo/pdfsigner/actions/workflows/build-macos.yml"><img src="https://github.com/vdirienzo/pdfsigner/actions/workflows/build-macos.yml/badge.svg" alt="Build macOS app"></a>
+  <a href="https://github.com/vdirienzo/pdfsigner/actions/workflows/build-linux.yml"><img src="https://github.com/vdirienzo/pdfsigner/actions/workflows/build-linux.yml/badge.svg" alt="Build Debian package"></a>
 </p>
 
 PDFSigner is a cross-platform application for signing PDF documents with
@@ -21,10 +22,11 @@ PKCS#11/NSS cryptographic tokens (SafeNet eToken, OpenSC, YubiKey, SoftHSM and
 others). It combines a focused desktop UI built with PySide6/Qt 6, a CLI and a
 FastAPI REST API on top of the same pyHanko-based signing core.
 
-The desktop app ships as **Linux, Windows and Apple Silicon macOS** source with
-a bundled design system (IBM Plex fonts, custom SVG icons, light/dark themes)
-and a two-pane "signing desk" workspace: documents on the left, certificate,
-inline progress/results and primary actions on the right.
+The desktop app ships as **Debian Linux** and **Apple Silicon macOS** bundles,
+plus source for Linux, Windows and macOS, with a bundled design system (IBM Plex
+fonts, custom SVG icons, light/dark themes) and a two-pane "signing desk"
+workspace: documents on the left, certificate, inline progress/results and
+primary actions on the right.
 
 ## Screenshots
 
@@ -134,6 +136,44 @@ architecture, threading and packaging notes.
 | `Ctrl+?` | Keyboard shortcuts |
 | `F1` | Help |
 | `Ctrl+Q` | Quit |
+
+## Linux (Debian / Ubuntu)
+
+Download the latest `PDFSigner-Debian-amd64.deb` from the
+[Releases page](https://github.com/vdirienzo/pdfsigner/releases/latest), then
+install it with `apt` so runtime dependencies are resolved automatically:
+
+```bash
+sudo apt install ./PDFSigner-Debian-amd64.deb
+
+pdfsigner-gui        # desktop app (also available in the applications menu)
+pdfsigner --help     # CLI
+pdfsigner-api        # REST API
+```
+
+The package is self-contained: Python, PySide6 and the signing stack live under
+`/opt/pdfsigner` and are launched through `/usr/bin/pdfsigner*` wrappers. It
+declares the Qt/X11 runtime libraries and `libnss3-tools`; `opensc`, `pcscd` and
+your token's PKCS#11 driver are recommended for hardware tokens. To test the UI
+without a token:
+
+```bash
+PDFSIGNER_DRY_RUN=true pdfsigner-gui
+```
+
+Build the package yourself on a Debian/Ubuntu Linux machine (native architecture
+is detected, e.g. `amd64` or `arm64`):
+
+```bash
+git clone https://github.com/vdirienzo/pdfsigner.git
+cd pdfsigner
+./scripts/build-debian.sh
+# -> dist/PDFSigner-Debian-amd64.deb
+```
+
+The **Build Debian package** workflow (`.github/workflows/build-linux.yml`)
+builds the `amd64` package inside a `debian:bookworm` container for
+compatibility with Debian 12, 13 and newer, and runs an offscreen GUI smoke test.
 
 ## macOS (Apple Silicon)
 
@@ -331,7 +371,10 @@ QT_QPA_PLATFORM=offscreen uv run python scripts/capture_gui_screens.py --out /tm
 - **Wheel**: `uv build --wheel` (bundles QSS, fonts, icons and templates).
 - **macOS (Apple Silicon / arm64 only)**: `.github/workflows/build-macos.yml`
   or `./scripts/build-macos.sh` on an M-series Mac.
-- **Linux**: `./scripts/build-packages.sh` (AppImage, Flatpak, Debian, Snap).
+- **Linux / Debian**: `.github/workflows/build-linux.yml` or
+  `./scripts/build-debian.sh` (self-contained `.deb`). `./scripts/build-packages.sh`
+  builds AppImage, Flatpak and Snap; its `--deb` path delegates to the Debian
+  builder.
 - **Windows**: run from source with `uv sync` and `uv run pdfsigner-gui`.
 
 ## Troubleshooting
@@ -343,6 +386,7 @@ QT_QPA_PLATFORM=offscreen uv run python scripts/capture_gui_screens.py --out /tm
 | TSA timeout | Switch to another TSA URL in Preferences |
 | API fails to start | Set `PDFSIGNER_API_JWT_SECRET_KEY` to a secure random value |
 | macOS app blocked by Gatekeeper | Right-click → Open, or `xattr -dr com.apple.quarantine /Applications/PDFSigner.app` |
+| `.deb` installs but app cannot open its Qt plugin | Install with `sudo apt install ./PDFSigner-Debian-amd64.deb` instead of `dpkg -i` alone |
 | AppImage FUSE error | `./PDFSigner-*.AppImage --appimage-extract && ./squashfs-root/AppRun` |
 
 ## Documentation
