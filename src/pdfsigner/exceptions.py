@@ -54,6 +54,29 @@ class CertificateExpiredError(CertificateError):
         super().__init__(f"Certificate '{cert_name}' expired on {expiry_date}")
 
 
+class CertificateNotYetValidError(CertificateError):
+    """Certificate validity period starts in the future."""
+
+    def __init__(self, message: str = "Certificate is not yet valid"):
+        super().__init__(message)
+
+
+class CertificatePasswordError(CertificateError):
+    """Incorrect password or failure decrypting a PKCS#12 certificate."""
+
+    def __init__(
+        self, message: str = "Incorrect password or unable to decrypt PKCS#12 certificate"
+    ):
+        super().__init__(message)
+
+
+class CertificateLoadError(CertificateError):
+    """Certificate file is malformed, incomplete, or uses unsupported parameters."""
+
+    def __init__(self, message: str = "Unable to load certificate from PKCS#12 data"):
+        super().__init__(message)
+
+
 class SigningError(PDFSignerError):
     """Errors during signing process."""
 
