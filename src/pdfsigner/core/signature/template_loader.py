@@ -13,6 +13,7 @@ from pathlib import Path
 
 from loguru import logger
 
+from pdfsigner.core.platform import get_app_config_dir
 from pdfsigner.core.security.path_sanitizer import PathTraversalError, sanitize_filename
 from pdfsigner.core.security.template_validator import validate_template_file
 from pdfsigner.core.signature.template import Template
@@ -21,7 +22,7 @@ from pdfsigner.core.signature.template import Template
 BUILTIN_TEMPLATES_DIR = Path(__file__).parent.parent.parent / "config" / "builtin_templates"
 
 # User templates directory
-USER_TEMPLATES_DIR = Path.home() / ".config" / "pdfsigner" / "templates"
+USER_TEMPLATES_DIR = get_app_config_dir() / "templates"
 
 
 def get_builtin_templates_dir() -> Path:

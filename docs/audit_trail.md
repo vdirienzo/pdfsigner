@@ -58,7 +58,7 @@ Sistema de auditoría estructurado para registro de eventos de seguridad y cumpl
 
 ## Configuración
 
-En `~/.config/pdfsigner/config.toml`:
+En `~/.config/pdfsigner/config.toml` (Windows: `%APPDATA%\pdfsigner\config.toml`):
 
 ```toml
 audit_enabled = true

@@ -34,13 +34,19 @@ class BackupManager:
         Args:
             backup_dir: Directory to store backups (default: ~/.local/share/pdfsigner/backups)
         """
+        from pdfsigner.core.platform import (
+            get_app_config_dir,
+            get_app_data_dir,
+            get_backup_dir,
+        )
+
         if backup_dir is None:
-            backup_dir = Path.home() / ".local" / "share" / "pdfsigner" / "backups"
+            backup_dir = get_backup_dir()
 
         backup_dir.mkdir(parents=True, exist_ok=True)
 
-        config_dir = Path.home() / ".config" / "pdfsigner"
-        data_dir = Path.home() / ".local" / "share" / "pdfsigner"
+        config_dir = get_app_config_dir()
+        data_dir = get_app_data_dir()
 
         self.storage = BackupStorage(
             backup_dir=backup_dir,

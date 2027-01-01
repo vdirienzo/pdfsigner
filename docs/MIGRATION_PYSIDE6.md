@@ -217,5 +217,12 @@ The old GTK mock module and GTK-only GUI tests were removed.
   `pdfsigner.gui.app:run_gui`. On Linux CI install Qt runtime libraries such as
   `libxcb-cursor0`, `libxkbcommon-x11-0`, `libegl1`; on macOS set the deployment
   target required by the PySide6 wheels (14.0+ for current releases).
+* **Windows**: `scripts/PDFSigner.windows.spec` builds a PyInstaller onedir
+  bundle with `PDFSigner.exe` (windowed GUI) and `PDFSignerCLI.exe` (console
+  CLI/API) sharing `_internal`, plus `.cmd` wrappers. `scripts/build-windows.ps1`
+  generates the `.ico` and version resources, runs a CLI smoke test, creates
+  `dist/PDFSigner-Windows-x64.zip` and optionally an Inno Setup installer.
+  Builds are unsigned (sign with `signtool.exe` for distribution); run on
+  Windows only because PyInstaller cannot cross-compile.
 * Do **not** bundle token PKCS#11 vendor drivers unless licensing permits; they
   remain system-installed as before.

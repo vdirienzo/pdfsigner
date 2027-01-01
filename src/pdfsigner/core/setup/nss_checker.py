@@ -9,12 +9,11 @@ for PKCS#11 token communication.
 Cross-platform support: Linux, macOS, Windows.
 """
 
-import shutil
 from pathlib import Path
 
 from loguru import logger
 
-from pdfsigner.core.platform import get_nss_db_path
+from pdfsigner.core.platform import find_certutil, resolve_nss_db_path
 
 
 class NSSChecker:
@@ -40,7 +39,7 @@ class NSSChecker:
         Args:
             nss_path: Path to NSS database (default: platform-specific)
         """
-        self.nss_path = nss_path or get_nss_db_path()
+        self.nss_path = resolve_nss_db_path(nss_path)
 
     def is_configured(self) -> bool:
         """
@@ -92,14 +91,14 @@ class NSSChecker:
 
     def is_certutil_available(self) -> bool:
         """
-        Check if certutil command is available in PATH.
+        Check if the NSS certutil command is available.
 
         Returns:
             True if certutil is available
         """
-        available = shutil.which("certutil") is not None
+        available = find_certutil() is not None
         if not available:
-            logger.debug("certutil not found in PATH")
+            logger.debug("NSS certutil not found")
         return available
 
     def get_install_instructions(self) -> str:
@@ -112,13 +111,20 @@ class NSSChecker:
         from pdfsigner.core.platform import is_macos, is_windows
 
         if is_macos():
-            return "macOS (Homebrew):  brew install nss\nmacOS (MacPorts):  sudo port install nss"
+            return (
+                "macOS (Homebrew):  brew install nss\n"
+                "  Homebrew installs NSS keg-only; PDFSigner also checks\n"
+                "  /opt/homebrew/opt/nss/bin and /usr/local/opt/nss/bin automatically.\n"
+                "macOS (MacPorts):  sudo port install nss"
+            )
         elif is_windows():
             return (
                 "Windows:\n"
                 "  1. Download NSS from Mozilla: https://ftp.mozilla.org/pub/security/nss/releases/\n"
                 "  2. Or use pre-built binaries from: https://github.com/nickthecook/nss-win\n"
-                "  3. Add bin/ directory to PATH environment variable"
+                "  3. Extract it under Program Files\\NSS\\bin or add bin/ to PATH\n"
+                "  4. Or set PDFSIGNER_CERTUTIL_PATH to the NSS certutil.exe path\n"
+                "     (do not use C:\\Windows\\System32\\certutil.exe, it is not NSS)"
             )
         else:
             # Linux

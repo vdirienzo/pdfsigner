@@ -59,7 +59,9 @@ class AuditLogger:
             siem_exporter: SIEMExporter instance for SIEM integration (optional)
         """
         if log_dir is None:
-            log_dir = Path.home() / ".local" / "share" / "pdfsigner" / "audit"
+            from pdfsigner.core.platform import get_audit_dir
+
+            log_dir = get_audit_dir()
 
         self.log_dir = Path(log_dir)
         self.enabled = enabled

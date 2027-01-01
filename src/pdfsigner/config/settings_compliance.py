@@ -10,6 +10,8 @@ Author: Homero Thompson del Lago del Terror
 
 from pydantic import Field
 
+from pdfsigner.core.platform import get_reports_dir
+
 
 class ComplianceFieldsMixin:
     """GDPR, compliance reporting, revocation, LTV, and Argentina fields."""
@@ -86,7 +88,7 @@ class ComplianceFieldsMixin:
 
     # --- Compliance Reporting ---
     compliance_report_dir: str = Field(
-        default="~/.pdfsigner/reports",
+        default=str(get_reports_dir()),
         description="Directory to store generated compliance reports",
     )
     compliance_auto_check_enabled: bool = Field(

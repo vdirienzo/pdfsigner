@@ -1,0 +1,89 @@
+name: Build Windows app
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Run Windows portability tests
+        shell: pwsh
+        run: |
+          uv sync --frozen --python 3.12
+          uv run --frozen pytest -q tests/unit/test_windows_portability.py tests/unit/test_nss_checker.py tests/unit/test_nss_setup.py tests/unit/test_api_config.py tests/unit/test_file_validation.py
+
+      - name: Build Windows bundle
+        shell: pwsh
+        run: ./scripts/build-windows.ps1
+
+      - name: Smoke-test packaged CLI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = Get-ChildItem -Path "dist/PDFSigner-Windows-*.zip" | Select-Object -First 1
+          if (-not $zip) { throw "No Windows zip artifact found" }
+          $testDir = Join-Path $env:RUNNER_TEMP "pdfsigner-win-test"
+          if (Test-Path $testDir) { Remove-Item -Recurse -Force $testDir }
+          Expand-Archive -Path $zip.FullName -DestinationPath $testDir
+          $cli = Join-Path $testDir "PDFSigner\PDFSignerCLI.exe"
+          if (-not (Test-Path $cli)) { throw "Missing $cli" }
+
+          $help = & $cli --help | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "CLI --help exited $LASTEXITCODE" }
+          if ($help -notmatch "usage:") { throw "CLI --help did not print usage" }
+
+          $cmd = Join-Path $testDir "PDFSigner\pdfsigner.cmd"
+          $cmdHelp = & $cmd --help | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "pdfsigner.cmd --help exited $LASTEXITCODE" }
+          Write-Host "CLI smoke test passed"
+
+      - name: Smoke-test packaged GUI (offscreen)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $testDir = Join-Path $env:RUNNER_TEMP "pdfsigner-win-test"
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $env:PDFSIGNER_DRY_RUN = "true"
+          $env:APPDATA = Join-Path $env:RUNNER_TEMP "pdfsigner-appdata"
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "pdfsigner-localappdata"
+          New-Item -ItemType Directory -Force -Path $env:APPDATA, $env:LOCALAPPDATA | Out-Null
+
+          $out = Join-Path $env:RUNNER_TEMP "pdfsigner-gui-out.log"
+          $err = Join-Path $env:RUNNER_TEMP "pdfsigner-gui-err.log"
+          $proc = Start-Process -FilePath (Join-Path $testDir "PDFSigner\PDFSigner.exe") `
+            -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+          Start-Sleep -Seconds 10
+          if ($proc.HasExited) {
+            Write-Host "GUI exited early with code $($proc.ExitCode)"
+            if (Test-Path $out) { Get-Content $out }
+            if (Test-Path $err) { Get-Content $err }
+            throw "GUI smoke test failed (process exited)"
+          }
+          $proc | Stop-Process -Force
+          Write-Host "GUI smoke test passed (offscreen, alive after 10s)"
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PDFSigner-Windows
+          path: |
+            dist/PDFSigner-Windows-*.zip
+            dist/PDFSigner-Windows-*-setup.exe
+          if-no-files-found: error
+          retention-days: 30

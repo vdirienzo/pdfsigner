@@ -34,7 +34,9 @@ class JWTBlacklist:
             db_path: Path to SQLite database file (defaults to ~/.config/pdfsigner/jwt_blacklist.db)
         """
         if db_path is None:
-            db_path = Path.home() / ".config" / "pdfsigner" / "jwt_blacklist.db"
+            from pdfsigner.core.platform import get_app_config_dir
+
+            db_path = get_app_config_dir() / "jwt_blacklist.db"
         else:
             db_path = Path(db_path)
 

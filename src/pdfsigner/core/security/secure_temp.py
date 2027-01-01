@@ -93,8 +93,11 @@ class SecureTempFile:
         filename = f"{self._prefix}{random_part}{self._suffix}"
         self._path = self._dir / filename
 
-        # Create empty file with restricted permissions (600)
-        self._path.touch(mode=0o600)
+        # Create empty file with restricted permissions (600) on POSIX
+        self._path.touch()
+        from pdfsigner.core.platform import set_secure_permissions
+
+        set_secure_permissions(self._path, 0o600)
 
         self._info = TempFileInfo(path=self._path)
         logger.debug(f"Created secure temp file: {self._path.name}")
@@ -179,8 +182,10 @@ class SecureTempFile:
             temp_dir = Path(tempfile.gettempdir()) / "pdfsigner"
 
         temp_dir.mkdir(parents=True, exist_ok=True)
-        # Ensure directory has restricted permissions (700)
-        temp_dir.chmod(0o700)
+        # Ensure directory has restricted permissions (700) on POSIX.
+        from pdfsigner.core.platform import set_secure_permissions
+
+        set_secure_permissions(temp_dir, 0o700)
 
         return temp_dir
 
@@ -238,7 +243,10 @@ class SecureTempDirectory:
         base_dir.mkdir(parents=True, exist_ok=True)
 
         self._path = base_dir / f"{self._prefix}{random_part}"
-        self._path.mkdir(mode=0o700)
+        self._path.mkdir()
+        from pdfsigner.core.platform import set_secure_permissions
+
+        set_secure_permissions(self._path, 0o700)
 
         logger.debug(f"Created secure temp directory: {self._path.name}")
         return self._path

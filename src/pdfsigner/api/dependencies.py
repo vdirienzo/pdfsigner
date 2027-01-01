@@ -127,7 +127,7 @@ def cleanup_temp_directory(
         ```python
         # In background task or cron job
         removed, errors = cleanup_temp_directory(
-            Path("/tmp/pdfsigner-api"),
+            get_api_settings().temp_dir,
             max_age_hours=24
         )
         ```

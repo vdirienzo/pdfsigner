@@ -37,7 +37,9 @@ class RetentionManager:
 
     def __init__(self, db_path: Path | None = None):
         if db_path is None:
-            config_dir = Path.home() / ".config" / "pdfsigner"
+            from pdfsigner.core.platform import get_app_config_dir
+
+            config_dir = get_app_config_dir()
             config_dir.mkdir(parents=True, exist_ok=True)
             db_path = config_dir / "retention.db"
 
@@ -250,7 +252,9 @@ class RetentionManager:
         self, policy: RetentionPolicy, cutoff: datetime
     ) -> tuple[int, int, int, int, list[str]]:
         """Cleanup old reports."""
-        reports_dir = Path.home() / ".local" / "share" / "pdfsigner" / "reports"
+        from pdfsigner.core.platform import get_reports_dir
+
+        reports_dir = get_reports_dir()
         if not reports_dir.exists():
             return 0, 0, 0, 0, []
 

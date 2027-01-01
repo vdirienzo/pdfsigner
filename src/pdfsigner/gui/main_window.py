@@ -1262,7 +1262,7 @@ class MainWindow(QMainWindow):
         ShortcutsDialog(self).exec()
 
     def show_nss_wizard(self, *, auto: bool = False) -> None:
-        wizard = NSSSetupWizard(self)
+        wizard = NSSSetupWizard(self, nss_path=getattr(self.settings, "nss_db_path", None))
         self._nss_wizard = wizard
         wizard.setup_completed.connect(self._on_nss_setup_completed)
         if auto:

@@ -21,9 +21,11 @@ class TestNSSChecker:
         return NSSChecker(nss_path=tmp_path)
 
     def test_initialization_default_path(self):
-        """Test initialization with default path."""
+        """Test initialization with platform-resolved default path."""
+        from pdfsigner.core.platform import resolve_nss_db_path
+
         checker = NSSChecker()
-        assert checker.nss_path == Path.home() / ".nss"
+        assert checker.nss_path == resolve_nss_db_path()
 
     def test_initialization_custom_path(self, tmp_path: Path):
         """Test initialization with custom path."""
@@ -109,20 +111,33 @@ class TestNSSCheckerCertutil:
 
     def test_is_certutil_available_found(self):
         """Test when certutil is available."""
-        with patch("shutil.which", return_value="/usr/bin/certutil"):
+        with patch(
+            "pdfsigner.core.setup.nss_checker.find_certutil",
+            return_value="/usr/bin/certutil",
+        ):
             checker = NSSChecker()
             assert checker.is_certutil_available() is True
 
     def test_is_certutil_available_not_found(self):
         """Test when certutil is not available."""
-        with patch("shutil.which", return_value=None):
+        with patch("pdfsigner.core.setup.nss_checker.find_certutil", return_value=None):
             checker = NSSChecker()
             assert checker.is_certutil_available() is False
 
     def test_get_install_instructions_contains_distros(self):
-        """Test install instructions contain major distros."""
-        checker = NSSChecker()
-        instructions = checker.get_install_instructions()
+        """Test install instructions contain major distros on Linux."""
+        import sys
+
+        from pdfsigner.core.platform.detector import get_platform
+
+        get_platform.cache_clear()
+        with patch.object(sys, "platform", "linux"):
+            get_platform.cache_clear()
+            try:
+                checker = NSSChecker()
+                instructions = checker.get_install_instructions()
+            finally:
+                get_platform.cache_clear()
 
         assert "Ubuntu" in instructions or "Debian" in instructions
         assert "Fedora" in instructions
@@ -134,9 +149,11 @@ class TestNSSCheckerGetPath:
     """Tests for get_nss_path method."""
 
     def test_get_nss_path_default(self):
-        """Test getting default path."""
+        """Test getting platform-resolved default path."""
+        from pdfsigner.core.platform import resolve_nss_db_path
+
         checker = NSSChecker()
-        assert checker.get_nss_path() == Path.home() / ".nss"
+        assert checker.get_nss_path() == resolve_nss_db_path()
 
     def test_get_nss_path_custom(self, tmp_path: Path):
         """Test getting custom path."""

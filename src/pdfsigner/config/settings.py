@@ -18,14 +18,13 @@ from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 from pdfsigner.config.settings_defaults import (
-    DEFAULT_LOG_DIR,
-    DEFAULT_NSS_PATH,
     TOML_CONFIG_PATH,
     ComplianceFieldsMixin,
     EidasFieldsMixin,
     HealthcareFieldsMixin,
     SecurityFieldsMixin,
 )
+from pdfsigner.config.settings_paths import resolve_config_file_path
 from pdfsigner.config.settings_validators import (
     validate_image_path as _validate_image_path,
 )
@@ -38,6 +37,7 @@ from pdfsigner.config.settings_validators import (
 from pdfsigner.config.settings_validators import (
     validate_signature_template as _validate_signature_template,
 )
+from pdfsigner.core.platform import get_log_dir, resolve_nss_db_path
 
 
 class Settings(
@@ -72,13 +72,15 @@ class Settings(
             init_settings,
             env_settings,
             dotenv_settings,
-            TomlConfigSettingsSource(settings_cls, toml_file=TOML_CONFIG_PATH),
+            TomlConfigSettingsSource(
+                settings_cls, toml_file=resolve_config_file_path(TOML_CONFIG_PATH)
+            ),
             file_secret_settings,
         )
 
     # --- NSS Database ---
     nss_db_path: Path = Field(
-        default=DEFAULT_NSS_PATH,
+        default_factory=lambda: resolve_nss_db_path(),
         description="Path to NSS database with token",
     )
 
@@ -168,7 +170,7 @@ class Settings(
         description="Logging level",
     )
     log_dir: Path = Field(
-        default=DEFAULT_LOG_DIR,
+        default_factory=get_log_dir,
         description="Logs directory",
     )
 

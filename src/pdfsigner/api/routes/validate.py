@@ -66,22 +66,25 @@ async def save_upload_to_temp(upload_file: UploadFile) -> Path:
     temp_path = Path(temp_file.name)
 
     try:
-        content = await upload_file.read()
+        try:
+            content = await upload_file.read()
 
-        if not content:
-            temp_path.unlink(missing_ok=True)
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Uploaded file is empty",
-            )
+            if not content:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Uploaded file is empty",
+                )
 
-        temp_file.write(content)
-        temp_file.close()
+            temp_file.write(content)
+        finally:
+            # Close before unlinking so Windows does not keep the file locked.
+            temp_file.close()
 
         logger.debug(f"Saved upload '{safe_filename_str}' to {temp_path}")
         return temp_path
 
     except HTTPException:
+        temp_path.unlink(missing_ok=True)
         raise
     except Exception as e:
         temp_path.unlink(missing_ok=True)

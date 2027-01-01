@@ -35,7 +35,9 @@ class RecentFile:
 
 def default_recent_store_path() -> Path:
     """Default location for the recent files JSON file."""
-    return Path.home() / ".config" / "pdfsigner" / "recent_files.json"
+    from pdfsigner.core.platform import get_app_config_dir
+
+    return get_app_config_dir() / "recent_files.json"
 
 
 class RecentFilesStore:

@@ -10,6 +10,8 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
+from pdfsigner.core.platform import get_app_config_dir
+
 
 class BaseSQLiteRepository(ABC):
     """
@@ -32,7 +34,7 @@ class BaseSQLiteRepository(ABC):
             default_db_name: Default database filename when db_path is None
         """
         if db_path is None:
-            config_dir = Path.home() / ".config" / "pdfsigner"
+            config_dir = get_app_config_dir()
             config_dir.mkdir(parents=True, exist_ok=True)
             db_path = config_dir / default_db_name
 

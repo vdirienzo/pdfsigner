@@ -15,6 +15,7 @@
   <img src="https://img.shields.io/badge/PAdES-B--LTA-orange?style=flat-square" alt="PAdES B-LTA">
   <a href="https://github.com/vdirienzo/pdfsigner/actions/workflows/build-macos.yml"><img src="https://github.com/vdirienzo/pdfsigner/actions/workflows/build-macos.yml/badge.svg" alt="Build macOS app"></a>
   <a href="https://github.com/vdirienzo/pdfsigner/actions/workflows/build-linux.yml"><img src="https://github.com/vdirienzo/pdfsigner/actions/workflows/build-linux.yml/badge.svg" alt="Build Debian package"></a>
+  <a href="https://github.com/vdirienzo/pdfsigner/actions/workflows/build-windows.yml"><img src="https://github.com/vdirienzo/pdfsigner/actions/workflows/build-windows.yml/badge.svg" alt="Build Windows app"></a>
 </p>
 
 PDFSigner is a cross-platform application for signing PDF documents with
@@ -23,7 +24,8 @@ others). It combines a focused desktop UI built with PySide6/Qt 6, a CLI and a
 FastAPI REST API on top of the same pyHanko-based signing core.
 
 The desktop app ships as **Debian Linux** and **Apple Silicon macOS** bundles,
-plus source for Linux, Windows and macOS, with a bundled design system (IBM Plex
+with Windows x64 bundles produced by the Windows build workflow, plus source
+for Linux, Windows and macOS, with a bundled design system (IBM Plex
 fonts, custom SVG icons, light/dark themes) and a two-pane "signing desk"
 workspace: documents on the left, certificate, inline progress/results and
 primary actions on the right.
@@ -79,6 +81,12 @@ library), for example:
 sudo apt install libnss3-tools opensc
 mkdir -p ~/.nss && certutil -N -d sql:$HOME/.nss
 ```
+
+On Windows install the token vendor's PKCS#11 driver and the NSS command-line
+tools (`certutil.exe` from Mozilla/NSS, not the Windows built-in
+`C:\Windows\System32\certutil.exe`). The Setup Wizard looks for NSS tools in
+`PATH` and common locations such as `Program Files\NSS\bin`; set
+`PDFSIGNER_CERTUTIL_PATH` to point to a specific `certutil.exe`.
 
 ### Run from source
 
@@ -179,8 +187,10 @@ compatibility with Debian 12, 13 and newer, and runs an offscreen GUI smoke test
 
 macOS bundles are built **for Apple Silicon (arm64, M1 and newer) only** and
 cannot be cross-compiled from Linux or Windows. Download the latest
-`PDFSigner-macOS-arm64.dmg` from the [Releases page](https://github.com/vdirienzo/pdfsigner/releases/latest),
-or build it yourself. The build supports:
+`PDFSigner-macOS-arm64.zip` (signed and notarized with an Apple Developer ID in
+the v1.1.0 release) or `PDFSigner-macOS-arm64.dmg` from the
+[Releases page](https://github.com/vdirienzo/pdfsigner/releases/latest), or
+build it yourself. The build supports:
 
 - **GitHub Actions**: run the **Build macOS app** workflow
   (`.github/workflows/build-macos.yml`, manual dispatch or `v*` tags). It runs
@@ -199,18 +209,55 @@ executable architecture with `lipo`, and creates `dist/PDFSigner.app`, a `.zip`
 and a `.dmg`. Install the token's PKCS#11 driver on the Mac and configure NSS
 like on Linux.
 
-Builds are **ad-hoc signed and not notarized** (no Apple Developer ID is
-configured). On first launch macOS Gatekeeper may block the app; allow it from
-**System Settings → Privacy & Security → Open Anyway**, or remove the quarantine
-attribute:
+Locally built bundles (`./scripts/build-macos.sh`) and the `.dmg` asset are
+**ad-hoc signed and not notarized** (no Apple Developer ID is configured in the
+script). On first launch macOS Gatekeeper may block those builds; allow them
+from **System Settings → Privacy & Security → Open Anyway**, or remove the
+quarantine attribute:
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/PDFSigner.app
 ```
 
 For distribution to other users, sign and notarize the `.app` with an Apple
-Developer ID certificate and `notarytool` before packaging. Intel Macs are not
-supported by these builds.
+Developer ID certificate and `notarytool` before packaging. The v1.1.0
+`PDFSigner-macOS-arm64.zip` release asset is already signed and notarized by
+Apple. Intel Macs are not supported by these builds.
+
+## Windows (x64)
+
+Windows bundles must be built on Windows (PyInstaller cannot cross-compile
+them). The bundle is a portable `.zip` with two executables sharing one runtime:
+
+- `PDFSigner.exe` — desktop GUI.
+- `PDFSignerCLI.exe` — console CLI; `pdfsigner.cmd` and `pdfsigner-api.cmd`
+  wrappers select CLI and REST API modes.
+
+Build in GitHub Actions with the **Build Windows app** workflow
+(`.github/workflows/build-windows.yml`, manual dispatch or `v*` tags), or
+locally on Windows with [uv](https://docs.astral.sh/uv/):
+
+```powershell
+./scripts/build-windows.ps1
+# -> dist\PDFSigner\PDFSigner.exe + PDFSignerCLI.exe
+# -> dist\PDFSigner-Windows-x64.zip
+# -> optional Inno Setup installer if ISCC.exe is installed
+```
+
+The workflow runs the Windows portability tests, builds the bundle, and
+smoke-tests the packaged CLI and the offscreen GUI. Install the token's PKCS#11
+driver (SafeNet Authentication Client x64, OpenSC, etc.) and NSS tools
+(`certutil.exe` from Mozilla/NSS) separately. Windows uses
+`%APPDATA%\pdfsigner\nssdb` for the NSS database and
+`%APPDATA%\pdfsigner\config.toml` for configuration, with legacy
+`~/.nss`/`~/.config/pdfsigner` data used as fallback when already present;
+audit logs, application data and backups live under
+`%LOCALAPPDATA%\pdfsigner`.
+
+Builds are **unsigned** (no Authenticode certificate is configured), so
+Windows SmartScreen may show "Windows protected your PC": choose **More info →
+Run anyway**. For external distribution sign `PDFSigner.exe`, `PDFSignerCLI.exe`
+and the installer with `signtool.exe` using SHA-256 and a timestamp URL.
 
 ## CLI
 
@@ -267,8 +314,10 @@ Authentication uses a JWT Bearer token (`POST /auth/token`) or `X-API-Key`.
 
 ## Configuration
 
-Settings live in `~/.config/pdfsigner/config.toml` and can be edited from
-**Preferences** or by hand. Common keys:
+Settings live in `~/.config/pdfsigner/config.toml` on Linux/macOS and
+`%APPDATA%\pdfsigner\config.toml` on Windows (override with
+`PDFSIGNER_CONFIG_PATH`), and can be edited from **Preferences** or by hand.
+Common keys:
 
 ```toml
 nss_db_path = "~/.nss"
@@ -375,7 +424,11 @@ QT_QPA_PLATFORM=offscreen uv run python scripts/capture_gui_screens.py --out /tm
   `./scripts/build-debian.sh` (self-contained `.deb`). `./scripts/build-packages.sh`
   builds AppImage, Flatpak and Snap; its `--deb` path delegates to the Debian
   builder.
-- **Windows**: run from source with `uv sync` and `uv run pdfsigner-gui`.
+- **Windows (x64)**: `.github/workflows/build-windows.yml` or
+  `./scripts/build-windows.ps1` on Windows (PyInstaller onedir bundle with
+  `PDFSigner.exe`, `PDFSignerCLI.exe` and `.cmd` wrappers, packaged as
+  `PDFSigner-Windows-x64.zip` plus optional Inno Setup installer). You can
+  still run from source with `uv sync` and `uv run pdfsigner-gui`.
 
 ## Troubleshooting
 
@@ -388,6 +441,9 @@ QT_QPA_PLATFORM=offscreen uv run python scripts/capture_gui_screens.py --out /tm
 | macOS app blocked by Gatekeeper | Right-click → Open, or `xattr -dr com.apple.quarantine /Applications/PDFSigner.app` |
 | `.deb` installs but app cannot open its Qt plugin | Install with `sudo apt install ./PDFSigner-Debian-amd64.deb` instead of `dpkg -i` alone |
 | AppImage FUSE error | `./PDFSigner-*.AppImage --appimage-extract && ./squashfs-root/AppRun` |
+| Windows SmartScreen warning | Unsigned build: **More info → Run anyway**; sign binaries with `signtool.exe` for distribution |
+| Windows NSS setup fails | Install NSS tools (Mozilla/NSS or nss-win) and set `PDFSIGNER_CERTUTIL_PATH` if needed; do not use `C:\Windows\System32\certutil.exe` |
+| Windows CLI prints nothing | Use `PDFSignerCLI.exe` or `pdfsigner.cmd`; `PDFSigner.exe` is the windowed GUI |
 
 ## Documentation
 

@@ -13,7 +13,6 @@ NIST 800-53 IA-5 Compliance:
 """
 
 import re
-from pathlib import Path
 
 from loguru import logger
 
@@ -68,7 +67,9 @@ class PasswordValidator:
         self.policy = policy or PasswordPolicy()
 
         if history_repo is None:
-            config_dir = Path.home() / ".config" / "pdfsigner"
+            from pdfsigner.core.platform import get_app_config_dir
+
+            config_dir = get_app_config_dir()
             config_dir.mkdir(parents=True, exist_ok=True)
             history_repo = PasswordHistoryRepository(config_dir / "password_history.db")
 

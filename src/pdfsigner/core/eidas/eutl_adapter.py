@@ -52,9 +52,12 @@ class EUTLAdapter:
         cache_days: int = 7,
         territories: list[str] | None = None,
     ):
-        self._cache_dir = (
-            Path(cache_dir) if cache_dir else (Path.home() / ".config" / "pdfsigner" / "eutl_cache")
-        )
+        if cache_dir:
+            self._cache_dir = Path(cache_dir)
+        else:
+            from pdfsigner.core.platform import get_app_config_dir
+
+            self._cache_dir = get_app_config_dir() / "eutl_cache"
         self._cache_dir.mkdir(parents=True, exist_ok=True)
         self._cache_days = cache_days
         self._territories = territories

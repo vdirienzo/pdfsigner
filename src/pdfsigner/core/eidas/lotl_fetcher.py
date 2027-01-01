@@ -56,7 +56,10 @@ class LOTLFetcher:
             cache_ttl_hours: Cache validity period in hours (default: 24)
             timeout: HTTP request timeout in seconds
         """
-        cache_dir = cache_dir or Path.home() / ".config" / "pdfsigner" / "eidas_cache"
+        if cache_dir is None:
+            from pdfsigner.core.platform import get_app_config_dir
+
+            cache_dir = get_app_config_dir() / "eidas_cache"
         self._cache = LOTLCache(cache_dir=cache_dir, cache_ttl=timedelta(hours=cache_ttl_hours))
         self.timeout = timeout
 

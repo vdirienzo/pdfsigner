@@ -7,12 +7,15 @@ Settings can be loaded from:
 3. Defaults defined here
 """
 
+import tempfile
 import warnings
 from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from pdfsigner.core.platform import set_secure_permissions
 
 
 class APISettings(BaseSettings):
@@ -116,7 +119,7 @@ class APISettings(BaseSettings):
 
     # --- File Storage ---
     temp_dir: Path = Field(
-        default_factory=lambda: Path("/tmp/pdfsigner-api"),
+        default_factory=lambda: Path(tempfile.gettempdir()) / "pdfsigner-api",
         description="Temporary directory for uploaded files",
     )
     temp_file_retention_hours: int = Field(
@@ -164,7 +167,8 @@ class APISettings(BaseSettings):
 
     # --- OpenAPI Documentation ---
     # Disabled by default for production security. Set via env vars for development:
-    # PDFSIGNER_API_DOCS_URL=/docs PDFSIGNER_API_REDOC_URL=/redoc PDFSIGNER_API_OPENAPI_URL=/openapi.json
+    # PDFSIGNER_API_DOCS_URL=/docs PDFSIGNER_API_REDOC_URL=/redoc
+    # PDFSIGNER_API_OPENAPI_URL=/openapi.json
     docs_url: str | None = Field(
         default=None,
         description="OpenAPI Swagger UI path (None to disable)",
@@ -220,11 +224,9 @@ class APISettings(BaseSettings):
     @classmethod
     def validate_temp_dir(cls, v: str | Path | None) -> Path:
         """Ensure temp directory exists with secure permissions."""
-        import tempfile
-
         path = Path(v) if v else Path(tempfile.mkdtemp(prefix="pdfsigner-api-"))
         path.mkdir(parents=True, exist_ok=True)
-        path.chmod(0o700)
+        set_secure_permissions(path, 0o700)
         return path
 
     @field_validator("jwt_secret_key")

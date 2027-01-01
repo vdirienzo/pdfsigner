@@ -2,13 +2,15 @@
 #
 # Author: Homero Thompson del Lago del Terror
 #
-# Copy to ~/.config/pdfsigner/config.toml and adjust values.
+# Copy to ~/.config/pdfsigner/config.toml (Windows: %APPDATA%\pdfsigner\config.toml)
+# and adjust values.
 
 # ═══════════════════════════════════════════════════════════════
 # NSS Database
 # ═══════════════════════════════════════════════════════════════
 # Path to NSS database where USB token is configured
-nss_db_path = "/home/user/.nss"
+# Linux/macOS default: ~/.nss   Windows default: %APPDATA%\pdfsigner\nssdb
+nss_db_path = "~/.nss"
 
 # ═══════════════════════════════════════════════════════════════
 # Timestamp Authority (TSA) - REQUIRED for PAdES-LTV

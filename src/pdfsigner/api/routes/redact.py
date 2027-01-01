@@ -98,7 +98,7 @@ async def redact_regions(
             detail=f"Invalid filename: {e}",
         ) from e
     # Create temporary directory for processing
-    with tempfile.TemporaryDirectory() as temp_dir:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
         temp_dir_path = Path(temp_dir)
 
         # Save uploaded file
@@ -198,7 +198,7 @@ async def redact_by_pattern(
             detail=f"Invalid filename: {e}",
         ) from e
     # Create temporary directory for processing
-    with tempfile.TemporaryDirectory() as temp_dir:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
         temp_dir_path = Path(temp_dir)
 
         # Save uploaded file
@@ -279,7 +279,7 @@ async def preview_redactions(
             detail=f"Invalid filename: {e}",
         ) from e
     # Create temporary directory for processing
-    with tempfile.TemporaryDirectory() as temp_dir:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
         temp_dir_path = Path(temp_dir)
 
         # Save uploaded file

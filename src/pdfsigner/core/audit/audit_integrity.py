@@ -8,7 +8,6 @@ HIPAA compliance: §164.312(b) - Audit controls
 import hashlib
 import hmac
 import json
-import os
 import secrets as _secrets
 import threading
 from datetime import UTC, datetime
@@ -230,7 +229,9 @@ class AuditIntegrityManager:
 
     def _get_default_secret(self) -> bytes:
         """Load or generate a persistent random HMAC secret."""
-        secret_path = Path.home() / ".config" / "pdfsigner" / ".audit_hmac_key"
+        from pdfsigner.core.platform import get_app_config_dir, set_secure_permissions
+
+        secret_path = get_app_config_dir() / ".audit_hmac_key"
 
         if secret_path.exists():
             return secret_path.read_bytes()
@@ -241,7 +242,7 @@ class AuditIntegrityManager:
         # Persist with restricted permissions
         secret_path.parent.mkdir(parents=True, exist_ok=True)
         secret_path.write_bytes(secret)
-        os.chmod(secret_path, 0o600)
+        set_secure_permissions(secret_path, 0o600)
 
         return secret
 

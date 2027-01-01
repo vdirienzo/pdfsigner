@@ -64,6 +64,17 @@ def _help_css(tokens: dict[str, str]) -> str:
     return "\n".join(lines)
 
 
+def _nss_location_hint() -> str:
+    """Describe the default NSS database location for the current platform."""
+    from pdfsigner.core.platform import is_windows, resolve_nss_db_path
+
+    if is_windows():
+        return _("Usually at <code>{}</code>. Configure it in Preferences.").format(
+            resolve_nss_db_path()
+        )
+    return _("Usually at <code>~/.nss</code>. Configure it in Preferences.")
+
+
 def _h2(title: str, accent: str) -> str:
     return (
         '<table width="100%" cellspacing="0" cellpadding="0"><tr>'
@@ -141,8 +152,7 @@ def help_html() -> str:
             + _("Installed on the token and issued by a valid certificate authority."),
             f"<b>{_('Token PIN')}</b>: "
             + _("Secret code to access the token. Never share it with anyone."),
-            f"<b>{_('NSS database configured')}</b>: "
-            + _("Usually at <code>~/.nss</code>. Configure it in Preferences."),
+            f"<b>{_('NSS database configured')}</b>: " + _nss_location_hint(),
         )
     )
 

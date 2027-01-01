@@ -13,8 +13,9 @@ from pathlib import Path
 def validate_nss_path(v: Path) -> Path:
     """Validate NSS path format (existence checked at runtime by NSSChecker)."""
     # Don't validate existence here - NSS may not exist on first run
-    # The NSSSetupWizard handles creating it
-    return v
+    # The NSSSetupWizard handles creating it. Expand "~" so config files using
+    # tilde paths work on Windows too.
+    return Path(v).expanduser()
 
 
 def validate_image_path(v: Path | None) -> Path | None:

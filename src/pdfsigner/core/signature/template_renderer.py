@@ -295,12 +295,13 @@ def render_template(
         delete=False,
         prefix="pdfsigner_template_",
     )
-    final_image.save(temp_file.name, "PNG", dpi=(DPI, DPI))
+    temp_path = Path(temp_file.name)
     temp_file.close()
+    final_image.save(temp_path, "PNG", dpi=(DPI, DPI))
 
-    logger.debug(f"Rendered template '{template.name}' to: {temp_file.name}")
+    logger.debug(f"Rendered template '{template.name}' to: {temp_path}")
 
-    return Path(temp_file.name)
+    return temp_path
 
 
 def render_preview(

@@ -23,17 +23,30 @@ from pdfsigner.core.platform.detector import (
     is_windows,
 )
 from pdfsigner.core.platform.paths import (
+    get_app_config_dir,
+    get_app_data_dir,
+    get_audit_dir,
+    get_backup_dir,
     get_config_dir,
+    get_eidas_cache_dir,
+    get_legacy_config_dir,
+    get_legacy_data_dir,
+    get_legacy_nss_db_path,
+    get_log_dir,
     get_nss_db_path,
     get_pkcs11_extension,
+    get_reports_dir,
     get_trust_store_paths,
+    resolve_nss_db_path,
 )
+from pdfsigner.core.platform.permissions import set_secure_permissions
 from pdfsigner.core.platform.pkcs11_paths import (
     find_pkcs11_library,
     get_all_pkcs11_paths,
     get_pkcs11_lib_groups,
     get_pkcs11_paths_for_vendor,
 )
+from pdfsigner.core.platform.tools import find_certutil, is_nss_certutil
 
 __all__ = [
     # Platform detection
@@ -43,10 +56,25 @@ __all__ = [
     "is_macos",
     "is_windows",
     # Paths
+    "get_app_config_dir",
+    "get_app_data_dir",
+    "get_audit_dir",
+    "get_backup_dir",
     "get_config_dir",
+    "get_eidas_cache_dir",
+    "get_legacy_config_dir",
+    "get_legacy_data_dir",
+    "get_legacy_nss_db_path",
+    "get_log_dir",
     "get_nss_db_path",
     "get_pkcs11_extension",
+    "get_reports_dir",
     "get_trust_store_paths",
+    "resolve_nss_db_path",
+    # Permissions and tools
+    "set_secure_permissions",
+    "find_certutil",
+    "is_nss_certutil",
     # PKCS#11
     "find_pkcs11_library",
     "get_all_pkcs11_paths",

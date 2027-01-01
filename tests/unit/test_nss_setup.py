@@ -44,9 +44,11 @@ class TestNSSSetup:
         return NSSSetup(nss_path=tmp_path)
 
     def test_initialization_default_path(self):
-        """Test initialization with default path."""
+        """Test initialization with platform-resolved default path."""
+        from pdfsigner.core.platform import resolve_nss_db_path
+
         setup = NSSSetup()
-        assert setup.nss_path == Path.home() / ".nss"
+        assert setup.nss_path == resolve_nss_db_path()
 
     def test_initialization_custom_path(self, tmp_path: Path):
         """Test initialization with custom path."""
@@ -155,7 +157,10 @@ class TestNSSSetupRunCertutil:
         """Test that correct command is executed."""
         setup = NSSSetup(nss_path=tmp_path)
 
-        with patch("shutil.which", return_value="/usr/bin/certutil"):
+        with patch(
+            "pdfsigner.core.setup.nss_setup.find_certutil",
+            return_value="/usr/bin/certutil",
+        ):
             with patch("subprocess.run") as mock_run:
                 mock_run.return_value = MagicMock(returncode=0)
                 setup._run_certutil()
@@ -167,13 +172,16 @@ class TestNSSSetupRunCertutil:
                 assert cmd[0] == "/usr/bin/certutil"
                 assert "-N" in cmd
                 assert "--empty-password" in cmd
-                assert f"sql:{tmp_path}" in cmd
+                assert f"sql:{tmp_path.as_posix()}" in cmd
 
     def test_run_certutil_timeout(self, tmp_path: Path):
         """Test that timeout is set."""
         setup = NSSSetup(nss_path=tmp_path)
 
-        with patch("shutil.which", return_value="/usr/bin/certutil"):
+        with patch(
+            "pdfsigner.core.setup.nss_setup.find_certutil",
+            return_value="/usr/bin/certutil",
+        ):
             with patch("subprocess.run") as mock_run:
                 mock_run.return_value = MagicMock(returncode=0)
                 setup._run_certutil()

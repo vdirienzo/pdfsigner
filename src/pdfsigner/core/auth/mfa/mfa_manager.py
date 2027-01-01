@@ -83,7 +83,9 @@ class MFAManager:
             with cls._lock:
                 if cls._instance is None:
                     if db_path is None:
-                        db_path = Path.home() / ".config" / "pdfsigner" / "mfa.db"
+                        from pdfsigner.core.platform import get_app_config_dir
+
+                        db_path = get_app_config_dir() / "mfa.db"
                     cls._instance = cls(db_path)
         return cls._instance
 

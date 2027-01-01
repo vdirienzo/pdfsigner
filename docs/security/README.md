@@ -107,10 +107,13 @@ Change Management
 
 **Audit Evidence:**
 - Configuration files: `~/.config/pdfsigner/config.toml`
-- Audit logs: `~/.local/share/pdfsigner/audit.jsonl`
-- User database: `~/.local/share/pdfsigner/users.db`
+  (Windows: `%APPDATA%\pdfsigner\config.toml`; override with `PDFSIGNER_CONFIG_PATH`)
+- Audit logs: `~/.local/share/pdfsigner/audit/`
+  (Windows: `%LOCALAPPDATA%\pdfsigner\audit\`)
+- User database: `~/.config/pdfsigner/users.db`
+  (Windows: `%APPDATA%\pdfsigner\users.db`)
 - Code repository: Git commit history with change references
-- Test results: `pytest` output, 2,100+ tests passing
+- Test results: `pytest` output, 3,500+ unit tests passing
 
 **Key Verification Points:**
 - [ ] FIPS mode configuration (encryption-policy.md Section 5)

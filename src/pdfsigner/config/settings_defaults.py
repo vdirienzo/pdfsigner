@@ -12,7 +12,6 @@ and re-exported here for backward compatibility.
 Author: Homero Thompson del Lago del Terror
 """
 
-from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, SecretStr
@@ -20,11 +19,14 @@ from pydantic import Field, SecretStr
 # Re-export extracted mixins for backward compatibility
 from pdfsigner.config.settings_compliance import ComplianceFieldsMixin
 from pdfsigner.config.settings_healthcare import HealthcareFieldsMixin
+from pdfsigner.core.platform import get_app_config_dir, get_log_dir, resolve_nss_db_path
 
 # --- Default value constants ---
-TOML_CONFIG_PATH = Path.home() / ".config" / "pdfsigner" / "config.toml"
-DEFAULT_NSS_PATH = Path.home() / ".nss"
-DEFAULT_LOG_DIR = Path.home() / ".local" / "share" / "pdfsigner" / "logs"
+# Linux/macOS keep the historical ~/.config and ~/.local/share locations;
+# Windows uses %APPDATA% / %LOCALAPPDATA%.
+TOML_CONFIG_PATH = get_app_config_dir() / "config.toml"
+DEFAULT_NSS_PATH = resolve_nss_db_path()
+DEFAULT_LOG_DIR = get_log_dir()
 
 __all__ = [
     "TOML_CONFIG_PATH",

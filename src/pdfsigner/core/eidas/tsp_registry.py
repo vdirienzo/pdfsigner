@@ -37,7 +37,11 @@ class EUTSPRegistry:
         territories: list[str] | None = None,
         progress_callback=None,
     ):
-        self._cache_dir = cache_dir or Path.home() / ".pdfsigner" / "eidas_cache"
+        if cache_dir is None:
+            from pdfsigner.core.platform import get_eidas_cache_dir
+
+            cache_dir = get_eidas_cache_dir()
+        self._cache_dir = cache_dir
         self._cache_dir.mkdir(parents=True, exist_ok=True)
 
         self._tsps: dict[str, TSPInfo] = {}  # URL -> TSPInfo

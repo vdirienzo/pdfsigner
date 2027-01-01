@@ -30,6 +30,8 @@ test*.pdf
 # Environment and secrets
 .env
 .env.local
+*.pfx
+*.p12
 
 # OS files
 .DS_Store

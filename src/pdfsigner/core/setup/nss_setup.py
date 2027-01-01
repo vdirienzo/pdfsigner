@@ -7,14 +7,21 @@ Creates and initializes NSS database for PKCS#11 token
 communication using certutil.
 """
 
-import shutil
+import os
 import subprocess  # nosec B404 - subprocess used safely with fixed certutil command
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from loguru import logger
 
+from pdfsigner.core.platform import find_certutil, resolve_nss_db_path
+
 from .nss_checker import NSSChecker
+
+
+def build_nss_db_uri(nss_path: Path | PurePath) -> str:
+    """Build the ``sql:`` database URI using forward slashes (required on Windows)."""
+    return f"sql:{nss_path.as_posix()}"
 
 
 @dataclass
@@ -42,16 +49,16 @@ class NSSSetup:
         Initialize NSS setup.
 
         Args:
-            nss_path: Path to NSS database (default: ~/.nss)
+            nss_path: Path to NSS database (platform default if omitted)
         """
-        self.nss_path = nss_path or Path.home() / ".nss"
+        self.nss_path = resolve_nss_db_path(nss_path)
         self.checker = NSSChecker(self.nss_path)
 
     def create_database(self) -> SetupResult:
         """
         Create NSS database using certutil.
 
-        Executes: certutil -N --empty-password -d sql:~/.nss
+        Executes: certutil -N --empty-password -d sql:<resolved nss path>
 
         Returns:
             SetupResult with success status and message
@@ -140,25 +147,30 @@ class NSSSetup:
         Returns:
             CompletedProcess with result
         """
-        certutil_path = shutil.which("certutil")
+        certutil_path = find_certutil()
         if certutil_path is None:
-            raise FileNotFoundError("certutil not found in PATH")
+            raise FileNotFoundError("NSS certutil not found")
 
         cmd = [
             certutil_path,
             "-N",
             "--empty-password",
             "-d",
-            f"sql:{self.nss_path}",
+            build_nss_db_uri(self.nss_path),
         ]
 
         logger.info(f"Executing: {' '.join(cmd)}")
 
-        return subprocess.run(  # nosec B603 - cmd is hardcoded, no user input
+        creationflags = 0
+        if os.name == "nt":
+            creationflags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+        return subprocess.run(  # nosec B603  # noqa: S603 - hardcoded command
             cmd,
             capture_output=True,
             text=True,
             timeout=self.TIMEOUT_SECONDS,
+            creationflags=creationflags,
         )
 
     def verify_setup(self) -> bool:

@@ -17,8 +17,10 @@ from typing import Any
 
 from pydantic import SecretStr
 
+from pdfsigner.config import settings as settings_module
 from pdfsigner.config.settings import reload_settings
-from pdfsigner.config.settings_defaults import TOML_CONFIG_PATH
+from pdfsigner.config.settings_paths import resolve_config_file_path
+from pdfsigner.core.platform import set_secure_permissions
 
 
 def format_toml_value(value: Any) -> str:
@@ -45,7 +47,11 @@ def update_config_file(
     Keys whose value is ``None`` are removed from the file so pydantic
     falls back to the field default. Unknown lines and comments are kept.
     """
-    config_path = Path(path) if path is not None else TOML_CONFIG_PATH
+    config_path = (
+        Path(path)
+        if path is not None
+        else resolve_config_file_path(settings_module.TOML_CONFIG_PATH)
+    )
     config_path.parent.mkdir(parents=True, exist_ok=True)
 
     lines: list[str] = []
@@ -85,7 +91,7 @@ def update_config_file(
     tmp_path = config_path.with_name(f".{config_path.name}.{os.getpid()}.tmp")
     tmp_path.write_text(text, encoding="utf-8")
     try:
-        os.chmod(tmp_path, 0o600)
+        set_secure_permissions(tmp_path, 0o600)
     except OSError:
         pass
     os.replace(tmp_path, config_path)

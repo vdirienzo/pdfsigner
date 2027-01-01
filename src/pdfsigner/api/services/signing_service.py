@@ -11,7 +11,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-import magic
 from loguru import logger
 
 from pdfsigner.api.config import get_api_settings
@@ -340,15 +339,24 @@ class SigningService:
         if not file_content.startswith(b"%PDF-"):
             raise ValueError("File is not a valid PDF (invalid magic bytes)")
 
-        # Validate MIME type using python-magic (deep inspection)
+        # Validate MIME type using python-magic (deep inspection). Imported
+        # lazily because python-magic needs an external libmagic DLL on
+        # Windows; without it the basic %PDF- check above still applies.
+        try:
+            import magic
+        except ImportError:
+            logger.debug("python-magic not available; skipping deep MIME inspection")
+            return
+
         try:
             mime_type = magic.from_buffer(file_content, mime=True)
-            if mime_type != "application/pdf":
-                raise ValueError(f"File is not a valid PDF (detected MIME type: {mime_type})")
         except Exception as e:
-            # If magic fails, log warning but don't fail (fallback to basic check)
+            # If the probe fails, log warning and fall back to the basic check.
             logger.warning(f"python-magic validation failed: {e}")
-            # Basic check already passed above, so we can continue
+            return
+
+        if mime_type != "application/pdf":
+            raise ValueError(f"File is not a valid PDF (detected MIME type: {mime_type})")
 
 
 # Global service instance (singleton for MVP)

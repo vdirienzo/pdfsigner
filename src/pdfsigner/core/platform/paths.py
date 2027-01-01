@@ -76,6 +76,115 @@ def get_nss_db_path() -> Path:
         return Path.home() / ".nss"
 
 
+def get_legacy_config_dir() -> Path:
+    """Get the historical POSIX configuration directory."""
+    return Path.home() / ".config" / "pdfsigner"
+
+
+def get_legacy_data_dir() -> Path:
+    """Get the historical POSIX application data directory."""
+    return Path.home() / ".local" / "share" / "pdfsigner"
+
+
+def get_legacy_nss_db_path() -> Path:
+    """Get the historical NSS database directory (~/.nss)."""
+    return Path.home() / ".nss"
+
+
+def get_app_config_dir() -> Path:
+    """
+    Get the directory used for PDFSigner configuration and local databases.
+
+    Linux and macOS keep the historical ``~/.config/pdfsigner`` location so
+    existing installations are not moved. Windows uses ``%APPDATA%\\pdfsigner``,
+    falling back to a populated legacy directory so existing data is not lost.
+    """
+    if get_platform() == Platform.WINDOWS:
+        canonical = get_config_dir()
+        legacy = get_legacy_config_dir()
+        if not canonical.exists() and legacy.exists():
+            return legacy
+        return canonical
+    return get_legacy_config_dir()
+
+
+def get_app_data_dir() -> Path:
+    """
+    Get the directory used for PDFSigner runtime data (audit, logs, backups).
+
+    Linux and macOS keep the historical ``~/.local/share/pdfsigner`` location.
+    Windows uses ``%LOCALAPPDATA%\\pdfsigner`` with legacy fallback.
+    """
+    if get_platform() == Platform.WINDOWS:
+        local_appdata = os.environ.get("LOCALAPPDATA")
+        if local_appdata:
+            canonical = Path(local_appdata) / "pdfsigner"
+        else:
+            canonical = Path.home() / "AppData" / "Local" / "pdfsigner"
+        legacy = get_legacy_data_dir()
+        if not canonical.exists() and legacy.exists():
+            return legacy
+        return canonical
+    return get_legacy_data_dir()
+
+
+def get_audit_dir() -> Path:
+    """Get the default audit log directory."""
+    return get_app_data_dir() / "audit"
+
+
+def get_log_dir() -> Path:
+    """Get the default application log directory."""
+    return get_app_data_dir() / "logs"
+
+
+def get_backup_dir() -> Path:
+    """Get the default backup directory."""
+    return get_app_data_dir() / "backups"
+
+
+def get_reports_dir() -> Path:
+    """Get the default reports directory."""
+    return get_app_data_dir() / "reports"
+
+
+def get_eidas_cache_dir() -> Path:
+    """Get the default eIDAS trust-list cache directory."""
+    if get_platform() == Platform.WINDOWS:
+        return get_app_data_dir() / "eidas_cache"
+    return Path.home() / ".pdfsigner" / "eidas_cache"
+
+
+def _is_nss_db_initialized(path: Path) -> bool:
+    """Return True if ``path`` contains an initialized NSS database."""
+    modern = (path / "cert9.db").exists() and (path / "key4.db").exists()
+    legacy = all((path / name).exists() for name in ("cert8.db", "key3.db", "secmod.db"))
+    return modern or legacy
+
+
+def resolve_nss_db_path(configured: Path | None = None) -> Path:
+    """
+    Resolve the active NSS database directory.
+
+    An explicitly configured path always wins. Otherwise Linux and macOS keep
+    ``~/.nss``. On Windows the canonical ``%APPDATA%\\pdfsigner\\nssdb`` is used,
+    unless only a pre-existing legacy ``~/.nss`` database is initialized.
+    """
+    if configured is not None:
+        return Path(configured).expanduser()
+
+    if get_platform() == Platform.WINDOWS:
+        canonical = get_nss_db_path()
+        legacy = get_legacy_nss_db_path()
+        if _is_nss_db_initialized(canonical):
+            return canonical
+        if _is_nss_db_initialized(legacy):
+            return legacy
+        return canonical
+
+    return get_nss_db_path()
+
+
 def get_trust_store_paths() -> list[Path]:
     """
     Get system CA certificate trust store paths.
@@ -98,7 +207,9 @@ def get_trust_store_paths() -> list[Path]:
             / "ssl"
             / "certs"
             / "ca-bundle.crt",
-            Path(os.environ.get("LOCALAPPDATA", "")) / "mkcert" / "rootCA.pem",
+            Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+            / "mkcert"
+            / "rootCA.pem",
         ]
 
     elif platform == Platform.MACOS:

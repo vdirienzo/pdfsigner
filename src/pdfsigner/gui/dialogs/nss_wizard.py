@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pdfsigner.core.platform import resolve_nss_db_path
 from pdfsigner.core.setup import NSSChecker, NSSSetup, SetupResult
 from pdfsigner.gui import icons
 from pdfsigner.gui.components import IconLabel
@@ -60,8 +61,9 @@ class NSSSetupWizard(QDialog):
         self.setModal(True)
         self.resize(540, 500)
 
-        self.checker = NSSChecker(nss_path)
-        self.setup = NSSSetup(nss_path)
+        resolved_nss_path = resolve_nss_db_path(nss_path)
+        self.checker = NSSChecker(resolved_nss_path)
+        self.setup = NSSSetup(resolved_nss_path)
         # Internal aliases kept for readability and compatibility.
         self._checker = self.checker
         self._setup = self.setup

@@ -357,20 +357,29 @@ temp_secure_delete = true  # Enable 3-pass secure overwrite
 
 PDFSigner uses NSS (Network Security Services) as the PKCS#11 middleware:
 
-**Location**: `~/.config/pdfsigner/config.toml`
+**Location**: `~/.config/pdfsigner/config.toml` on Linux/macOS and
+`%APPDATA%\pdfsigner\config.toml` on Windows (override with
+`PDFSIGNER_CONFIG_PATH`).
+
 ```toml
-nss_db_path = "~/.nss"  # NSS database location
+nss_db_path = "~/.nss"  # Linux/macOS; Windows default: %APPDATA%\pdfsigner\nssdb
 ```
 
 **Initialization**:
 ```bash
-# Create NSS database
+# Create NSS database (Linux/macOS)
 mkdir -p ~/.nss
 certutil -N -d sql:$HOME/.nss
 
 # List tokens
 uv run pdfsigner list-tokens
 ```
+
+On Windows install the NSS `certutil.exe` (Mozilla/NSS or nss-win), not the
+Windows built-in `C:\Windows\System32\certutil.exe`, and either place it in
+`Program Files\NSS\bin`/`PATH` or set `PDFSIGNER_CERTUTIL_PATH`. The Setup
+Wizard reads and writes `%APPDATA%\pdfsigner\nssdb` by default and keeps
+existing `~/.nss` databases as a fallback.
 
 **Security Notes**:
 - NSS database password should be different from token PIN

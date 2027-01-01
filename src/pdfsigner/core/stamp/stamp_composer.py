@@ -140,12 +140,13 @@ def compose_stamp_with_qr(
         delete=False,
         prefix="pdfsigner_stamp_",
     )
-    stamp.save(temp_file.name, "PNG", dpi=(300, 300))
+    temp_path = Path(temp_file.name)
     temp_file.close()
+    stamp.save(temp_path, "PNG", dpi=(300, 300))
 
-    logger.debug(f"Composed stamp saved to: {temp_file.name}")
+    logger.debug(f"Composed stamp saved to: {temp_path}")
 
-    return Path(temp_file.name)
+    return temp_path
 
 
 def compose_stamp_text_only(
@@ -209,9 +210,10 @@ def compose_stamp_text_only(
         delete=False,
         prefix="pdfsigner_stamp_",
     )
-    stamp.save(temp_file.name, "PNG", dpi=(300, 300))
+    temp_path = Path(temp_file.name)
     temp_file.close()
+    stamp.save(temp_path, "PNG", dpi=(300, 300))
 
-    logger.debug(f"Composed text stamp saved to: {temp_file.name}")
+    logger.debug(f"Composed text stamp saved to: {temp_path}")
 
-    return Path(temp_file.name)
+    return temp_path

@@ -6,6 +6,50 @@ Format: [SemVer](https://semver.org/) with `Added | Changed | Fixed | Security` 
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **Windows x64 packaging**: `.github/workflows/build-windows.yml`,
+  `scripts/build-windows.ps1`, `scripts/PDFSigner.windows.spec` (onedir bundle
+  with `PDFSigner.exe` GUI and `PDFSignerCLI.exe` console/API), generated `.ico`
+  and version resources, `.cmd` wrappers, optional Inno Setup installer and
+  Windows build documentation.
+- **Cross-platform path helpers** (`core/platform/paths.py`): app config/data
+  directories, NSS resolver with Windows legacy fallback, and platform-aware
+  reports/logs/backups/eIDAS cache directories.
+- **NSS tool discovery** (`core/platform/tools.py`): rejects Windows built-in
+  `System32\certutil.exe`, validates NSS `certutil` via `--empty-password`,
+  searches known Windows/macOS install locations and supports
+  `PDFSIGNER_CERTUTIL_PATH`.
+- **Regression suite** `tests/unit/test_windows_portability.py` (45 tests).
+
+### Changed
+
+- Windows stores configuration and databases under `%APPDATA%\pdfsigner`, data
+  and audit logs under `%LOCALAPPDATA%\pdfsigner`, and NSS under
+  `%APPDATA%\pdfsigner\nssdb` (with legacy `~/.config`, `~/.local/share` and
+  `~/.nss` fallback). Linux/macOS paths are unchanged.
+- API temp directory uses `tempfile.gettempdir()` instead of `/tmp`; `magic`
+  is imported lazily and MIME mismatches now reject uploads when libmagic is
+  available.
+- NSS URI passed to `certutil` uses forward slashes; checker, setup wizard and
+  GUI share one resolved NSS path; `nss_db_path` expands `~`.
+- `pdfsigner.core` and `pdfsigner.api` package initializers are lazy to avoid
+  circular imports and eager FastAPI app creation.
+- PDFSigner config path can be overridden with `PDFSIGNER_CONFIG_PATH`.
+
+### Fixed
+
+- Temporary upload and stamp/template files are closed before unlink/save on
+  Windows; redaction temp cleanup tolerates open handles.
+- POSIX `chmod` calls use the `set_secure_permissions` helper (no-op on
+  Windows instead of failing/pretending ACL enforcement).
+- NSS setup no longer picks the Windows built-in `certutil.exe` and reports
+  macOS Homebrew/MacPorts and Windows NSS paths in install instructions.
+
+---
+
 ## [2.2.0] - 2026-02-01
 
 ### Fixed

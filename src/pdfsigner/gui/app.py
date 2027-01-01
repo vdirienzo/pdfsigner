@@ -125,7 +125,7 @@ def run_gui(argv: list[str] | None = None) -> int:
         try:
             from pdfsigner.core.setup import NSSChecker
 
-            if not NSSChecker().is_configured():
+            if not NSSChecker(getattr(settings, "nss_db_path", None)).is_configured():
                 QTimer.singleShot(0, lambda: window.show_nss_wizard(auto=True))
         except Exception as exc:
             logger.debug(f"Could not check NSS configuration: {exc}")
