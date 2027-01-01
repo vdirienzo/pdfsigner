@@ -6,6 +6,7 @@ Author: Homero Thompson del Lago del Terror
 
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -771,7 +772,7 @@ class TestPDFSignerRobustness:
         """Test raise on LTV failure when fail_open is False."""
         signer = PDFSigner(mock_nss_handler)
         output_path = temp_dir / "output.pdf"
-        # Create output file so it exists for DSS embedding
+        # Pre-existing output is replaced only when overwrite=True
         output_path.write_bytes(b"%PDF-1.4\ntemp")
 
         # Create mock certificate chain
@@ -817,11 +818,17 @@ class TestPDFSignerRobustness:
             mock_dss_manager.embed_dss.side_effect = Exception("LTV embedding failed")
             mock_dss_class.return_value = mock_dss_manager
 
-            result = signer.sign_pdf(sample_pdf, output_path=output_path, embed_ltv=True)
+            result = signer.sign_pdf(
+                sample_pdf,
+                output_path=output_path,
+                embed_ltv=True,
+                overwrite=True,
+            )
 
-        # Should fail with error (fail_open=False)
+        # Should fail with error (fail_open=False) and preserve the previous file
         assert result.success is False
         assert "DSS" in result.error or "LTV" in result.error
+        assert output_path.read_bytes() == b"%PDF-1.4\ntemp"
 
     def test_sign_pdf_callback_exception_handled_does_not_crash(
         self, mock_nss_handler, sample_pdf: Path, temp_dir: Path
@@ -879,3 +886,305 @@ class TestPDFSignerRobustness:
         # May fail validation but shouldn't crash with memory error
         assert result is not None
         assert isinstance(result, SigningResult)
+
+
+class TestPDFSignerAtomicOutput:
+    """Tests for collision-safe output naming and atomic temp+replace commits."""
+
+    @pytest.fixture
+    def mock_nss_handler(self):
+        return MagicMock()
+
+    def _settings(self, **overrides):
+        values = {
+            "output_suffix": "_signed",
+            "output_overwrite": False,
+            "ltv_enabled": False,
+            "ltv_fail_open": True,
+            "ltv_ocsp_timeout": 30,
+            "ltv_crl_timeout": 30,
+            "ltv_prefer_ocsp": True,
+            "archive_ts_enabled": False,
+            "archive_ts_auto": False,
+            "tsa_url": "",
+            "archive_ts_tsa_urls": [],
+            "signature_template": "",
+        }
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    def _patch_flow(
+        self,
+        monkeypatch,
+        signer,
+        sample_pdf: Path,
+        execute,
+        *,
+        settings=None,
+    ):
+        if settings is None:
+            settings = self._settings()
+        monkeypatch.setattr(
+            "pdfsigner.core.signer.pdf_signer.get_settings",
+            lambda: settings,
+        )
+        monkeypatch.setattr(
+            signer,
+            "_prepare_signing_context",
+            lambda input_path, cert_id: (MagicMock(signing_cert=None), None, "Signer", "Org", 0),
+        )
+        monkeypatch.setattr(
+            "pdfsigner.core.signer.signature_field.create_signature_field_with_stamps",
+            lambda *args, **kwargs: MagicMock(field_spec=None, visual_stamps=[]),
+        )
+        monkeypatch.setattr(
+            signer,
+            "_preprocess_pdf_with_stamps",
+            lambda *args, **kwargs: (sample_pdf, None),
+        )
+        monkeypatch.setattr(
+            signer,
+            "_execute_signing",
+            lambda *args, **kwargs: execute(*args, **kwargs),
+        )
+        monkeypatch.setattr(signer, "_log_signing_success", lambda *args, **kwargs: None)
+        monkeypatch.setattr(signer, "_log_signing_failure", lambda *args, **kwargs: None)
+
+    @staticmethod
+    def _write_execute(write_bytes: bytes):
+        def execute(pdf_to_sign, output_path, *args, **kwargs):
+            Path(output_path).write_bytes(write_bytes)
+
+        return execute
+
+    def test_preexisting_signed_output_preserved_by_default(
+        self, mock_nss_handler, sample_pdf: Path, monkeypatch
+    ):
+        signer = PDFSigner(mock_nss_handler)
+        existing = sample_pdf.parent / "test_signed.pdf"
+        existing.write_bytes(b"original")
+
+        self._patch_flow(
+            monkeypatch,
+            signer,
+            sample_pdf,
+            self._write_execute(b"new signed"),
+        )
+        result = signer.sign_pdf(sample_pdf, embed_ltv=False)
+
+        assert result.success is True
+        assert result.output_path == sample_pdf.parent / "test_signed (2).pdf"
+        assert existing.read_bytes() == b"original"
+        assert result.output_path.read_bytes() == b"new signed"
+        assert not list(sample_pdf.parent.glob(".*.tmp.*"))
+
+    def test_custom_suffix_and_collision(self, mock_nss_handler, sample_pdf: Path, monkeypatch):
+        signer = PDFSigner(mock_nss_handler)
+        existing = sample_pdf.parent / "test_firmado.pdf"
+        existing.write_bytes(b"old")
+
+        self._patch_flow(
+            monkeypatch,
+            signer,
+            sample_pdf,
+            self._write_execute(b"new"),
+            settings=self._settings(output_suffix="_firmado"),
+        )
+        result = signer.sign_pdf(sample_pdf, embed_ltv=False)
+
+        assert result.success is True
+        assert result.output_path == sample_pdf.parent / "test_firmado (2).pdf"
+        assert existing.read_bytes() == b"old"
+
+    def test_failure_in_signing_leaves_no_partial_and_cleans_temp(
+        self, mock_nss_handler, sample_pdf: Path, monkeypatch
+    ):
+        signer = PDFSigner(mock_nss_handler)
+        reserved: set[str] = set()
+        original = sample_pdf.read_bytes()
+
+        def fail(pdf_to_sign, output_path, *args, **kwargs):
+            Path(output_path).write_bytes(b"partial")
+            raise OSError("disk full")
+
+        self._patch_flow(monkeypatch, signer, sample_pdf, fail)
+        result = signer.sign_pdf(sample_pdf, embed_ltv=False, reserved=reserved)
+
+        assert result.success is False
+        assert "disk full" in result.error
+        assert not (sample_pdf.parent / "test_signed.pdf").exists()
+        assert not list(sample_pdf.parent.glob(".*.tmp.*"))
+        assert sample_pdf.read_bytes() == original
+        assert reserved == set()
+
+    def test_base_exception_cleans_temp_and_releases_placeholder(
+        self, mock_nss_handler, sample_pdf: Path, monkeypatch
+    ):
+        signer = PDFSigner(mock_nss_handler)
+
+        def interrupt(pdf_to_sign, output_path, *args, **kwargs):
+            Path(output_path).write_bytes(b"partial")
+            raise KeyboardInterrupt()
+
+        self._patch_flow(monkeypatch, signer, sample_pdf, interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            signer.sign_pdf(sample_pdf, embed_ltv=False)
+
+        assert not (sample_pdf.parent / "test_signed.pdf").exists()
+        assert not list(sample_pdf.parent.glob(".*.tmp.*"))
+
+    def test_dss_failure_with_overwrite_preserves_existing_and_cleans_temp(
+        self, mock_nss_handler, sample_pdf: Path, monkeypatch
+    ):
+        signer = PDFSigner(mock_nss_handler)
+        existing = sample_pdf.parent / "custom.pdf"
+        existing.write_bytes(b"previous signed")
+        seen_paths: list[Path] = []
+
+        def failing_embed(path, cert_chain):
+            seen_paths.append(Path(path))
+            assert Path(path) != existing
+            assert existing.read_bytes() == b"previous signed"
+            raise RuntimeError("LTV embedding failed")
+
+        self._patch_flow(
+            monkeypatch,
+            signer,
+            sample_pdf,
+            self._write_execute(b"new signed"),
+            settings=self._settings(ltv_enabled=True, ltv_fail_open=False),
+        )
+        monkeypatch.setattr(signer, "_extract_cert_chain", lambda s: [MagicMock()])
+        monkeypatch.setattr(signer, "_embed_ltv_info", failing_embed)
+
+        result = signer.sign_pdf(
+            sample_pdf,
+            output_path=existing,
+            embed_ltv=True,
+            overwrite=True,
+        )
+
+        assert result.success is False
+        assert "LTV embedding failed" in result.error
+        assert seen_paths and seen_paths[0] != existing
+        assert existing.read_bytes() == b"previous signed"
+        assert not list(sample_pdf.parent.glob(".*.tmp.*"))
+
+    def test_archive_ts_failure_with_overwrite_preserves_existing_and_cleans_temp(
+        self, mock_nss_handler, sample_pdf: Path, monkeypatch
+    ):
+        signer = PDFSigner(mock_nss_handler)
+        existing = sample_pdf.parent / "custom.pdf"
+        existing.write_bytes(b"previous signed")
+        seen_paths: list[Path] = []
+
+        self._patch_flow(
+            monkeypatch,
+            signer,
+            sample_pdf,
+            self._write_execute(b"new signed"),
+            settings=self._settings(
+                archive_ts_enabled=True,
+                archive_ts_auto=True,
+                tsa_url="https://tsa.example.com",
+                ltv_fail_open=False,
+            ),
+        )
+
+        class FailingArchiveManager:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def add_archive_timestamp(self, path):
+                seen_paths.append(Path(path))
+                assert Path(path) != existing
+                assert existing.read_bytes() == b"previous signed"
+                raise RuntimeError("TSA failed")
+
+        monkeypatch.setattr(
+            "pdfsigner.core.signer.pdf_signer.ArchiveTimestampManager",
+            FailingArchiveManager,
+        )
+
+        result = signer.sign_pdf(
+            sample_pdf,
+            output_path=existing,
+            embed_ltv=False,
+            overwrite=True,
+        )
+
+        assert result.success is False
+        assert "TSA failed" in result.error
+        assert seen_paths and seen_paths[0] != existing
+        assert existing.read_bytes() == b"previous signed"
+        assert not list(sample_pdf.parent.glob(".*.tmp.*"))
+
+    def test_explicit_output_equal_to_input_raises(
+        self, mock_nss_handler, sample_pdf: Path, monkeypatch
+    ):
+        signer = PDFSigner(mock_nss_handler)
+        self._patch_flow(monkeypatch, signer, sample_pdf, self._write_execute(b"new"))
+
+        with pytest.raises(ValueError, match="different from input"):
+            signer.sign_pdf(sample_pdf, output_path=sample_pdf, embed_ltv=False)
+
+        assert sample_pdf.read_bytes().startswith(b"%PDF-")
+
+    def test_explicit_existing_output_without_overwrite_raises(
+        self, mock_nss_handler, sample_pdf: Path, monkeypatch
+    ):
+        signer = PDFSigner(mock_nss_handler)
+        existing = sample_pdf.parent / "target.pdf"
+        existing.write_bytes(b"old")
+        self._patch_flow(monkeypatch, signer, sample_pdf, self._write_execute(b"new"))
+
+        with pytest.raises(FileExistsError):
+            signer.sign_pdf(sample_pdf, output_path=existing, embed_ltv=False)
+
+        assert existing.read_bytes() == b"old"
+
+    def test_explicit_existing_output_with_overwrite_replaces(
+        self, mock_nss_handler, sample_pdf: Path, monkeypatch
+    ):
+        signer = PDFSigner(mock_nss_handler)
+        existing = sample_pdf.parent / "target.pdf"
+        existing.write_bytes(b"old")
+        self._patch_flow(monkeypatch, signer, sample_pdf, self._write_execute(b"new"))
+
+        result = signer.sign_pdf(
+            sample_pdf,
+            output_path=existing,
+            embed_ltv=False,
+            overwrite=True,
+        )
+
+        assert result.success is True
+        assert result.output_path == existing
+        assert existing.read_bytes() == b"new"
+
+    def test_settings_output_overwrite_default(
+        self, mock_nss_handler, sample_pdf: Path, monkeypatch
+    ):
+        signer = PDFSigner(mock_nss_handler)
+        existing = sample_pdf.parent / "target.pdf"
+        existing.write_bytes(b"old")
+        self._patch_flow(
+            monkeypatch,
+            signer,
+            sample_pdf,
+            self._write_execute(b"new"),
+            settings=self._settings(output_overwrite=True),
+        )
+
+        result = signer.sign_pdf(sample_pdf, output_path=existing, embed_ltv=False)
+
+        assert result.success is True
+        assert existing.read_bytes() == b"new"
+
+    def test_get_output_path_avoids_collisions(
+        self, mock_nss_handler, sample_pdf: Path, mock_settings
+    ):
+        signer = PDFSigner(mock_nss_handler)
+        (sample_pdf.parent / "test_signed.pdf").write_bytes(b"old")
+
+        assert signer._get_output_path(sample_pdf) == sample_pdf.parent / "test_signed (2).pdf"

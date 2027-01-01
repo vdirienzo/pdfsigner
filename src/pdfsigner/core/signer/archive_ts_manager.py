@@ -79,14 +79,27 @@ class ArchiveTimestampManager:
         last_error: Exception | None = None
 
         for timestamper in self.timestampers:
+            temp_path: Path | None = None
             try:
                 logger.debug(f"Attempting archive timestamp with {timestamper.url}")
 
                 pdf_timestamper = PdfTimeStamper(timestamper)
 
+                # Write to a sibling temporary file; never truncate the
+                # destination before the timestamped PDF is complete.
+                import os
+                import tempfile
+
+                temp_fd, temp_name = tempfile.mkstemp(
+                    dir=output.parent,
+                    prefix=f".{output.name}.tmp.",
+                )
+                os.close(temp_fd)
+                temp_path = Path(temp_name)
+
                 # Read and timestamp the PDF
                 with open(pdf_path, "rb") as inf:
-                    with open(output, "wb") as outf:
+                    with open(temp_path, "wb") as outf:
                         reader = PdfFileReader(inf, strict=False)
                         writer = IncrementalPdfFileWriter(outf, reader)
 
@@ -95,12 +108,19 @@ class ArchiveTimestampManager:
                             # md_algorithm='sha256'  # Optional: specify hash algorithm
                         )
 
+                os.replace(temp_path, output)
+                temp_path = None
                 logger.info(f"Archive timestamp added using {timestamper.url}")
                 return output
 
             except Exception as e:
                 logger.warning(f"TSA {timestamper.url} failed: {e}")
                 last_error = e
+                if temp_path is not None:
+                    try:
+                        temp_path.unlink(missing_ok=True)
+                    except OSError:
+                        logger.warning(f"Could not remove temp file: {temp_path}")
                 continue
 
         # All TSAs failed

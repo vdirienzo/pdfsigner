@@ -103,6 +103,8 @@ def _sign_dry_run(args: argparse.Namespace, pdf_files: list[Path]) -> int:
         status = f"[{progress.status}]" if progress.status else ""
         print(f"\r[DRY-RUN] [{pct:5.1f}%] {current:<40} {status}", end="", flush=True)
 
+    overwrite = True if getattr(args, "overwrite", False) else None
+
     print()
     result = batch_manager.sign_batch(
         files=pdf_files,
@@ -111,6 +113,7 @@ def _sign_dry_run(args: argparse.Namespace, pdf_files: list[Path]) -> int:
         page=page,
         qr_enabled=qr_enabled,
         progress_callback=progress_callback,
+        overwrite=overwrite,
     )
     print()
 
@@ -304,6 +307,8 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
         current = progress.current_file or "Completed"
         print(f"\r[{pct:5.1f}%] {current:<50}", end="", flush=True)
 
+    overwrite = True if getattr(args, "overwrite", False) else None
+
     print()
     result = batch_manager.sign_batch(
         pdf_files=pdf_files,
@@ -313,6 +318,7 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
         reason=reason,
         location=location,
         contact_info=contact_info,
+        overwrite=overwrite,
     )
     print()
 

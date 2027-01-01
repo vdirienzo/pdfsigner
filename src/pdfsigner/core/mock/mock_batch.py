@@ -18,6 +18,12 @@ from loguru import logger
 from pdfsigner.core.mock.stamp_simulator import add_stamp_to_pdf
 from pdfsigner.core.pdf_analyzer.page_geometry import CustomPosition
 from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
+from pdfsigner.core.signer.output_paths import (
+    commit_output,
+    make_temp_output_path,
+    release_output_path,
+    reserve_output_path,
+)
 
 MM_TO_PT = 72 / 25.4
 
@@ -29,6 +35,23 @@ def _positive_float(value: object) -> float | None:
         if math.isfinite(numeric) and numeric > 0:
             return numeric
     return None
+
+
+def _output_naming_settings() -> tuple[str, bool]:
+    """Return (output_suffix, output_overwrite) safely for mock parities."""
+    try:
+        from pdfsigner.config.settings import get_settings
+
+        settings = get_settings()
+    except Exception:
+        return "_signed", False
+    suffix = getattr(settings, "output_suffix", "_signed")
+    if not isinstance(suffix, str) or not suffix:
+        suffix = "_signed"
+    overwrite = getattr(settings, "output_overwrite", False)
+    if not isinstance(overwrite, bool):
+        overwrite = False
+    return suffix, overwrite
 
 
 def _resolve_template_name(template_override: str | None) -> str | None:
@@ -144,6 +167,9 @@ class MockBatchManager:
         reason: str | None = None,
         location: str | None = None,
         contact_info: str | None = None,
+        field_name: str | None = None,
+        passwords: dict[Path, str] | None = None,
+        overwrite: bool | None = None,
         *,
         delay: float | None = None,
     ) -> MockBatchResult:
@@ -164,6 +190,9 @@ class MockBatchManager:
             progress_callback: Progress callback
             qr_enabled: Include QR verification code in stamp
             template_override: Template name to use instead of settings default
+            field_name: Existing field name (ignored in mock)
+            passwords: PDF passwords mapping (ignored in mock)
+            overwrite: Whether to replace existing outputs (None = setting default)
             delay: Optional override for the simulated per-file delay in seconds
 
         Returns:
@@ -174,6 +203,11 @@ class MockBatchManager:
 
         if not file_list:
             return MockBatchResult(successful=0, failed=0, all_successful=True, errors={})
+
+        _ = (field_name, passwords)
+        suffix, default_overwrite = _output_naming_settings()
+        effective_overwrite = default_overwrite if overwrite is None else bool(overwrite)
+        reserved: set[str] = set()
 
         custom_position: CustomPosition | None = None
         width_mm: float | None = None
@@ -249,20 +283,35 @@ class MockBatchManager:
                 time.sleep(effective_delay)
 
             try:
-                # Create "signed" file with stamp
-                output_path = pdf_path.parent / f"{pdf_path.stem}_signed{pdf_path.suffix}"
-                add_stamp_to_pdf(
+                # Create "signed" file with stamp via sibling temp + commit
+                output_path = reserve_output_path(
                     pdf_path,
-                    output_path,
-                    page_spec=page,
-                    visible=visible,
-                    position=position,
-                    qr_enabled=qr_enabled,
-                    custom_position=custom_position,
-                    stamp_width_pt=stamp_width_pt,
-                    stamp_height_pt=stamp_height_pt,
-                    template_name=template_name,
+                    suffix,
+                    overwrite=effective_overwrite,
+                    reserved=reserved,
                 )
+                temp_output = make_temp_output_path(output_path)
+                try:
+                    add_stamp_to_pdf(
+                        pdf_path,
+                        temp_output,
+                        page_spec=page,
+                        visible=visible,
+                        position=position,
+                        qr_enabled=qr_enabled,
+                        custom_position=custom_position,
+                        stamp_width_pt=stamp_width_pt,
+                        stamp_height_pt=stamp_height_pt,
+                        template_name=template_name,
+                    )
+                    commit_output(temp_output, output_path)
+                except BaseException:
+                    try:
+                        temp_output.unlink(missing_ok=True)
+                    except OSError:
+                        logger.warning(f"[DRY-RUN] Could not remove temp file: {temp_output}")
+                    release_output_path(output_path)
+                    raise
 
                 logger.info(f"[DRY-RUN] Signed: {pdf_path.name} → {output_path.name}")
                 successful += 1

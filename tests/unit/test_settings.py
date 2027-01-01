@@ -31,6 +31,7 @@ class TestSettings:
 
         assert settings.tsa_url == ""  # Empty by default, user must configure
         assert settings.output_suffix == "_signed"
+        assert settings.output_overwrite is False
         assert settings.default_visible is False
         assert settings.pin_cache_enabled is True
         assert settings.pin_cache_timeout_seconds == 300
@@ -99,6 +100,42 @@ class TestSettings:
         settings = Settings(nss_db_path=nss_dir, log_dir=log_dir)
 
         assert settings.log_dir == log_dir
+
+    def test_output_overwrite_custom_value(self, temp_dir: Path):
+        nss_dir = temp_dir / ".nss"
+        nss_dir.mkdir()
+        settings = Settings(nss_db_path=nss_dir, output_overwrite=True)
+        assert settings.output_overwrite is True
+
+    def test_empty_output_suffix_new_value_rejected(self, temp_dir: Path):
+        import pytest
+
+        nss_dir = temp_dir / ".nss"
+        nss_dir.mkdir()
+        with pytest.raises(ValueError, match="Empty output suffix"):
+            Settings(nss_db_path=nss_dir, output_suffix="")
+
+    def test_empty_output_suffix_from_toml_migrates(self, temp_dir: Path, monkeypatch):
+        import pdfsigner.config.settings as settings_module
+
+        config_file = temp_dir / "config.toml"
+        config_file.write_text('output_suffix = ""\n')
+        monkeypatch.setattr(settings_module, "TOML_CONFIG_PATH", config_file)
+        monkeypatch.delenv("PDFSIGNER_OUTPUT_SUFFIX", raising=False)
+
+        settings = Settings(nss_db_path=temp_dir / ".nss")
+
+        assert settings.output_suffix == "_signed"
+
+    def test_empty_output_suffix_from_env_migrates(self, temp_dir: Path, monkeypatch):
+        import pdfsigner.config.settings as settings_module
+
+        monkeypatch.setattr(settings_module, "TOML_CONFIG_PATH", temp_dir / "missing.toml")
+        monkeypatch.setenv("PDFSIGNER_OUTPUT_SUFFIX", "")
+
+        settings = Settings(nss_db_path=temp_dir / ".nss")
+
+        assert settings.output_suffix == "_signed"
 
     def test_tsa_credentials(self, temp_dir: Path):
         """Test TSA credentials are optional."""

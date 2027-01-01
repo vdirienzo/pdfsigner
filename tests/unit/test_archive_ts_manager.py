@@ -526,3 +526,54 @@ class TestArchiveTimestampManager:
         mock_logger.debug.assert_called()
         # Should log info message for success
         mock_logger.info.assert_called()
+
+
+class TestArchiveTimestampAtomicity:
+    """Tests that archive timestamps never truncate destination on failure."""
+
+    def test_failure_preserves_existing_destination_and_removes_temp(self, tmp_path: Path):
+        pdf_path = tmp_path / "signed.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4 input")
+        output_path = tmp_path / "signed_lta.pdf"
+        output_path.write_bytes(b"previous timestamped copy")
+        manager = ArchiveTimestampManager(tsa_urls=["https://tsa.example.com"], timeout=5)
+
+        mock_stamper = Mock()
+        mock_stamper.timestamp_pdf.side_effect = Exception("TSA down")
+        with (
+            patch(
+                "pdfsigner.core.signer.archive_ts_manager.PdfTimeStamper",
+                return_value=mock_stamper,
+            ),
+            patch("pdfsigner.core.signer.archive_ts_manager.IncrementalPdfFileWriter"),
+            patch("pdfsigner.core.signer.archive_ts_manager.PdfFileReader"),
+        ):
+            with pytest.raises(TSAConnectionError, match="All TSA servers failed"):
+                manager.add_archive_timestamp(pdf_path, output_path)
+
+        assert output_path.read_bytes() == b"previous timestamped copy"
+        assert pdf_path.read_bytes() == b"%PDF-1.4 input"
+        assert not list(tmp_path.glob(".*.tmp.*"))
+
+    def test_success_replaces_destination_and_removes_temp(self, tmp_path: Path):
+        pdf_path = tmp_path / "signed.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4 input")
+        output_path = tmp_path / "signed_lta.pdf"
+        output_path.write_bytes(b"old")
+        manager = ArchiveTimestampManager(tsa_urls=["https://tsa.example.com"], timeout=5)
+
+        mock_stamper = Mock()
+        with (
+            patch(
+                "pdfsigner.core.signer.archive_ts_manager.PdfTimeStamper",
+                return_value=mock_stamper,
+            ),
+            patch("pdfsigner.core.signer.archive_ts_manager.IncrementalPdfFileWriter"),
+            patch("pdfsigner.core.signer.archive_ts_manager.PdfFileReader"),
+        ):
+            result = manager.add_archive_timestamp(pdf_path, output_path)
+
+        assert result == output_path
+        assert output_path.exists()
+        assert not list(tmp_path.glob(".*.tmp.*"))
+        mock_stamper.timestamp_pdf.assert_called_once()

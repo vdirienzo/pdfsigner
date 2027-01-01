@@ -74,6 +74,11 @@ def main() -> int:
         action="store_true",
         help="Scan for PHI before signing and display warning",
     )
+    sign_parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Overwrite existing signed files instead of creating a unique filename",
+    )
     sign_parser.add_argument("--yes", "-y", action="store_true", help="Skip confirmation prompts")
 
     # Command: validate

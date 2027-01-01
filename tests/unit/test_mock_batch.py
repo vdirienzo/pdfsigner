@@ -25,6 +25,15 @@ from pdfsigner.core.signer.pdf_signer import SignatureAppearance
 MM_TO_PT = 72 / 25.4
 
 
+@pytest.fixture(autouse=True)
+def _isolated_signature_template(monkeypatch):
+    """Keep mock tests independent of the user's config.toml template."""
+    monkeypatch.setattr(
+        "pdfsigner.config.settings.get_settings",
+        lambda: SimpleNamespace(signature_template=""),
+    )
+
+
 def _create_pdf(path: Path, width: float = 595, height: float = 842) -> Path:
     doc = fitz.open()
     doc.new_page(width=width, height=height)
@@ -369,3 +378,97 @@ class TestMockBatchCustomPositionAndTemplates:
         assert result.all_successful
         output_path = result.results[0].output_path
         assert output_path is not None and output_path.exists()
+
+
+class TestMockBatchSafeOutputs:
+    """Tests for dry-run output collision handling and final-compatible kwargs."""
+
+    def test_accepts_final_compatible_kwargs(self, sample_pdf: Path):
+        manager = MockBatchManager()
+        result = manager.sign_batch(
+            files=[sample_pdf],
+            visible=False,
+            field_name="Signature1",
+            passwords={sample_pdf: "secret"},
+            overwrite=False,
+            delay=0,
+        )
+        assert result.all_successful
+
+    def test_collision_creates_numbered_copy_and_preserves_existing(self, temp_dir: Path):
+        pdf = _create_pdf(temp_dir / "report.pdf")
+        existing = temp_dir / "report_signed.pdf"
+        existing.write_bytes(b"existing signed")
+        manager = MockBatchManager()
+
+        result = manager.sign_batch(
+            pdf_files=[pdf],
+            appearance=SignatureAppearance(visible=False),
+            delay=0,
+        )
+
+        assert result.all_successful
+        output = result.results[0].output_path
+        assert output == temp_dir / "report_signed (2).pdf"
+        assert existing.read_bytes() == b"existing signed"
+        assert output is not None and output.exists()
+        assert not list(temp_dir.glob(".*.tmp.*"))
+
+    def test_overwrite_replaces_existing(self, temp_dir: Path):
+        pdf = _create_pdf(temp_dir / "report.pdf")
+        existing = temp_dir / "report_signed.pdf"
+        existing.write_bytes(b"old invalid content")
+        manager = MockBatchManager()
+
+        result = manager.sign_batch(
+            pdf_files=[pdf],
+            appearance=SignatureAppearance(visible=False),
+            overwrite=True,
+            delay=0,
+        )
+
+        assert result.all_successful
+        assert result.results[0].output_path == existing
+        assert existing.read_bytes() == pdf.read_bytes()
+
+    def test_uses_settings_suffix_and_overwrite(self, temp_dir: Path, monkeypatch):
+        pdf = _create_pdf(temp_dir / "report.pdf")
+        existing = temp_dir / "report_final.pdf"
+        existing.write_bytes(b"old")
+        monkeypatch.setattr(
+            "pdfsigner.config.settings.get_settings",
+            lambda: SimpleNamespace(output_suffix="_final", output_overwrite=False),
+        )
+        manager = MockBatchManager()
+
+        result = manager.sign_batch(
+            pdf_files=[pdf],
+            appearance=SignatureAppearance(visible=False),
+            delay=0,
+        )
+
+        assert result.all_successful
+        assert result.results[0].output_path == temp_dir / "report_final (2).pdf"
+        assert existing.read_bytes() == b"old"
+
+    def test_failure_preserves_existing_and_cleans_up(self, temp_dir: Path):
+        pdf = _create_pdf(temp_dir / "report.pdf")
+        existing = temp_dir / "report_signed.pdf"
+        existing.write_bytes(b"existing")
+        manager = MockBatchManager()
+
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(
+                "pdfsigner.core.mock.mock_batch.add_stamp_to_pdf",
+                lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("stamp failed")),
+            )
+            result = manager.sign_batch(
+                pdf_files=[pdf],
+                appearance=SignatureAppearance(visible=True),
+                overwrite=True,
+                delay=0,
+            )
+
+        assert not result.all_successful
+        assert existing.read_bytes() == b"existing"
+        assert not list(temp_dir.glob(".*.tmp.*"))

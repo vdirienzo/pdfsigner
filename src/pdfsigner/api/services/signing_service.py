@@ -15,7 +15,9 @@ from loguru import logger
 
 from pdfsigner.api.config import get_api_settings
 from pdfsigner.api.schemas.sign import SignRequest
+from pdfsigner.config.settings import get_settings
 from pdfsigner.core.signer.lta_handler import LTAHandler
+from pdfsigner.core.signer.output_paths import resolve_output_path
 from pdfsigner.core.signer.pdf_signer import PDFSigner, SignatureAppearance
 from pdfsigner.core.token.nss_handler import NSSHandler
 from pdfsigner.exceptions import PDFCorruptedError, PDFProtectedError
@@ -165,6 +167,7 @@ class SigningService:
                 location=request.location,
                 contact_info=request.contact_info,
                 embed_ltv=request.embed_ltv,
+                overwrite=False,
             )
 
             if result.success:
@@ -249,15 +252,16 @@ class SigningService:
 
     def _generate_output_path(self, input_path: Path) -> Path:
         """
-        Generate output path for signed PDF.
+        Generate a collision-safe output path for signed PDF.
 
-        Args:
-            input_path: Input PDF path
-
-        Returns:
-            Output path with _signed suffix
+        Uses the configured output suffix and never returns an existing path.
+        The API always uses overwrite=False.
         """
-        return input_path.with_stem(f"{input_path.stem}_signed")
+        settings = get_settings()
+        suffix = getattr(settings, "output_suffix", "_signed")
+        if not isinstance(suffix, str) or not suffix:
+            suffix = "_signed"
+        return resolve_output_path(Path(input_path), suffix, overwrite=False)
 
     def _determine_pades_level(self, request: SignRequest) -> str:
         """

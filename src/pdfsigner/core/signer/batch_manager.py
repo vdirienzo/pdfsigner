@@ -130,6 +130,7 @@ class BatchManager:
         reason: str | None = None,
         location: str | None = None,
         contact_info: str | None = None,
+        overwrite: bool | None = None,
     ) -> BatchResult:
         """
         Signs a batch of PDFs.
@@ -143,6 +144,7 @@ class BatchManager:
             reason: Signature reason (e.g., "I approve this document")
             location: Signature location (e.g., "New York, NY")
             contact_info: Contact information (e.g., "email@company.com")
+            overwrite: Whether to replace existing outputs (None = setting default)
 
         Returns:
             Batch result with statistics and details
@@ -162,6 +164,7 @@ class BatchManager:
             return result
 
         signer = self._get_signer()
+        reserved: set[str] = set()
         logger.info(f"Starting signing of {total} file(s)")
 
         for i, pdf_path in enumerate(pdf_files):
@@ -189,6 +192,8 @@ class BatchManager:
                 reason=reason,
                 location=location,
                 contact_info=contact_info,
+                overwrite=overwrite,
+                reserved=reserved,
             )
 
             result.results.append(signing_result)

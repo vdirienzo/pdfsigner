@@ -847,3 +847,64 @@ class TestVerboseMode:
         output = result.stdout + result.stderr
         # Should have substantial output in verbose mode
         assert len(output) > 100 or "DEBUG" in output or "INFO" in output
+
+
+class TestSignOutputConflictCLI:
+    """Tests for CLI collision-safe naming and --overwrite."""
+
+    @pytest.fixture
+    def sample_pdf(self, tmp_path):
+        pdf_path = tmp_path / "test.pdf"
+        doc = fitz.open()
+        page = doc.new_page(width=612, height=792)
+        page.insert_text((72, 72), "Test Document", fontsize=12)
+        doc.save(str(pdf_path))
+        doc.close()
+        return pdf_path
+
+    def test_sign_help_shows_overwrite_option(self):
+        result = subprocess.run(
+            ["uv", "run", "pdfsigner", "sign", "--help"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert result.returncode == 0
+        assert "--overwrite" in result.stdout
+
+    def test_sign_conflict_creates_numbered_copy_without_overwriting(self, sample_pdf):
+        existing = sample_pdf.parent / f"{sample_pdf.stem}_signed.pdf"
+        existing.write_bytes(b"existing signed output")
+
+        result = subprocess.run(
+            ["uv", "run", "pdfsigner", "--dry-run", "sign", str(sample_pdf)],
+            input="1234\n",
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert existing.read_bytes() == b"existing signed output"
+        numbered = sample_pdf.parent / f"{sample_pdf.stem}_signed (2).pdf"
+        assert numbered.exists()
+        assert numbered.stat().st_size > 0
+
+    def test_sign_overwrite_replaces_existing_output(self, sample_pdf):
+        existing = sample_pdf.parent / f"{sample_pdf.stem}_signed.pdf"
+        existing.write_bytes(b"old existing content")
+
+        result = subprocess.run(
+            ["uv", "run", "pdfsigner", "--dry-run", "sign", str(sample_pdf), "--overwrite"],
+            input="1234\n",
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert existing.exists()
+        assert existing.read_bytes() != b"old existing content"
+        assert existing.read_bytes().startswith(b"%PDF-")
+        numbered = sample_pdf.parent / f"{sample_pdf.stem}_signed (2).pdf"
+        assert not numbered.exists()
