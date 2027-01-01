@@ -17,9 +17,14 @@ appstream-compose: false
 finish-args:
   # USB tokens access (required for PKCS#11)
   - --device=all
+  - --socket=pcsc
 
   # Home directory access for PDF files, ~/.nss and ~/.config/pdfsigner
   - --filesystem=home
+
+  # Read-only host OS access to load the token's host PKCS#11 driver from
+  # /run/host/usr/lib (e.g. SafeNet libeToken.so, libIDPrimePKCS11.so)
+  - --filesystem=host-os:ro
 
   # Display and Qt shared memory
   - --socket=wayland

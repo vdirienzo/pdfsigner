@@ -91,6 +91,10 @@ class NSSHandler:
         from pdfsigner.core.token.pkcs11_libs import PKCS11_LIB_GROUPS
 
         for token_name, paths in PKCS11_LIB_GROUPS:
+            # libnssckbi/libsoftokn3 expose the NSS trust store ("System Trust"),
+            # not a signing token; authenticating against them always fails.
+            if token_name == "NSS":  # noqa: S105 - vendor display name, not a secret
+                continue
             for path in paths:
                 if Path(path).exists():
                     logger.info(f"Found {token_name} PKCS#11 library: {path}")
@@ -99,8 +103,35 @@ class NSSHandler:
         raise TokenNotFoundError(
             "No PKCS#11 library found. Supported tokens: SafeNet, YubiKey, "
             "Nitrokey, OpenSC, Feitian, SoftHSM, nCipher. "
-            "Verify that your token driver is installed."
+            "Verify that your token driver is installed (on Flatpak, install it "
+            "on the host; the sandbox exposes host PKCS#11 drivers read-only)."
         )
+
+    @staticmethod
+    def _preload_flatpak_pcsc_lite(lib_path: str) -> None:
+        """Preload host pcsc-lite libs when loading a host PKCS#11 driver.
+
+        Inside Flatpak, the host driver is exposed read-only under /run/host,
+        but the runtime does not ship libpcsclite. Preloading the host copy
+        with RTLD_GLOBAL lets the driver resolve it without mixing the host's
+        full library path (which would conflict with the runtime glibc).
+        """
+        if not lib_path.startswith("/run/host/"):
+            return
+        import ctypes
+
+        for directory in (
+            "/run/host/usr/lib/x86_64-linux-gnu",
+            "/run/host/usr/lib64",
+            "/run/host/usr/lib",
+        ):
+            for name in ("libpcsclite_real.so.1", "libpcsclite.so.1"):
+                candidate = Path(directory) / name
+                if candidate.is_file():
+                    try:
+                        ctypes.CDLL(str(candidate), mode=ctypes.RTLD_GLOBAL)
+                    except OSError as exc:
+                        logger.debug(f"Could not preload {candidate}: {exc}")
 
     def initialize(self) -> None:
         """
@@ -114,6 +145,7 @@ class NSSHandler:
             raise NSSConfigError(str(self.nss_db_path))
 
         lib_path = self._find_pkcs11_lib()
+        self._preload_flatpak_pcsc_lite(lib_path)
 
         try:
             self._lib = lib(lib_path)
