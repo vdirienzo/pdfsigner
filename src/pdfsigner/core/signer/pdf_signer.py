@@ -5,7 +5,7 @@ Delegates to stamp_builder and signing_pipeline modules.
 """
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
@@ -31,6 +31,7 @@ from pdfsigner.core.signer.signing_pipeline import (
     embed_ltv_info,
     execute_signing,
     extract_cert_chain,
+    is_certificate_chain_complete,
     log_signing_failure,
     log_signing_success,
     preprocess_pdf_with_stamps,
@@ -38,7 +39,11 @@ from pdfsigner.core.signer.signing_pipeline import (
 from pdfsigner.core.signer.stamp_builder import build_stamp_style, render_template_stamp
 from pdfsigner.core.token.nss_handler import NSSHandler
 from pdfsigner.core.validator.pdf_validator import PDFValidator
-from pdfsigner.exceptions import PDFCorruptedError, PDFProtectedError
+from pdfsigner.exceptions import (
+    ConfigurationError,
+    PDFCorruptedError,
+    PDFProtectedError,
+)
 
 
 @dataclass
@@ -81,6 +86,7 @@ class SigningResult:
     output_path: Path | None
     error: str | None = None
     signed_at: datetime | None = None
+    warnings: list[str] = field(default_factory=list)
 
 
 class SigningMode(str, Enum):
@@ -107,11 +113,20 @@ class PDFSigner:
         nss_handler: NSSHandler | None = None,
         lta_handler: LTAHandler | None = None,
         signing_mode: SigningMode | None = None,
+        signer: signers.Signer | None = None,
     ):
-        """Initialize the signer with NSS handler and optional LTA/mode."""
+        """Initialize the signer with NSS handler or injected signer."""
+        self.signing_mode = signing_mode or SigningMode.LOCAL_PKCS11
+        if (
+            nss_handler is None
+            and signer is None
+            and self.signing_mode is not SigningMode.REMOTE_CSC
+        ):
+            raise ConfigurationError("PDFSigner requires an NSS handler or an injected signer")
         self.nss_handler = nss_handler
         self.lta_handler = lta_handler
-        self.signing_mode = signing_mode or SigningMode.LOCAL_PKCS11
+        self.signer = signer
+        self._injected_signer = signer
         self._signer: signers.Signer | None = None
         self._remote_signer = None  # Set by create_remote()
         self._dss_manager: DSSManager | None = None
@@ -148,7 +163,11 @@ class PDFSigner:
         return instance
 
     def _create_signer(self, cert_id: bytes | None = None) -> signers.Signer:
-        """Creates the pyHanko signer with the token certificate."""
+        """Return the injected signer or create one from the PKCS#11 token."""
+        if self._injected_signer is not None:
+            return self._injected_signer
+        if self.nss_handler is None:
+            raise ConfigurationError("PDFSigner requires an NSS handler or an injected signer")
         from pyhanko.sign.pkcs11 import PKCS11Signer
 
         return PKCS11Signer(
@@ -309,6 +328,7 @@ class PDFSigner:
         temp_output: Path | None = None
         committed = False
         auto_output = not explicit_output
+        warnings: list[str] = []
 
         try:
             if final_path is None:
@@ -390,16 +410,32 @@ class PDFSigner:
             # Phase 5: Embed LTV validation info (DSS) on the temp file
             should_embed_ltv = embed_ltv if embed_ltv is not None else settings.ltv_enabled
             if should_embed_ltv:
+                ltv_fail_open = bool(getattr(settings, "ltv_fail_open", True))
                 try:
                     cert_chain = self._extract_cert_chain(signer)
-                    if cert_chain:
+                    chain_warning = None
+                    if not cert_chain:
+                        chain_warning = "LTV skipped: no certificate chain available"
+                    elif not is_certificate_chain_complete(cert_chain):
+                        chain_warning = (
+                            "LTV incomplete: certificate chain is missing issuer "
+                            "or root certificates"
+                        )
+
+                    if chain_warning is not None:
+                        warnings.append(chain_warning)
+                        logger.warning(chain_warning)
+                        if not ltv_fail_open:
+                            raise RuntimeError(chain_warning)
+                    else:
                         self._embed_ltv_info(temp_output, cert_chain)
                         logger.info("LTV validation info embedded successfully")
-                    else:
-                        logger.warning("No certificate chain available for LTV")
                 except Exception as e:
-                    if settings.ltv_fail_open:
-                        logger.warning(f"LTV embedding failed (continuing): {e}")
+                    if ltv_fail_open:
+                        message = f"LTV embedding failed (continuing): {e}"
+                        if message not in warnings:
+                            warnings.append(message)
+                        logger.warning(message)
                     else:
                         raise
 
@@ -458,6 +494,7 @@ class PDFSigner:
                 input_path=input_path,
                 output_path=target_path,
                 signed_at=datetime.now(UTC),
+                warnings=warnings,
             )
 
         except (PDFCorruptedError, PDFProtectedError) as e:
@@ -470,6 +507,7 @@ class PDFSigner:
                 input_path=input_path,
                 output_path=None,
                 error=str(e),
+                warnings=warnings,
             )
         except Exception as e:
             import traceback
@@ -483,6 +521,7 @@ class PDFSigner:
                 input_path=input_path,
                 output_path=None,
                 error=str(e),
+                warnings=warnings,
             )
         finally:
             if temp_output is not None:

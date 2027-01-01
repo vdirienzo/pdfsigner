@@ -244,7 +244,7 @@ def test_pdf_signer_passes_custom_position(sample_pdf: Path, tmp_path: Path) -> 
         position_preference=PositionPreference.CUSTOM,
         custom_position=position,
     )
-    signer = PDFSigner()
+    signer = PDFSigner(MagicMock())
     output_path = tmp_path / "signed.pdf"
     mock_settings = MagicMock(
         ltv_enabled=False,
