@@ -14,8 +14,14 @@ from pyhanko.pdf_utils.reader import PdfFileReader
 from pyhanko.sign.fields import SigFieldSpec
 
 from pdfsigner.core.pdf_analyzer.page_geometry import CustomPosition
+from pdfsigner.core.pdf_security import (
+    PDFPasswordRequiredError,
+    authenticate_reader,
+    check_signing_permissions,
+)
 from pdfsigner.core.signer.pdf_signer import SignatureAppearance
 from pdfsigner.core.validator.pdf_validator import PDFValidator
+from pdfsigner.exceptions import PDFProtectedError
 
 
 @dataclass
@@ -86,12 +92,17 @@ class MultiSignatureHandler:
 
         return f"Signature{max_num + 1}"
 
-    def can_add_signature(self, pdf_path: Path) -> tuple[bool, str]:
+    def can_add_signature(
+        self,
+        pdf_path: Path,
+        password: str | None = None,
+    ) -> tuple[bool, str]:
         """
         Verifies if an additional signature can be added.
 
         Args:
             pdf_path: Path to the PDF
+            password: Optional user or owner password for encrypted PDFs
 
         Returns:
             Tuple (can_sign, message)
@@ -100,11 +111,17 @@ class MultiSignatureHandler:
             with open(pdf_path, "rb") as f:
                 reader = PdfFileReader(f, strict=False)
 
-                # Check if PDF is encrypted
-                if reader.security_handler is not None:
-                    return False, "PDF is password protected"
+                try:
+                    auth_result = authenticate_reader(reader, password)
+                    check_signing_permissions(auth_result, create_new_field=True)
+                except PDFPasswordRequiredError as exc:
+                    return False, f"PDF is password protected: {exc}"
+                except PDFProtectedError as exc:
+                    return False, str(exc)
 
-                # Check if modifications are allowed
+                if reader.root is None:
+                    return False, "Error reading PDF: invalid PDF"
+
                 # In PAdES, incremental signatures are always allowed
                 return True, "OK"
 
@@ -115,6 +132,7 @@ class MultiSignatureHandler:
         self,
         pdf_path: Path,
         appearance: SignatureAppearance,
+        password: str | None = None,
     ) -> tuple[SigFieldSpec | None, str]:
         """
         Prepares the PDF for an additional signature.
@@ -141,7 +159,7 @@ class MultiSignatureHandler:
             raw_custom_position if isinstance(raw_custom_position, CustomPosition) else None
         )
 
-        with ContentAnalyzer(pdf_path) as analyzer:
+        with ContentAnalyzer(pdf_path, password=password) as analyzer:
             total_pages = analyzer.page_count
             pages = get_pages_to_sign(total_pages, appearance.page)
             page_num = pages[0] if pages else total_pages - 1

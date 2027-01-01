@@ -160,19 +160,42 @@ class TestMultiSignatureHandler:
         assert message == "OK"
 
     def test_can_add_signature_encrypted_pdf(self, handler: MultiSignatureHandler, tmp_path: Path):
-        """Test can add signature to encrypted PDF."""
+        """Test can add signature to encrypted PDF with and without password."""
+        import fitz
+
         pdf_path = tmp_path / "encrypted.pdf"
+        doc = fitz.open()
+        page = doc.new_page(width=612, height=792)
+        page.insert_text((72, 72), "Encrypted PDF")
+        doc.save(
+            str(pdf_path),
+            encryption=fitz.PDF_ENCRYPT_AES_256,
+            owner_pw="owner-secret",
+            user_pw="user-secret",
+            permissions=int(
+                fitz.PDF_PERM_PRINT
+                | fitz.PDF_PERM_MODIFY
+                | fitz.PDF_PERM_COPY
+                | fitz.PDF_PERM_ANNOTATE
+                | fitz.PDF_PERM_FORM
+            ),
+        )
+        doc.close()
 
-        with patch("builtins.open", MagicMock()):
-            with patch("pdfsigner.core.signer.multi_signer.PdfFileReader") as MockReader:
-                mock_reader = MagicMock()
-                mock_reader.security_handler = MagicMock()  # Not None = encrypted
-                MockReader.return_value = mock_reader
+        user_password = "user-secret"  # noqa: S105
+        wrong_password = "wrong-password"  # noqa: S105
 
-                can_sign, message = handler.can_add_signature(pdf_path)
-
+        can_sign, message = handler.can_add_signature(pdf_path)
         assert can_sign is False
-        assert "password protected" in message
+        assert "password" in message.lower()
+
+        can_sign, message = handler.can_add_signature(pdf_path, password=user_password)
+        assert can_sign is True
+        assert message == "OK"
+
+        can_sign, message = handler.can_add_signature(pdf_path, password=wrong_password)
+        assert can_sign is False
+        assert "password" in message.lower()
 
     def test_can_add_signature_read_error(self, handler: MultiSignatureHandler, tmp_path: Path):
         """Test can add signature when PDF cannot be read."""

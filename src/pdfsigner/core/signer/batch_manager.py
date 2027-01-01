@@ -142,6 +142,7 @@ class BatchManager:
         location: str | None = None,
         contact_info: str | None = None,
         overwrite: bool | None = None,
+        passwords: dict[Path, str] | None = None,
     ) -> BatchResult:
         """
         Signs a batch of PDFs.
@@ -156,11 +157,23 @@ class BatchManager:
             location: Signature location (e.g., "New York, NY")
             contact_info: Contact information (e.g., "email@company.com")
             overwrite: Whether to replace existing outputs (None = setting default)
+            passwords: Per-file PDF passwords keyed by path. Keys are
+                normalized with ``Path.resolve()``; passwords are never
+                reused across files.
 
         Returns:
             Batch result with statistics and details
         """
         self.reset()
+
+        normalized_passwords: dict[Path, str] = {}
+        if passwords:
+            for password_path, password_value in passwords.items():
+                try:
+                    key = Path(password_path).resolve()
+                except OSError:
+                    key = Path(password_path)
+                normalized_passwords[key] = password_value
 
         total = len(pdf_files)
         result = BatchResult(
@@ -194,6 +207,14 @@ class BatchManager:
                 )
                 progress_callback(progress)
 
+            # Resolve the per-file password independently; never reuse a
+            # password from another file in the batch.
+            try:
+                resolved_path = Path(pdf_path).resolve()
+            except OSError:
+                resolved_path = Path(pdf_path)
+            password = normalized_passwords.get(resolved_path)
+
             # Sign file; a per-file exception must not abort the batch.
             try:
                 signing_result = signer.sign_pdf(
@@ -206,6 +227,7 @@ class BatchManager:
                     contact_info=contact_info,
                     overwrite=overwrite,
                     reserved=reserved,
+                    password=password,
                 )
             except Exception as exc:
                 logger.warning(f"Error in {pdf_path.name}: {exc}")

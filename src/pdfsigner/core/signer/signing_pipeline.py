@@ -15,18 +15,27 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from loguru import logger
+from pyhanko.pdf_utils.generic import IndirectObject
 from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
+from pyhanko.pdf_utils.reader import PdfFileReader
 from pyhanko.sign import signers
 from pyhanko.sign.fields import SigSeedSubFilter, append_signature_field
 
 from pdfsigner.config.settings import get_settings
 from pdfsigner.core.audit import log_signing_event
+from pdfsigner.core.pdf_security import (
+    PDFPasswordRequiredError,
+    authenticate_reader,
+    check_signing_permissions,
+    is_encrypted_pdf,
+)
 from pdfsigner.core.signer.dss_manager import DSSManager
 from pdfsigner.core.signer.stamp_builder import (
     add_visual_stamps_to_pdf,
     build_stamp_style,
     render_template_stamp,
 )
+from pdfsigner.exceptions import PDFCorruptedError, SigningError
 
 if TYPE_CHECKING:
     from pdfsigner.core.signer.pdf_signer import SignatureAppearance
@@ -39,6 +48,7 @@ def preprocess_pdf_with_stamps(
     signer_name: str | None,
     appearance: "SignatureAppearance",
     organization: str | None,
+    password: str | None = None,
 ) -> tuple[Path, Path | None]:
     """
     Add visual stamps to additional pages if needed.
@@ -50,12 +60,20 @@ def preprocess_pdf_with_stamps(
         signer_name: Certificate CN
         appearance: Signature appearance configuration
         organization: Organization from certificate
+        password: Optional PDF password (unused; encrypted PDFs are rejected
+            before any PyMuPDF rewrite)
 
     Returns:
         Tuple of (pdf_to_sign, temp_pdf_path or None)
     """
     if not visual_stamps:
         return input_path, None
+
+    if is_encrypted_pdf(input_path):
+        raise SigningError(
+            "Multi-page visual stamps are not supported for encrypted PDFs; "
+            "sign a single page instead"
+        )
 
     import os
     import tempfile
@@ -87,7 +105,11 @@ def preprocess_pdf_with_stamps(
     return temp_pdf_path, temp_pdf_path
 
 
-def _get_target_page_rotation(pdf_path: Path, field_spec) -> int:
+def _get_target_page_rotation(
+    pdf_path: Path,
+    field_spec,
+    password: str | None = None,
+) -> int:
     """Return the /Rotate value of the page targeted by a signature field."""
     if field_spec is None:
         return 0
@@ -98,12 +120,29 @@ def _get_target_page_rotation(pdf_path: Path, field_spec) -> int:
         import fitz
 
         with fitz.open(pdf_path) as doc:
+            if doc.needs_pass and not doc.authenticate(password or ""):
+                raise PDFPasswordRequiredError(pdf_path.name)
             page_index = on_page + len(doc) if on_page < 0 else on_page
             if 0 <= page_index < len(doc):
                 return int(doc[page_index].rotation) % 360
+    except PDFPasswordRequiredError:
+        raise
     except Exception as exc:
         logger.debug(f"Could not determine target page rotation: {exc}")
     return 0
+
+
+def _ensure_indirect_encrypt(writer) -> None:
+    """Ensure the incremental writer stores /Encrypt as an indirect object.
+
+    Some producers (notably PyMuPDF) write the encryption dictionary directly
+    in the trailer. pyHanko expects an indirect reference when writing the
+    updated trailer, so register the direct dictionary with the writer.
+    """
+    encrypt_obj = getattr(writer, "_encrypt", None)
+    if encrypt_obj is None or isinstance(encrypt_obj, IndirectObject):
+        return
+    writer._encrypt = writer.add_object(encrypt_obj)
 
 
 def execute_signing(
@@ -121,6 +160,7 @@ def execute_signing(
     reason: str | None = None,
     location: str | None = None,
     contact_info: str | None = None,
+    password: str | None = None,
 ) -> None:
     """
     Execute the actual PDF signing operation.
@@ -140,13 +180,32 @@ def execute_signing(
         reason: Signature reason (e.g., "I approve this document")
         location: Signature location (e.g., "New York, NY")
         contact_info: Contact information (e.g., "email@company.com")
+        password: User or owner password for encrypted PDFs
     """
-
-    page_rotation = _get_target_page_rotation(pdf_to_sign, field_result.field_spec)
 
     # strict=False allows hybrid-reference PDFs (mixed xref tables/streams)
     with open(pdf_to_sign, "rb") as f:
+        reader = PdfFileReader(f, strict=False)
+        auth_result = authenticate_reader(reader, password)
+        if auth_result is not None:
+            check_signing_permissions(auth_result, create_new_field=True)
+        if reader.root is None:
+            raise PDFCorruptedError(pdf_to_sign.name)
+
+        f.seek(0)
         writer = IncrementalPdfFileWriter(f, strict=False)
+
+        if getattr(writer.prev, "encrypted", False) is True:
+            writer.encrypt(password or "")
+            _ensure_indirect_encrypt(writer)
+            if not writer.prev.security_handler.is_authenticated():
+                raise PDFPasswordRequiredError(pdf_to_sign.name)
+
+        page_rotation = _get_target_page_rotation(
+            pdf_to_sign,
+            field_result.field_spec,
+            password=password,
+        )
 
         if field_result.field_spec:
             append_signature_field(writer, field_result.field_spec)

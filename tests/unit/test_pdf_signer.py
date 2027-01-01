@@ -348,44 +348,65 @@ class TestPDFSignerValidation:
             signer._validate_pdf(bad_pdf)
 
     def test_validate_pdf_protected_no_modify(self, mock_nss_handler, sample_pdf: Path):
-        """Test validation with protected PDF that doesn't allow modifications."""
+        """Test validation rejects a user without permission to add fields."""
+        from pyhanko.pdf_utils.crypt import AuthResult, AuthStatus
+        from pyhanko.pdf_utils.crypt.permissions import StandardPermissions
+
         from pdfsigner.exceptions import PDFProtectedError
 
         signer = PDFSigner(mock_nss_handler)
 
-        # Mock the PdfFileReader to return encrypted PDF with no modify permission
         mock_reader = MagicMock()
         mock_reader.root = MagicMock()  # Not None
-        mock_reader.security_handler = MagicMock()  # Not None = encrypted
-        mock_reader.security_handler.permissions = MagicMock()
-        mock_reader.security_handler.permissions.can_modify = False
+        restricted_user = AuthResult(
+            status=AuthStatus.USER,
+            permission_flags=StandardPermissions.ALLOW_PRINTING,
+        )
 
-        with patch("builtins.open", MagicMock()):
-            with patch(
+        with (
+            patch("builtins.open", MagicMock()),
+            patch(
                 "pdfsigner.core.signer.pdf_signer.PdfFileReader",
                 return_value=mock_reader,
-            ):
-                with pytest.raises(PDFProtectedError):
-                    signer._validate_pdf(sample_pdf)
+            ),
+            patch(
+                "pdfsigner.core.signer.pdf_signer.authenticate_reader",
+                return_value=restricted_user,
+            ) as mock_auth,
+        ):
+            with pytest.raises(PDFProtectedError):
+                signer._validate_pdf(sample_pdf, "user-secret")
+
+        mock_auth.assert_called_once_with(mock_reader, "user-secret")
 
     def test_validate_pdf_encrypted_allows_modify(self, mock_nss_handler, sample_pdf: Path):
-        """Test validation with encrypted PDF that allows modifications."""
+        """Test validation allows an authenticated user with modify permission."""
+        from pyhanko.pdf_utils.crypt import AuthResult, AuthStatus
+        from pyhanko.pdf_utils.crypt.permissions import StandardPermissions
+
         signer = PDFSigner(mock_nss_handler)
 
-        # Mock the PdfFileReader to return encrypted PDF with modify permission
         mock_reader = MagicMock()
         mock_reader.root = MagicMock()  # Not None
-        mock_reader.security_handler = MagicMock()  # Not None = encrypted
-        mock_reader.security_handler.permissions = MagicMock()
-        mock_reader.security_handler.permissions.can_modify = True
+        privileged_user = AuthResult(
+            status=AuthStatus.USER,
+            permission_flags=StandardPermissions.allow_everything(),
+        )
 
-        with patch("builtins.open", MagicMock()):
-            with patch(
+        with (
+            patch("builtins.open", MagicMock()),
+            patch(
                 "pdfsigner.core.signer.pdf_signer.PdfFileReader",
                 return_value=mock_reader,
-            ):
-                # Should not raise
-                signer._validate_pdf(sample_pdf)
+            ),
+            patch(
+                "pdfsigner.core.signer.pdf_signer.authenticate_reader",
+                return_value=privileged_user,
+            ) as mock_auth,
+        ):
+            signer._validate_pdf(sample_pdf, "user-secret")
+
+        mock_auth.assert_called_once_with(mock_reader, "user-secret")
 
 
 class TestPDFSignerStampWithImage:
@@ -954,7 +975,13 @@ class TestPDFSignerAtomicOutput:
         monkeypatch.setattr(
             signer,
             "_prepare_signing_context",
-            lambda input_path, cert_id: (MagicMock(signing_cert=None), None, "Signer", "Org", 0),
+            lambda input_path, cert_id, password=None: (
+                MagicMock(signing_cert=None),
+                None,
+                "Signer",
+                "Org",
+                0,
+            ),
         )
         monkeypatch.setattr(
             "pdfsigner.core.signer.signature_field.create_signature_field_with_stamps",

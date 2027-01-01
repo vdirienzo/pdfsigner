@@ -13,6 +13,8 @@ from pathlib import Path
 import fitz  # PyMuPDF
 from loguru import logger
 
+from pdfsigner.core.pdf_security import PDFPasswordRequiredError
+
 
 @dataclass
 class BoundingBox:
@@ -69,19 +71,30 @@ class ContentAnalyzer:
     to find free space for signature.
     """
 
-    def __init__(self, pdf_path: Path | str):
+    def __init__(self, pdf_path: Path | str, password: str | None = None):
         """
         Initialize analyzer.
 
         Args:
             pdf_path: Path to PDF file
+            password: Optional user or owner password for encrypted PDFs.
+                It is only kept in memory and used to authenticate the
+                read-only PyMuPDF document when :meth:`open` is called.
         """
         self.pdf_path = Path(pdf_path)
+        self._password = password
         self._doc: fitz.Document | None = None
 
     def open(self) -> None:
-        """Open PDF document."""
-        self._doc = fitz.open(str(self.pdf_path))
+        """Open PDF document (read-only; authenticates encrypted files)."""
+        doc = fitz.open(str(self.pdf_path))
+        try:
+            if doc.needs_pass and not doc.authenticate(self._password or ""):
+                raise PDFPasswordRequiredError(self.pdf_path.name)
+        except Exception:
+            doc.close()
+            raise
+        self._doc = doc
         logger.debug(f"PDF opened: {self.pdf_path.name} ({len(self._doc)} pages)")
 
     def close(self) -> None:
