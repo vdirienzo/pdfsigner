@@ -157,7 +157,7 @@ class BatchManager:
             reason: Signature reason (e.g., "I approve this document")
             location: Signature location (e.g., "New York, NY")
             contact_info: Contact information (e.g., "email@company.com")
-            field_name: Existing signature field name (reserved for Task 12)
+            field_name: Existing signature field name to sign in place
             passwords: Per-file PDF passwords keyed by path. Keys are
                 normalized with ``Path.resolve()``; passwords are never
                 reused across files.
@@ -227,6 +227,7 @@ class BatchManager:
                     reason=reason,
                     location=location,
                     contact_info=contact_info,
+                    field_name=field_name,
                     overwrite=overwrite,
                     reserved=reserved,
                     password=password,

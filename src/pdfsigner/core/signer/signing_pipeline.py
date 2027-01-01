@@ -11,25 +11,46 @@ Contains the execution steps for the PDF signing pipeline:
 - Audit logging for signing events
 """
 
+import asyncio
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from loguru import logger
+from pyhanko.pdf_utils import misc
 from pyhanko.pdf_utils.generic import IndirectObject
 from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
+from pyhanko.pdf_utils.misc import FormFillingError, PdfWriteError
 from pyhanko.pdf_utils.reader import PdfFileReader
 from pyhanko.sign import signers
-from pyhanko.sign.fields import SigSeedSubFilter, append_signature_field
+from pyhanko.sign.fields import (
+    SigSeedSubFilter,
+    SigSeedValFlags,
+    append_signature_field,
+)
+from pyhanko.sign.general import SigningError as PyHankoSigningError
+from pyhanko.sign.signers.cms_embedder import SigObjSetup
+from pyhanko.sign.signers.pdf_cms import PdfCMSSignedAttributes
 
 from pdfsigner.config.settings import get_settings
 from pdfsigner.core.audit import log_signing_event
 from pdfsigner.core.pdf_security import (
     PDFPasswordRequiredError,
+    PDFProtectedError,
     authenticate_reader,
     check_signing_permissions,
     is_encrypted_pdf,
 )
 from pdfsigner.core.signer.dss_manager import DSSManager
+from pdfsigner.core.signer.signature_fields import (
+    SignatureFieldInfo,
+    find_signature_field_references,
+    get_page_rotation,
+    get_signature_field_page_rotation,
+    inspect_signature_field,
+    load_signature_field_seed_spec,
+    next_free_signature_field_name,
+)
 from pdfsigner.core.signer.stamp_builder import (
     add_visual_stamps_to_pdf,
     build_stamp_style,
@@ -117,15 +138,11 @@ def _get_target_page_rotation(
     if not isinstance(on_page, int) or isinstance(on_page, bool):
         return 0
     try:
-        import fitz
-
-        with fitz.open(pdf_path) as doc:
-            if doc.needs_pass and not doc.authenticate(password or ""):
-                raise PDFPasswordRequiredError(pdf_path.name)
-            page_index = on_page + len(doc) if on_page < 0 else on_page
-            if 0 <= page_index < len(doc):
-                return int(doc[page_index].rotation) % 360
-    except PDFPasswordRequiredError:
+        with Path(pdf_path).open("rb") as stream:
+            reader = PdfFileReader(stream, strict=False)
+            authenticate_reader(reader, password)
+            return get_page_rotation(reader, on_page)
+    except (PDFPasswordRequiredError, PDFProtectedError):
         raise
     except Exception as exc:
         logger.debug(f"Could not determine target page rotation: {exc}")
@@ -145,6 +162,157 @@ def _ensure_indirect_encrypt(writer) -> None:
     writer._encrypt = writer.add_object(encrypt_obj)
 
 
+_SEED_SUBFILTER_MAP = {
+    "/adbe.pkcs7.detached": SigSeedSubFilter.ADOBE_PKCS7_DETACHED,
+    "/ETSI.CAdES.detached": SigSeedSubFilter.PADES,
+}
+_SUPPORTED_SEED_DIGESTS = {"sha256", "sha384", "sha512"}
+
+
+def _resolve_seed_signing_values(
+    field_info: SignatureFieldInfo,
+    sv_spec,
+    timestamper,
+    field_name: str,
+) -> tuple[SigSeedSubFilter, str]:
+    """Resolve allowed /SV seed constraints before fixing PAdES/SHA-256."""
+    subfilter = SigSeedSubFilter.PADES
+    md_algorithm = "sha256"
+    if sv_spec is None:
+        return subfilter, md_algorithm
+
+    if sv_spec.subfilters is not None:
+        supported: list[tuple[str, SigSeedSubFilter]] = []
+        for candidate in sv_spec.subfilters:
+            name = str(candidate.value)
+            if name in _SEED_SUBFILTER_MAP:
+                supported.append((name, _SEED_SUBFILTER_MAP[name]))
+        if not supported:
+            raise SigningError(
+                f"Signature field '{field_name}' seed value dictionary does not "
+                "allow a supported signature subfilter"
+            )
+        if sv_spec.flags & SigSeedValFlags.SUBFILTER:
+            mandated = str(sv_spec.subfilters[0].value)
+            if mandated not in _SEED_SUBFILTER_MAP:
+                raise SigningError(
+                    f"Signature field '{field_name}' seed value dictionary requires "
+                    f"unsupported subfilter '{mandated}'"
+                )
+            subfilter = _SEED_SUBFILTER_MAP[mandated]
+        else:
+            subfilter = supported[0][1]
+
+    if sv_spec.digest_methods is not None:
+        supported_digests: list[str] = []
+        for raw_digest in sv_spec.digest_methods:
+            normalized = str(raw_digest).lower().replace("-", "").replace("_", "")
+            if normalized in _SUPPORTED_SEED_DIGESTS:
+                supported_digests.append(normalized)
+        if not supported_digests:
+            raise SigningError(
+                f"Signature field '{field_name}' seed value dictionary does not "
+                "allow a supported digest algorithm"
+            )
+        md_algorithm = supported_digests[0]
+        if sv_spec.flags & SigSeedValFlags.DIGEST_METHOD:
+            allowed = [str(item).lower() for item in sv_spec.digest_methods]
+            if md_algorithm not in allowed:
+                raise SigningError(
+                    f"Signature field '{field_name}' seed value dictionary requires "
+                    f"an incompatible digest algorithm ({', '.join(allowed)})"
+                )
+
+    if sv_spec.timestamp_required and timestamper is None:
+        raise SigningError(
+            f"Signature field '{field_name}' requires a timestamp, but no "
+            "timestamp server is configured"
+        )
+
+    return subfilter, md_algorithm
+
+
+class _NoAppearanceCMSWriter:
+    """Wrap a PdfCMSEmbedder coroutine and drop the appearance setup."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self._inner)
+
+    def send(self, value):
+        if isinstance(value, SigObjSetup):
+            value = replace(value, appearance_setup=None)
+        return self._inner.send(value)
+
+    def throw(self, *args):
+        return self._inner.throw(*args)
+
+    def close(self):
+        return self._inner.close()
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+async def _async_sign_without_appearance(
+    pdf_signer: signers.PdfSigner,
+    writer,
+    output_path: Path,
+) -> None:
+    session = pdf_signer.init_signing_session(writer, existing_fields_only=True)
+    validation_info = await session.perform_presign_validation(writer)
+    bytes_reserved = await session.estimate_signature_container_size(
+        validation_info,
+        tight=pdf_signer.signature_meta.tight_size_estimates,
+    )
+    original_prepare = session.prepare_tbs_document
+
+    def prepare_without_appearance(
+        validation_info,
+        bytes_reserved,
+        appearance_text_params=None,
+    ):
+        session.cms_writer = _NoAppearanceCMSWriter(session.cms_writer)
+        return original_prepare(
+            validation_info=validation_info,
+            bytes_reserved=bytes_reserved,
+            appearance_text_params=appearance_text_params,
+        )
+
+    session.prepare_tbs_document = prepare_without_appearance
+    tbs_document = session.prepare_tbs_document(
+        validation_info=validation_info,
+        bytes_reserved=bytes_reserved,
+    )
+    with Path(output_path).open("wb") as out:
+        prepared_br_digest, res_output = tbs_document.digest_tbs_document(output=out)
+        post_signing_doc = await tbs_document.perform_signature(
+            document_digest=prepared_br_digest.document_digest,
+            pdf_cms_signed_attrs=PdfCMSSignedAttributes(
+                signing_time=session.system_time,
+                adobe_revinfo_attr=(
+                    None if validation_info is None else validation_info.adobe_revinfo_attr
+                ),
+                cades_signed_attrs=pdf_signer.signature_meta.cades_signed_attr_spec,
+            ),
+        )
+        await post_signing_doc.post_signature_processing(res_output)
+        misc.finalise_output(out, res_output)
+
+
+def _sign_without_appearance(
+    pdf_signer: signers.PdfSigner,
+    writer,
+    output_path: Path,
+) -> None:
+    asyncio.run(_async_sign_without_appearance(pdf_signer, writer, output_path))
+
+
 def execute_signing(
     pdf_to_sign: Path,
     output_path: Path,
@@ -160,6 +328,7 @@ def execute_signing(
     reason: str | None = None,
     location: str | None = None,
     contact_info: str | None = None,
+    field_name: str | None = None,
     password: str | None = None,
 ) -> None:
     """
@@ -180,17 +349,44 @@ def execute_signing(
         reason: Signature reason (e.g., "I approve this document")
         location: Signature location (e.g., "New York, NY")
         contact_info: Contact information (e.g., "email@company.com")
+        field_name: Existing signature field name to fill in place
         password: User or owner password for encrypted PDFs
     """
+    existing_mode = field_name is not None
 
     # strict=False allows hybrid-reference PDFs (mixed xref tables/streams)
     with open(pdf_to_sign, "rb") as f:
         reader = PdfFileReader(f, strict=False)
         auth_result = authenticate_reader(reader, password)
         if auth_result is not None:
-            check_signing_permissions(auth_result, create_new_field=True)
+            check_signing_permissions(
+                auth_result,
+                create_new_field=not existing_mode,
+            )
         if reader.root is None:
             raise PDFCorruptedError(pdf_to_sign.name)
+
+        field_info: SignatureFieldInfo | None = None
+        sv_spec = None
+        page_rotation = 0
+        if existing_mode:
+            if field_name is None:  # pragma: no cover - defensive
+                raise SigningError("Existing signature field name is required")
+            field_info = inspect_signature_field(reader, field_name)
+            if field_info is None:
+                raise SigningError(f"Signature field '{field_name}' not found in PDF")
+            if field_info.rejection_reason:
+                raise SigningError(
+                    f"Signature field '{field_name}' cannot be signed: "
+                    f"{field_info.rejection_reason}"
+                )
+            sv_spec = load_signature_field_seed_spec(reader, field_name)
+            page_rotation = get_signature_field_page_rotation(reader, field_name)
+        else:
+            try:
+                next_field_name = next_free_signature_field_name(reader)
+            except Exception:
+                next_field_name = f"Signature{existing_sig_count + 1}"
 
         f.seek(0)
         writer = IncrementalPdfFileWriter(f, strict=False)
@@ -201,17 +397,101 @@ def execute_signing(
             if not writer.prev.security_handler.is_authenticated():
                 raise PDFPasswordRequiredError(pdf_to_sign.name)
 
-        page_rotation = _get_target_page_rotation(
-            pdf_to_sign,
-            field_result.field_spec,
-            password=password,
-        )
+        if existing_mode:
+            if field_name is None or field_info is None:  # pragma: no cover
+                raise SigningError("Existing signature field is not available")
+            subfilter, md_algorithm = _resolve_seed_signing_values(
+                field_info,
+                sv_spec,
+                timestamper,
+                field_name,
+            )
+            sig_metadata = signers.PdfSignatureMetadata(
+                field_name=field_name,
+                md_algorithm=md_algorithm,
+                subfilter=subfilter,
+                reason=reason or None,
+                location=location or None,
+                contact_info=contact_info or None,
+            )
+            rect = field_info.rect
+            widget_visible = (
+                rect is not None and abs(rect[2] - rect[0]) > 0 and abs(rect[3] - rect[1]) > 0
+            )
+            replace_appearance = bool(getattr(appearance, "replace_field_appearance", False))
+            if replace_appearance and widget_visible:
+                import copy
 
-        if field_result.field_spec:
-            append_signature_field(writer, field_result.field_spec)
-            sig_field_name = field_result.field_spec.sig_field_name
+                style_appearance = copy.copy(appearance)
+                style_appearance.visible = True
+                width_pt = abs(rect[2] - rect[0])
+                height_pt = abs(rect[3] - rect[1])
+                style_appearance.width_mm = width_pt * 25.4 / 72.0
+                style_appearance.height_mm = height_pt * 25.4 / 72.0
+                stamp_style = build_stamp_style(
+                    style_appearance,
+                    input_path=input_path,
+                    signer_name=signer_name,
+                    organization=organization,
+                    template_override=template_override,
+                    page_rotation=page_rotation,
+                    stretch_to_rect=True,
+                )
+                pdf_signer = signers.PdfSigner(
+                    sig_metadata,
+                    signer=signer,
+                    stamp_style=stamp_style,
+                    timestamper=timestamper,
+                )
+                for update_ref in find_signature_field_references(writer, field_name):
+                    try:
+                        writer.mark_update(update_ref)
+                    except Exception as exc:
+                        logger.debug(f"Could not mark signature widget for update: {exc}")
+                with open(output_path, "wb") as out:
+                    pdf_signer.sign_pdf(
+                        writer,
+                        existing_fields_only=True,
+                        output=out,
+                    )
+                return
+
+            # Preserve an existing /AP (or leave an invisible field without
+            # one): embed the CMS without touching the widget appearance.
+            pdf_signer = signers.PdfSigner(
+                sig_metadata,
+                signer=signer,
+                timestamper=timestamper,
+            )
+            _sign_without_appearance(pdf_signer, writer, output_path)
+            return
+
+        # New signature field mode.
+        field_spec = getattr(field_result, "field_spec", None)
+        if field_spec is not None:
+            for attempt in range(2):
+                try:
+                    append_signature_field(writer, field_spec)
+                    break
+                except (PdfWriteError, PyHankoSigningError, FormFillingError) as exc:
+                    message = str(exc).lower()
+                    collision = "already exists" in message or "exists but" in message
+                    filled_collision = "appears to be filled already" in message
+                    if attempt == 0 and (collision or filled_collision):
+                        retry_name = next_free_signature_field_name(reader)
+                        if retry_name == field_spec.sig_field_name:
+                            raise
+                        field_spec = replace(field_spec, sig_field_name=retry_name)
+                        continue
+                    raise
+            sig_field_name = field_spec.sig_field_name
+            page_rotation = _get_target_page_rotation(
+                pdf_to_sign,
+                field_spec,
+                password=password,
+            )
         else:
-            sig_field_name = f"Signature{existing_sig_count + 1}"
+            sig_field_name = next_field_name
 
         stamp_style = build_stamp_style(
             appearance,

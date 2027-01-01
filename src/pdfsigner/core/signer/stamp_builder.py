@@ -73,12 +73,14 @@ def _layout_alignment_for_rotation(page_rotation: int) -> tuple:
     return alignments[rotation]
 
 
-def create_stretch_layout(page_rotation: int = 0):
+def create_stretch_layout(page_rotation: int = 0, *, stretch_fill: bool = False):
     """Create the standard stretch layout for stamp styles.
 
     Args:
         page_rotation: Page /Rotate value used to keep bottom-left anchoring
             consistent in displayed page space.
+        stretch_fill: Stretch content non-uniformly to fill the box instead
+            of preserving the background aspect ratio.
 
     Returns:
         SimpleBoxLayoutRule configured for full-stretch with no margins
@@ -93,7 +95,9 @@ def create_stretch_layout(page_rotation: int = 0):
     return SimpleBoxLayoutRule(
         x_align=x_align,
         y_align=y_align,
-        inner_content_scaling=InnerScaling.STRETCH_TO_FIT,
+        inner_content_scaling=(
+            InnerScaling.STRETCH_FILL if stretch_fill else InnerScaling.STRETCH_TO_FIT
+        ),
         margins=Margins(left=0, right=0, top=0, bottom=0),
     )
 
@@ -394,6 +398,7 @@ def build_stamp_style(
     template_override: str | None = None,
     *,
     page_rotation: int = 0,
+    stretch_to_rect: bool = False,
 ):
     """
     Build the visual stamp style for visible signatures.
@@ -406,6 +411,9 @@ def build_stamp_style(
         template_override: Template name to use instead of settings default
         page_rotation: Target page /Rotate value (0, 90, 180 or 270); the
             stamp image is pre-rotated so it displays upright.
+        stretch_to_rect: Stretch the stamp background to fill the target
+            rectangle instead of preserving its aspect ratio. Used when
+            replacing the appearance of an existing field.
 
     Returns:
         TextStampStyle if visible signature, None otherwise
@@ -439,7 +447,7 @@ def build_stamp_style(
         if stamp_image is not None:
             try:
                 rotated_image = _rotate_stamp_image_for_page(stamp_image, rotation)
-                bg_layout = create_stretch_layout(rotation)
+                bg_layout = create_stretch_layout(rotation, stretch_fill=stretch_to_rect)
                 return stamp.TextStampStyle(
                     stamp_text="",
                     background=images.PdfImage(rotated_image),
@@ -481,7 +489,7 @@ def build_stamp_style(
 
             logger.debug(f"Generated QR stamp: {stamp_image_path}")
 
-            bg_layout = create_stretch_layout(rotation)
+            bg_layout = create_stretch_layout(rotation, stretch_fill=stretch_to_rect)
             if rotation:
                 with Image.open(stamp_image_path) as qr_image:
                     composed_image = qr_image.convert("RGB").copy()
@@ -546,7 +554,7 @@ def build_stamp_style(
                 stamp_text="",
                 background=images.PdfImage(rotated_image),
                 background_opacity=1.0,
-                background_layout=create_stretch_layout(rotation),
+                background_layout=create_stretch_layout(rotation, stretch_fill=stretch_to_rect),
                 border_width=0,
             )
         logger.warning("Using unrotated text stamp because rasterization failed")

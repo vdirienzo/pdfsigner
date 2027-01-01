@@ -33,6 +33,7 @@ from pdfsigner.core.signer.output_paths import (
     reserve_output_path,
     resolve_output_path,
 )
+from pdfsigner.core.signer.signature_fields import list_signature_fields
 from pdfsigner.core.signer.signing_pipeline import (
     embed_ltv_info,
     execute_signing,
@@ -67,6 +68,7 @@ class SignatureAppearance:
     qr_enabled: bool = False
     qr_position: str = "left"
     custom_position: CustomPosition | None = None
+    replace_field_appearance: bool = False
 
     def __post_init__(self) -> None:
         if not self.visible:
@@ -260,9 +262,13 @@ class PDFSigner:
         input_path: Path,
         cert_id: bytes | None,
         password: str | None = None,
+        *,
+        create_new_field: bool | None = None,
     ) -> tuple[signers.Signer, object | None, str | None, str | None, int]:
         """Prepare signing context: signer, timestamper, and certificate info."""
-        self._validate_pdf(input_path, password)
+        if create_new_field is None:
+            create_new_field = not getattr(self, "_in_existing_field_mode", False)
+        self._validate_pdf(input_path, password, create_new_field=create_new_field)
 
         with open(input_path, "rb") as f:
             reader = PdfFileReader(f, strict=False)
@@ -302,6 +308,24 @@ class PDFSigner:
             pass
         return False
 
+    def _validate_existing_signature_field(
+        self,
+        input_path: Path,
+        field_name: str,
+        password: str | None = None,
+    ) -> None:
+        """Validate that an existing signature field exists and is signable."""
+        fields = list_signature_fields(input_path, password=password)
+        for info in fields:
+            if info.name != field_name:
+                continue
+            if info.rejection_reason:
+                raise SigningError(
+                    f"Signature field '{field_name}' cannot be signed: {info.rejection_reason}"
+                )
+            return
+        raise SigningError(f"Signature field '{field_name}' not found in PDF")
+
     def sign_pdf(
         self,
         input_path: Path,
@@ -313,9 +337,10 @@ class PDFSigner:
         location: str | None = None,
         contact_info: str | None = None,
         embed_ltv: bool | None = None,
+        field_name: str | None = None,
+        password: str | None = None,
         overwrite: bool | None = None,
         reserved: set[str] | None = None,
-        password: str | None = None,
     ) -> SigningResult:
         """Signs a PDF with PAdES-LTV. Main public API."""
         input_path = Path(input_path)
@@ -345,6 +370,9 @@ class PDFSigner:
         warnings: list[str] = []
 
         try:
+            if field_name is not None:
+                self._validate_existing_signature_field(input_path, field_name, password)
+
             if final_path is None:
                 suffix = getattr(settings, "output_suffix", "_signed")
                 if not isinstance(suffix, str) or not suffix:
@@ -365,49 +393,30 @@ class PDFSigner:
             os.close(temp_fd)
 
             # Phase 1: Prepare signing context
-            signer, timestamper, signer_name, organization, existing_sig_count = (
-                self._prepare_signing_context(input_path, cert_id, password=password)
-            )
+            if field_name is not None:
+                self._in_existing_field_mode = True
+                try:
+                    signer, timestamper, signer_name, organization, existing_sig_count = (
+                        self._prepare_signing_context(
+                            input_path,
+                            cert_id,
+                            password=password,
+                        )
+                    )
+                finally:
+                    self._in_existing_field_mode = False
+            else:
+                signer, timestamper, signer_name, organization, existing_sig_count = (
+                    self._prepare_signing_context(input_path, cert_id, password=password)
+                )
 
-            # Phase 2: Create signature fields
-            from pdfsigner.core.signer.signature_field import (
-                create_signature_field_with_stamps,
-            )
-
-            raw_custom_position = getattr(appearance, "custom_position", None)
-            custom_position = (
-                raw_custom_position if isinstance(raw_custom_position, CustomPosition) else None
-            )
-            field_result = create_signature_field_with_stamps(
-                input_path,
-                appearance.visible,
-                appearance.page,
-                appearance.width_mm,
-                appearance.height_mm,
-                appearance.position_preference,
-                existing_signature_count=existing_sig_count,
-                custom_position=custom_position,
-                password=password,
-            )
-
-            # Phase 3: Preprocess PDF with visual stamps if multi-page
-            pdf_to_sign, temp_pdf_path = self._preprocess_pdf_with_stamps(
-                input_path,
-                field_result.visual_stamps,
-                template_override,
-                signer_name,
-                appearance,
-                organization,
-                password=password,
-            )
-
-            # Phase 4: Execute signing into the sibling temp file
-            try:
+            if field_name is not None:
+                # Existing field mode: never create fields or preprocess stamps.
                 self._execute_signing(
-                    pdf_to_sign,
+                    input_path,
                     temp_output,
                     input_path,
-                    field_result,
+                    None,
                     signer,
                     timestamper,
                     appearance,
@@ -418,11 +427,64 @@ class PDFSigner:
                     reason=reason,
                     location=location,
                     contact_info=contact_info,
+                    field_name=field_name,
                     password=password,
                 )
-            finally:
-                if temp_pdf_path and temp_pdf_path.exists():
-                    temp_pdf_path.unlink()
+            else:
+                # Phase 2: Create signature fields
+                from pdfsigner.core.signer.signature_field import (
+                    create_signature_field_with_stamps,
+                )
+
+                raw_custom_position = getattr(appearance, "custom_position", None)
+                custom_position = (
+                    raw_custom_position if isinstance(raw_custom_position, CustomPosition) else None
+                )
+                field_result = create_signature_field_with_stamps(
+                    input_path,
+                    appearance.visible,
+                    appearance.page,
+                    appearance.width_mm,
+                    appearance.height_mm,
+                    appearance.position_preference,
+                    existing_signature_count=existing_sig_count,
+                    custom_position=custom_position,
+                    password=password,
+                )
+
+                # Phase 3: Preprocess PDF with visual stamps if multi-page
+                pdf_to_sign, temp_pdf_path = self._preprocess_pdf_with_stamps(
+                    input_path,
+                    field_result.visual_stamps,
+                    template_override,
+                    signer_name,
+                    appearance,
+                    organization,
+                    password=password,
+                )
+
+                # Phase 4: Execute signing into the sibling temp file
+                try:
+                    self._execute_signing(
+                        pdf_to_sign,
+                        temp_output,
+                        input_path,
+                        field_result,
+                        signer,
+                        timestamper,
+                        appearance,
+                        signer_name,
+                        organization,
+                        existing_sig_count,
+                        template_override,
+                        reason=reason,
+                        location=location,
+                        contact_info=contact_info,
+                        password=password,
+                    )
+                finally:
+                    if temp_pdf_path and temp_pdf_path.exists():
+                        temp_pdf_path.unlink()
 
             # Phase 5: Embed LTV validation info (DSS) on the temp file
             input_is_encrypted = is_encrypted_pdf(input_path)
