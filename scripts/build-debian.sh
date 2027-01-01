@@ -68,7 +68,7 @@ uv pip install --python "$VENV/bin/python" pyinstaller >/dev/null
 
 echo "[2/5] Building PyInstaller bundle..."
 rm -rf "$BUNDLE_DIST" "$BUILD_DIR/work" "$BUILD_DIR/spec" "$PKG_ROOT"
-"$VENV/bin/python" -m PyInstaller \
+if ! "$VENV/bin/python" -m PyInstaller \
   --noconfirm --clean --windowed \
   --name "PDFSigner" \
   --distpath "$BUNDLE_DIST" \
@@ -90,7 +90,10 @@ rm -rf "$BUNDLE_DIST" "$BUILD_DIR/work" "$BUILD_DIR/spec" "$PKG_ROOT"
   --collect-all qrcode \
   --collect-all keyring \
   "$ROOT/scripts/linux_launcher.py" \
-  > "$BUILD_DIR/pyinstaller.log" 2>&1
+  > "$BUILD_DIR/pyinstaller.log" 2>&1; then
+  tail -n 80 "$BUILD_DIR/pyinstaller.log" >&2
+  exit 1
+fi
 
 if [[ ! -x "$BUNDLE/PDFSigner" ]]; then
   echo "error: PyInstaller did not produce $BUNDLE/PDFSigner" >&2
