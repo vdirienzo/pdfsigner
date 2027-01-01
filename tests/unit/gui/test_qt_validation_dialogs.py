@@ -148,16 +148,30 @@ def make_signature(**overrides) -> SignatureInfo:
         "page_number": 1,
     }
     defaults.update(overrides)
+    if "trusted" not in overrides:
+        defaults["trusted"] = defaults["status"] == SignatureStatus.VALID
+    if "integrity_ok" not in overrides:
+        defaults["integrity_ok"] = defaults["status"] != SignatureStatus.INVALID
+    if "timestamp_trusted" not in overrides:
+        defaults["timestamp_trusted"] = (
+            bool(defaults["is_timestamp_valid"]) and defaults["status"] == SignatureStatus.VALID
+        )
     return SignatureInfo(**defaults)
 
 
 def make_result(**overrides) -> ValidationResult:
     signatures = overrides.pop("signatures", [make_signature()])
+    all_valid = overrides.pop("all_valid", True)
+    all_trusted = overrides.pop(
+        "all_trusted",
+        bool(all_valid) and all(sig.trusted for sig in signatures),
+    )
     defaults = {
         "file_path": Path("/documents/sample.pdf"),
         "is_signed": True,
         "signature_count": len(signatures),
-        "all_valid": True,
+        "all_valid": all_valid,
+        "all_trusted": all_trusted,
         "signatures": signatures,
         "error": None,
     }
@@ -779,3 +793,124 @@ def test_validation_dialog_renders_document_timestamps(qapp):
     assert "Valid and trusted document timestamp" in texts
     assert "Timestamp: trusted" in texts
     assert "Validation time: 02/01/2026 10:01" in texts
+
+
+def test_validation_dialog_requires_all_trusted_for_success_banner(qapp):
+    signature = make_signature(
+        status=SignatureStatus.VALID,
+        trusted=True,
+        integrity_ok=True,
+        timestamp_trusted=True,
+    )
+    not_trusted_result = make_result(
+        signatures=[signature],
+        all_valid=True,
+        all_trusted=False,
+    )
+    dialog = ValidationDialog(result=not_trusted_result)
+    assert dialog.summary_chip is not None
+    assert dialog.summary_chip.text() != "Valid"
+    assert "All signatures are valid" not in dialog.summary_label.text()
+    assert dialog.summary_card is not None
+    assert dialog.summary_card.property("status") == "warning"
+
+    trusted_result = make_result(
+        signatures=[signature],
+        all_valid=True,
+        all_trusted=True,
+    )
+    trusted_dialog = ValidationDialog(result=trusted_result)
+    assert trusted_dialog.summary_chip.text() == "Valid"
+    assert trusted_dialog.summary_label.text() == "All signatures are valid and trusted (1)"
+
+
+def test_validation_dialog_document_timestamp_only_unsigned_displays_cards(qapp):
+    from datetime import UTC
+
+    from pdfsigner.core.validator.validator_types import DocumentTimestampValidation
+
+    doc_ts = DocumentTimestampValidation(
+        field_name="ArchiveTimestamp1",
+        signing_time=datetime(2026, 1, 2, 10, 0, tzinfo=UTC),
+        valid=True,
+        intact=True,
+        trusted=True,
+        status=SignatureStatus.VALID,
+        message="Valid and trusted document timestamp",
+        validation_time=datetime(2026, 1, 2, 10, 1, tzinfo=UTC),
+    )
+    result = ValidationResult(
+        file_path=Path("/documents/timestamp-only.pdf"),
+        is_signed=False,
+        signature_count=0,
+        all_valid=True,
+        all_trusted=False,
+        signatures=[],
+        document_timestamps=[doc_ts],
+    )
+    dialog = ValidationDialog(result=result)
+    assert dialog.state == "unsigned"
+    assert dialog.unsigned_label is not None
+    assert len(dialog.document_timestamp_cards) == 1
+    texts = "\n".join(
+        label.text() for label in dialog.document_timestamp_cards[0].findChildren(QLabel)
+    )
+    assert "Document timestamp: ArchiveTimestamp1" in texts
+    assert "Valid & trusted timestamp" in texts
+
+
+def test_validation_dialog_document_timestamp_untrusted_uses_timestamp_wording(qapp):
+    from datetime import UTC
+
+    from pdfsigner.core.validator.validator_types import DocumentTimestampValidation
+
+    doc_ts = DocumentTimestampValidation(
+        field_name="Timestamp1",
+        signing_time=datetime(2026, 1, 2, 10, 0, tzinfo=UTC),
+        valid=True,
+        intact=True,
+        trusted=False,
+        status=SignatureStatus.INTACT_UNTRUSTED,
+        message="Document timestamp is intact but timestamp authority is not trusted",
+        validation_time=datetime(2026, 1, 2, 10, 1, tzinfo=UTC),
+    )
+    result = make_result(
+        signatures=[make_signature(trusted=True)],
+        signature_count=1,
+        all_valid=True,
+        all_trusted=True,
+        document_timestamps=[doc_ts],
+    )
+    dialog = ValidationDialog(result=result)
+    card = dialog.document_timestamp_cards[0]
+    assert card.property("status") == "intact_untrusted"
+    texts = "\n".join(label.text() for label in card.findChildren(QLabel))
+    assert "Intact, untrusted timestamp" in texts
+    assert "Document timestamp: Timestamp1" in texts
+    assert "Timestamp: not trusted" in texts
+    assert "signer" not in texts.lower()
+    icon = card.findChild(QLabel, "signatureStatusIcon")
+    assert isinstance(icon, IconLabel)
+    assert icon.property("status") == "warning"
+
+
+def test_validation_status_labels_localized_spanish(qapp):
+    from pdfsigner import i18n
+    from pdfsigner.gui.dialogs.validation_dialog import (
+        document_timestamp_status_label,
+        signature_status_label,
+    )
+
+    previous = i18n._current_translation
+    try:
+        i18n.set_language("es")
+        assert signature_status_label(SignatureStatus.INTACT_UNTRUSTED) == (
+            "Íntegra, firmante no confiable"
+        )
+        assert signature_status_label(SignatureStatus.UNKNOWN) == ("Estado de firma desconocido")
+        assert document_timestamp_status_label(SignatureStatus.INTACT_UNTRUSTED) == (
+            "Íntegro, sello de tiempo no confiable"
+        )
+        assert i18n._("Needs review") == "Requiere revisión"
+    finally:
+        i18n._current_translation = previous

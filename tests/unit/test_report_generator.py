@@ -517,3 +517,153 @@ def test_eidas_report_status_mapping_for_new_statuses():
     for status in (SignatureStatus.REVOKED, SignatureStatus.EXPIRED, SignatureStatus.INVALID):
         report = _report(status)
         assert report["overall"]["main_indication"] == ValidationStatus.TOTAL_FAILED.value
+
+
+def _report_signature(status: SignatureStatus, **overrides) -> SignatureInfo:
+    defaults = {
+        "signer_name": f"Signer {status.value}",
+        "signer_email": None,
+        "signing_time": datetime(2024, 5, 1, 10, 0),
+        "is_timestamp_valid": status == SignatureStatus.VALID,
+        "certificate_issuer": "Test CA",
+        "certificate_serial": "abc123",
+        "certificate_valid_from": datetime(2023, 1, 1),
+        "certificate_valid_to": datetime(2026, 1, 1),
+        "status": status,
+        "status_message": f"Message for {status.value}",
+        "field_name": f"Sig{status.value}",
+        "covers_whole_document": True,
+        "is_modification_allowed": False,
+        "page_number": 1,
+        "trusted": status == SignatureStatus.VALID,
+        "integrity_ok": status != SignatureStatus.INVALID,
+        "trust_anchor": "Test Root CA" if status == SignatureStatus.VALID else None,
+        "trust_problem": None if status == SignatureStatus.VALID else "NO_CERTIFICATE_CHAIN_FOUND",
+        "revocation_source": "DSS CRL" if status == SignatureStatus.VALID else None,
+        "timestamp_trusted": status == SignatureStatus.VALID,
+        "validation_time": datetime(2026, 1, 1, 12, 0),
+    }
+    defaults.update(overrides)
+    return SignatureInfo(**defaults)
+
+
+def test_result_status_label_uses_worst_severity_for_mixed_signatures():
+    generator = ValidationReportGenerator()
+
+    def _result(statuses):
+        signatures = [_report_signature(status) for status in statuses]
+        return ValidationResult(
+            file_path=Path("/documents/mixed.pdf"),
+            is_signed=True,
+            signature_count=len(signatures),
+            all_valid=all(status == SignatureStatus.VALID for status in statuses),
+            all_trusted=all(status == SignatureStatus.VALID for status in statuses),
+            signatures=signatures,
+        )
+
+    assert generator._result_status_label(_result([SignatureStatus.VALID])) == "VALID"
+    assert (
+        generator._result_status_label(
+            _result([SignatureStatus.VALID, SignatureStatus.INTACT_UNTRUSTED])
+        )
+        == "INTACT_UNTRUSTED"
+    )
+    assert (
+        generator._result_status_label(
+            _result([SignatureStatus.INTACT_UNTRUSTED, SignatureStatus.INVALID])
+        )
+        == "INVALID"
+    )
+    assert (
+        generator._result_status_label(_result([SignatureStatus.VALID, SignatureStatus.REVOKED]))
+        == "REVOKED"
+    )
+    assert (
+        generator._result_status_label(
+            _result(
+                [
+                    SignatureStatus.INTACT_UNTRUSTED,
+                    SignatureStatus.VALID,
+                    SignatureStatus.EXPIRED,
+                ]
+            )
+        )
+        == "EXPIRED"
+    )
+    assert (
+        generator._result_status_label(
+            _result([SignatureStatus.VALID, SignatureStatus.INDETERMINATE])
+        )
+        == "INDETERMINATE"
+    )
+
+    mixed = _result([SignatureStatus.INTACT_UNTRUSTED, SignatureStatus.INVALID])
+    assert generator.generate_pdf([mixed]).startswith(b"%PDF")
+    csv_text = generator.generate_csv([mixed])
+    assert "INVALID" in csv_text
+    assert "intact_untrusted" in csv_text  # per-signature status column retained
+
+
+def test_csv_emits_one_row_per_signature_with_trust_fields():
+    import csv
+    import io
+
+    sig1 = _report_signature(
+        SignatureStatus.VALID,
+        signer_name="Alice Trusted",
+        trust_anchor="Root A",
+        revocation_source="DSS CRL",
+        validation_time=datetime(2026, 3, 1, 8, 30),
+    )
+    sig2 = _report_signature(
+        SignatureStatus.INTACT_UNTRUSTED,
+        signer_name="Bob Untrusted",
+        trusted=False,
+        trust_anchor=None,
+        trust_problem="NO_CERTIFICATE_CHAIN_FOUND",
+        revocation_source=None,
+        timestamp_trusted=False,
+        validation_time=datetime(2026, 3, 2, 9, 45),
+    )
+    result = ValidationResult(
+        file_path=Path("/documents/multi.pdf"),
+        is_signed=True,
+        signature_count=2,
+        all_valid=False,
+        all_trusted=False,
+        signatures=[sig1, sig2],
+    )
+    generator = ValidationReportGenerator()
+    csv_text = generator.generate_csv([result])
+    rows = list(csv.reader(io.StringIO(csv_text)))
+    header = rows[0]
+    assert len(rows) == 3
+    assert header.index("Signer Name") >= 0
+    # Backwards-compatible helper still returns the first row.
+    first_row = generator._build_csv_row(result)
+    assert [str(value) for value in first_row] == rows[1]
+
+    def row_map(row):
+        return dict(zip(header, row, strict=True))
+
+    row1 = row_map(rows[1])
+    row2 = row_map(rows[2])
+    assert row1["Filename"] == "multi.pdf"
+    assert row1["Status"] == "INTACT_UNTRUSTED"
+    assert row1["Signature Status"] == "valid"
+    assert row1["Signer Name"] == "Alice Trusted"
+    assert row1["Trusted"] == "Yes"
+    assert row1["Trust Anchor"] == "Root A"
+    assert row1["Revocation Source"] == "DSS CRL"
+    assert row1["Timestamp Trusted"] == "Yes"
+    assert row1["Validation Time"] == "2026-03-01 08:30:00"
+
+    assert row2["Signature Status"] == "intact_untrusted"
+    assert row2["Signer Name"] == "Bob Untrusted"
+    assert row2["Trusted"] == "No"
+    assert row2["Integrity OK"] == "Yes"
+    assert row2["Trust Anchor"] == ""
+    assert row2["Trust Problem"] == "NO_CERTIFICATE_CHAIN_FOUND"
+    assert row2["Revocation Source"] == "revocation not checked"
+    assert row2["Timestamp Trusted"] == "No"
+    assert row2["Validation Time"] == "2026-03-02 09:45:00"

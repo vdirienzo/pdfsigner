@@ -1574,6 +1574,25 @@ QFrame#documentTimestampCard {
     border-radius: 10px;
 }
 
+QFrame#documentTimestampCard[status="valid"],
+QFrame#documentTimestampCard[status="signed"] {
+    border-left: 3px solid $success;
+}
+
+QFrame#documentTimestampCard[status="invalid"],
+QFrame#documentTimestampCard[status="error"],
+QFrame#documentTimestampCard[status="revoked"] {
+    border-left: 3px solid $error;
+}
+
+QFrame#documentTimestampCard[status="unknown"],
+QFrame#documentTimestampCard[status="indeterminate"],
+QFrame#documentTimestampCard[status="intact_untrusted"],
+QFrame#documentTimestampCard[status="expired"],
+QFrame#documentTimestampCard[status="warning"] {
+    border-left: 3px solid $warning;
+}
+
 QFrame#signatureCard[status="pending"],
 QFrame#signatureCard[status="info"] {
     border-left: 3px solid $info;

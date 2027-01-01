@@ -507,3 +507,92 @@ class TestBuildValidationContext:
                     policy=ValidationPolicy(use_system_roots=False),
                     moment=datetime(2024, 1, 1, 12, 0),
                 )
+
+
+class TestDSSRevocationPolicyGuards:
+    def _certs_only_dss_pdf(self, tmp_path: Path) -> Path:
+        root, _ = _make_cert("Certs Only Root CA")
+        return _make_dss_pdf(
+            tmp_path / "certs_only.pdf",
+            certs=[root],
+            crl_cert=None,
+            include_ocsp=False,
+        )
+
+    @pytest.mark.parametrize("mode", ["hard-fail", "require"])
+    def test_certs_only_dss_without_revinfo_raises(self, tmp_path: Path, mode: str):
+        pdf = self._certs_only_dss_pdf(tmp_path)
+        store = TrustStore(custom_ca_dir=tmp_path / "cas")
+        store._system_ca_paths = [tmp_path / "no-bundle.pem"]
+        with open(pdf, "rb") as stream:
+            reader = PdfFileReader(stream, strict=False)
+            with pytest.raises(RevocationInfoUnavailableError, match="[Rr]evocation"):
+                build_validation_context(
+                    reader,
+                    store,
+                    policy=ValidationPolicy(
+                        use_system_roots=False,
+                        allow_network=False,
+                        revocation_mode=mode,  # type: ignore[arg-type]
+                    ),
+                )
+
+    def test_certs_only_dss_with_explicit_ocsp_allows_mandatory_revocation(self, tmp_path: Path):
+        pdf = self._certs_only_dss_pdf(tmp_path)
+        store = TrustStore(custom_ca_dir=tmp_path / "cas")
+        store._system_ca_paths = [tmp_path / "no-bundle.pem"]
+        explicit_ocsp = asn1_ocsp.OCSPResponse({"response_status": "try_later"}).dump()
+        with open(pdf, "rb") as stream:
+            reader = PdfFileReader(stream, strict=False)
+            vc = build_validation_context(
+                reader,
+                store,
+                policy=ValidationPolicy(
+                    use_system_roots=False,
+                    allow_network=False,
+                    revocation_mode="require",
+                ),
+                ocsps=[explicit_ocsp],
+            )
+        assert vc is not None
+
+    def test_certs_only_dss_soft_fail_still_builds(self, tmp_path: Path):
+        pdf = self._certs_only_dss_pdf(tmp_path)
+        store = TrustStore(custom_ca_dir=tmp_path / "cas")
+        store._system_ca_paths = [tmp_path / "no-bundle.pem"]
+        with open(pdf, "rb") as stream:
+            reader = PdfFileReader(stream, strict=False)
+            vc = build_validation_context(
+                reader,
+                store,
+                policy=ValidationPolicy(
+                    use_system_roots=False,
+                    allow_network=False,
+                    revocation_mode="soft-fail",
+                ),
+            )
+        assert vc is not None
+
+    def test_corrupt_dss_raises_controlled_parse_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        pdf = self._certs_only_dss_pdf(tmp_path)
+        store = TrustStore(custom_ca_dir=tmp_path / "cas")
+        store._system_ca_paths = [tmp_path / "no-bundle.pem"]
+
+        def _raise(_reader):
+            raise ValueError("invalid certificate stream")
+
+        monkeypatch.setattr(
+            vc_module.DocumentSecurityStore,
+            "read_dss",
+            classmethod(lambda cls, reader: _raise(reader)),
+        )
+        with open(pdf, "rb") as stream:
+            reader = PdfFileReader(stream, strict=False)
+            with pytest.raises(vc_module.DSSParseError, match="DSS"):
+                build_validation_context(
+                    reader,
+                    store,
+                    policy=ValidationPolicy(use_system_roots=False, allow_network=False),
+                )

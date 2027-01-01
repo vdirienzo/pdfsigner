@@ -179,17 +179,30 @@ class TrustStore:
             self._system_fingerprints.add(fingerprint)
             self._system_certs[fingerprint] = cert
 
+    def _restore_subject_index(self, subject_der: bytes) -> None:
+        """Restore the legacy subject index to a remaining trusted certificate."""
+        for cert in self._custom_certs.values():
+            if cert.subject.public_bytes() == subject_der:
+                self._trusted_certs[subject_der] = cert
+                return
+        for cert in self._system_certs.values():
+            if cert.subject.public_bytes() == subject_der:
+                self._trusted_certs[subject_der] = cert
+                return
+        self._trusted_certs.pop(subject_der, None)
+
     def _unregister_custom(self, fingerprint: str) -> bool:
         cert = self._custom_certs.pop(fingerprint, None)
         removed = cert is not None
-        self._trusted_fingerprints.pop(fingerprint, None)
+        if fingerprint not in self._system_fingerprints:
+            self._trusted_fingerprints.pop(fingerprint, None)
         if cert is not None:
             subject_der = cert.subject.public_bytes()
             current = self._trusted_certs.get(subject_der)
             if current is cert or (
                 current is not None and _certificate_fingerprint(current) == fingerprint
             ):
-                self._trusted_certs.pop(subject_der, None)
+                self._restore_subject_index(subject_der)
         return removed
 
     def add_custom_ca(self, cert_path: str | Path) -> x509.Certificate:
@@ -319,11 +332,7 @@ class TrustStore:
                 end = part.find(b"-----END CERTIFICATE-----")
                 if end < 0:
                     continue
-                block = (
-                    b"-----BEGIN CERTIFICATE-----"
-                    + part[:end]
-                    + b"-----END CERTIFICATE-----"
-                )
+                block = b"-----BEGIN CERTIFICATE-----" + part[:end] + b"-----END CERTIFICATE-----"
                 try:
                     certs.append(x509.load_pem_x509_certificate(block))
                 except Exception as exc:

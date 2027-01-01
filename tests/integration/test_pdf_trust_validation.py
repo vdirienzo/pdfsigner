@@ -700,3 +700,101 @@ class TestDocumentTimestamps:
         assert ts_info.validation_time is not None
         assert result.all_trusted is True
         assert validator.get_signature_count(pdf) == 1
+
+
+class TestCertOnlyDSSMandatoryRevocation:
+    @pytest.mark.parametrize("mode", ["hard-fail", "require"])
+    def test_ca_issued_certs_only_dss_is_indeterminate(self, pki: PKI, mode: str):
+        pdf = _sign_pdf(pki.tmp_path, cert=pki.leaf_cert, key=pki.leaf_key, chain=pki.chain)
+        _add_dss(pdf, certs=[pki.root_cert, pki.intermediate_cert, pki.leaf_cert])
+        result = pki.validator(revocation_mode=mode).validate(pdf)
+        assert result.error is None
+        sig = result.signatures[0]
+        assert sig.status == SignatureStatus.INDETERMINATE
+        assert sig.trusted is False
+        assert sig.integrity_ok is False
+        assert "revocation" in sig.status_message.lower()
+        assert result.all_valid is False
+        assert result.all_trusted is False
+
+    @pytest.mark.parametrize("mode", ["hard-fail", "require"])
+    def test_self_signed_certs_only_dss_is_indeterminate(self, tmp_path: Path, mode: str):
+        cert, key = _make_cert("Self Signed Certs Only", ca=False)
+        pdf = _sign_pdf(tmp_path, cert=cert, key=key, chain=[])
+        _add_dss(pdf, certs=[cert])
+        store = TrustStore(custom_ca_dir=tmp_path / "cas")
+        store._system_ca_paths = [tmp_path / "missing.pem"]
+        cert_file = tmp_path / "self.pem"
+        cert_file.write_bytes(_pem(cert))
+        store.add_trusted_certificate(cert_file)
+        validator = PDFValidator(
+            trust_store=store,
+            policy=ValidationPolicy(
+                use_system_roots=False,
+                allow_network=False,
+                revocation_mode=mode,  # type: ignore[arg-type]
+            ),
+        )
+        result = validator.validate(pdf)
+        assert result.error is None
+        sig = result.signatures[0]
+        assert sig.status == SignatureStatus.INDETERMINATE
+        assert sig.trusted is False
+        assert "revocation" in sig.status_message.lower()
+        assert result.all_trusted is False
+
+
+class TestCorruptDSSHandling:
+    def test_corrupt_dss_reports_unknown_with_trust_problem(self, tmp_path: Path):
+        from pyhanko.pdf_utils.generic import (
+            ArrayObject,
+            DictionaryObject,
+            NameObject,
+            StreamObject,
+        )
+
+        root_cert, root_key = _make_cert("Corrupt DSS Root CA", ca=True)
+        leaf_cert, leaf_key = _make_cert(
+            "Corrupt DSS Leaf",
+            issuer=root_cert,
+            issuer_key=root_key,
+            ca=False,
+        )
+        source = _make_pdf(tmp_path / "corrupt_source.pdf")
+        with open(source, "r+b") as stream:
+            writer = IncrementalPdfFileWriter(stream)
+            bad_stream = StreamObject({}, stream_data=b"not-a-certificate")
+            bad_ref = writer.add_object(bad_stream)
+            writer.root[NameObject("/DSS")] = DictionaryObject(
+                {NameObject("/Certs"): ArrayObject([bad_ref])}
+            )
+            writer.update_root()
+            writer.write_in_place()
+        signer = _write_signer_material(tmp_path, leaf_cert, leaf_key, [root_cert])
+        pdf = tmp_path / "signed_corrupt_dss.pdf"
+        with open(source, "rb") as inf:
+            writer = IncrementalPdfFileWriter(inf)
+            output = signers.sign_pdf(
+                writer,
+                signers.PdfSignatureMetadata(field_name="Signature1"),
+                signer=signer,
+                new_field_spec=SigFieldSpec(sig_field_name="Signature1"),
+            )
+            pdf.write_bytes(output.getbuffer())
+        store = TrustStore(custom_ca_dir=tmp_path / "cas")
+        store._system_ca_paths = [tmp_path / "missing.pem"]
+        root_file = tmp_path / "root.pem"
+        root_file.write_bytes(_pem(root_cert))
+        store.add_custom_ca(root_file)
+        validator = PDFValidator(
+            trust_store=store,
+            policy=ValidationPolicy(use_system_roots=False, allow_network=False),
+        )
+        result = validator.validate(pdf)
+        assert result.error is None
+        assert result.is_signed is True
+        sig = result.signatures[0]
+        assert sig.status == SignatureStatus.UNKNOWN
+        assert sig.trust_problem == "DSS_PARSE_ERROR"
+        assert sig.trusted is False
+        assert "DSS" in sig.status_message

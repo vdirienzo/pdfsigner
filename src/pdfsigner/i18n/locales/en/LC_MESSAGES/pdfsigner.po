@@ -439,3 +439,34 @@ msgstr "{} signature(s) · {}"
 
 msgid "{}/{} valid and trusted signatures"
 msgstr "{}/{} valid and trusted signatures"
+
+# Document timestamp and review status UI
+msgid "Needs review"
+msgstr "Needs review"
+
+msgid "Unknown signature status"
+msgstr "Unknown signature status"
+
+msgid "Document timestamps"
+msgstr "Document timestamps"
+
+msgid "Valid & trusted timestamp"
+msgstr "Valid & trusted timestamp"
+
+msgid "Intact, untrusted timestamp"
+msgstr "Intact, untrusted timestamp"
+
+msgid "Timestamp revoked"
+msgstr "Timestamp revoked"
+
+msgid "Timestamp expired"
+msgstr "Timestamp expired"
+
+msgid "Modified or invalid timestamp"
+msgstr "Modified or invalid timestamp"
+
+msgid "Timestamp validation indeterminate"
+msgstr "Timestamp validation indeterminate"
+
+msgid "Unknown timestamp status"
+msgstr "Unknown timestamp status"

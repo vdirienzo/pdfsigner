@@ -1496,7 +1496,8 @@ class TestMainWindowTrustValidationStatuses:
         window._apply_validation_result(self._result(pdf, SignatureStatus.INTACT_UNTRUSTED))
         assert window.file_list.get_status(pdf) == "warning"
         message = window.file_list.get_message(pdf)
-        assert "untrusted" in message.lower()
+        assert "Intact, untrusted signer" in message
+        assert "intact_untrusted" not in message.lower()
         assert "invalid" not in message.lower()
         assert window.file_list.get_status(pdf) != "signed"
 

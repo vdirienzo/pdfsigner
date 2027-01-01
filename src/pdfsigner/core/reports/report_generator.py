@@ -19,7 +19,7 @@ from pdfsigner.core.reports.report_pdf_builder import (
     result_status_label,
 )
 from pdfsigner.core.types.report_format import ReportFormat
-from pdfsigner.core.validator.pdf_validator import ValidationResult
+from pdfsigner.core.validator.pdf_validator import SignatureInfo, ValidationResult
 
 
 @dataclass
@@ -115,10 +115,11 @@ class ValidationReportGenerator:
         "Error",
     ]
 
-    def _build_csv_row(self, result: ValidationResult) -> list:
-        """Build a single CSV row from a validation result."""
+    def _build_csv_row_for_signature(
+        self, result: ValidationResult, sig: SignatureInfo | None
+    ) -> list:
+        """Build one CSV row for a file/signature pair."""
         status = result_status_label(result)
-
         signer_name = ""
         signer_email = ""
         signing_time = ""
@@ -132,8 +133,7 @@ class ValidationReportGenerator:
         timestamp_trusted = ""
         validation_time = ""
 
-        if result.signatures:
-            sig = result.signatures[0]
+        if sig is not None:
             signer_name = sig.signer_name
             signer_email = sig.signer_email or ""
             signing_time = (
@@ -175,6 +175,16 @@ class ValidationReportGenerator:
             result.error or "",
         ]
 
+    def _build_csv_rows(self, result: ValidationResult) -> list[list]:
+        """Build CSV rows, one per signature (or one empty row for unsigned files)."""
+        if result.signatures:
+            return [self._build_csv_row_for_signature(result, sig) for sig in result.signatures]
+        return [self._build_csv_row_for_signature(result, None)]
+
+    def _build_csv_row(self, result: ValidationResult) -> list:
+        """Build the first CSV row for a validation result (backwards compatible)."""
+        return self._build_csv_rows(result)[0]
+
     def generate_csv(self, results: list[ValidationResult]) -> str:
         """Generate CSV report (Excel-compatible).
 
@@ -189,7 +199,8 @@ class ValidationReportGenerator:
         writer.writerow(self._CSV_HEADERS)
 
         for result in results:
-            writer.writerow(self._build_csv_row(result))
+            for row in self._build_csv_rows(result):
+                writer.writerow(row)
 
         return output.getvalue()
 

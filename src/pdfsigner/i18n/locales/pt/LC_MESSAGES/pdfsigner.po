@@ -440,3 +440,34 @@ msgstr "{} assinatura(s) · {}"
 
 msgid "{}/{} valid and trusted signatures"
 msgstr "{}/{} assinaturas válidas e confiáveis"
+
+# Document timestamp and review status UI
+msgid "Needs review"
+msgstr "Revisão necessária"
+
+msgid "Unknown signature status"
+msgstr "Status de assinatura desconhecido"
+
+msgid "Document timestamps"
+msgstr "Carimbos de tempo do documento"
+
+msgid "Valid & trusted timestamp"
+msgstr "Carimbo de tempo válido e confiável"
+
+msgid "Intact, untrusted timestamp"
+msgstr "Íntegro, carimbo de tempo não confiável"
+
+msgid "Timestamp revoked"
+msgstr "Carimbo de tempo revogado"
+
+msgid "Timestamp expired"
+msgstr "Carimbo de tempo expirado"
+
+msgid "Modified or invalid timestamp"
+msgstr "Carimbo de tempo modificado ou inválido"
+
+msgid "Timestamp validation indeterminate"
+msgstr "Validação do carimbo de tempo indeterminada"
+
+msgid "Unknown timestamp status"
+msgstr "Status do carimbo de tempo desconhecido"

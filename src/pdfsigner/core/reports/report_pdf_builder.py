@@ -52,19 +52,39 @@ def setup_custom_styles() -> dict:
     return styles
 
 
+_STATUS_SEVERITY: dict[SignatureStatus, int] = {
+    SignatureStatus.VALID: 0,
+    SignatureStatus.UNKNOWN: 1,
+    SignatureStatus.INTACT_UNTRUSTED: 1,
+    SignatureStatus.INDETERMINATE: 1,
+    SignatureStatus.REVOKED: 2,
+    SignatureStatus.EXPIRED: 2,
+    SignatureStatus.INVALID: 2,
+}
+
+
 def result_status_label(result: ValidationResult) -> str:
-    """Determine human-readable status label for a validation result."""
+    """Determine human-readable status label for a validation result.
+
+    Multi-signature documents aggregate to the worst severity:
+    REVOKED/EXPIRED/INVALID > INDETERMINATE/INTACT_UNTRUSTED/UNKNOWN > VALID.
+    """
     if result.error:
         return "ERROR"
     if not result.is_signed:
         return "UNSIGNED"
     statuses = [sig.status for sig in result.signatures]
     if statuses:
-        if all(status == SignatureStatus.VALID for status in statuses):
+        worst_status = statuses[0]
+        worst_severity = _STATUS_SEVERITY.get(worst_status, 1)
+        for status in statuses[1:]:
+            severity = _STATUS_SEVERITY.get(status, 1)
+            if severity > worst_severity:
+                worst_status = status
+                worst_severity = severity
+        if worst_severity == 0:
             return "VALID"
-        for status in statuses:
-            if status != SignatureStatus.VALID:
-                return status.value.upper()
+        return worst_status.value.upper()
     if result.all_valid:
         return "VALID"
     return "INVALID"

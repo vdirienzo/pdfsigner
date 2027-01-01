@@ -96,6 +96,63 @@ def _status_display(status: SignatureStatus) -> tuple[str, str, str, str]:
     )
 
 
+def signature_status_label(status: SignatureStatus) -> str:
+    """Return the localized user-facing label for a signature status."""
+    return _status_display(status)[0]
+
+
+def _document_timestamp_status_display(status: SignatureStatus) -> tuple[str, str, str, str]:
+    """Map a document timestamp status to timestamp/TSA-specific wording."""
+    mapping = {
+        SignatureStatus.VALID: (
+            _("Valid & trusted timestamp"),
+            "check",
+            "success",
+            "valid",
+        ),
+        SignatureStatus.INTACT_UNTRUSTED: (
+            _("Intact, untrusted timestamp"),
+            "alert-triangle",
+            "warning",
+            "warning",
+        ),
+        SignatureStatus.REVOKED: (_("Timestamp revoked"), "x", "error", "invalid"),
+        SignatureStatus.EXPIRED: (
+            _("Timestamp expired"),
+            "alert-triangle",
+            "warning",
+            "warning",
+        ),
+        SignatureStatus.INVALID: (
+            _("Modified or invalid timestamp"),
+            "x",
+            "error",
+            "invalid",
+        ),
+        SignatureStatus.INDETERMINATE: (
+            _("Timestamp validation indeterminate"),
+            "alert-triangle",
+            "warning",
+            "warning",
+        ),
+        SignatureStatus.UNKNOWN: (
+            _("Unknown timestamp status"),
+            "help",
+            "warning",
+            "unknown",
+        ),
+    }
+    return mapping.get(
+        status,
+        (_("Unknown timestamp status"), "help", "warning", "unknown"),
+    )
+
+
+def document_timestamp_status_label(status: SignatureStatus) -> str:
+    """Return the localized user-facing label for a document timestamp status."""
+    return _document_timestamp_status_display(status)[0]
+
+
 def _format_sha256_fingerprint(data: bytes) -> str:
     digest = hashlib.sha256(data).hexdigest().upper()
     return ":".join(digest[index : index + 2] for index in range(0, len(digest), 2))
@@ -178,7 +235,7 @@ class ValidationDialog(QDialog):
         elif result.error:
             self._show_error(self._content_layout, result)
         elif not result.is_signed:
-            self._show_not_signed(self._content_layout)
+            self._show_not_signed(self._content_layout, result)
         else:
             self._show_signatures(self._content_layout, result)
 
@@ -295,7 +352,11 @@ class ValidationDialog(QDialog):
         content.addWidget(card)
         content.addStretch(1)
 
-    def _show_not_signed(self, content: QVBoxLayout) -> None:
+    def _show_not_signed(
+        self,
+        content: QVBoxLayout,
+        result: ValidationResult | None = None,
+    ) -> None:
         self.state = "unsigned"
         content.addStretch(1)
 
@@ -330,6 +391,24 @@ class ValidationDialog(QDialog):
         card_layout.addWidget(hint)
 
         content.addWidget(card)
+
+        document_timestamps = list(result.document_timestamps) if result is not None else []
+        if document_timestamps:
+            heading = QLabel(_("Document timestamps"), self)
+            heading.setObjectName("sectionTitle")
+            heading.setWordWrap(True)
+            content.addWidget(heading)
+            container = QWidget(self)
+            container_layout = QVBoxLayout(container)
+            container_layout.setContentsMargins(0, 0, 0, 0)
+            container_layout.setSpacing(10)
+            for ts_info in document_timestamps:
+                ts_card = self._create_document_timestamp_card(ts_info)
+                self.document_timestamp_cards.append(ts_card)
+                container_layout.addWidget(ts_card)
+            self.cards_container = container
+            content.addWidget(container)
+
         content.addStretch(1)
 
     def _show_signatures(
@@ -340,12 +419,10 @@ class ValidationDialog(QDialog):
         self.state = "signatures"
 
         signatures = result.signatures
-        all_statuses_valid = bool(signatures) and all(
-            sig.status == SignatureStatus.VALID for sig in signatures
+        all_statuses_valid = (
+            all(sig.status == SignatureStatus.VALID for sig in signatures) if signatures else False
         )
-        success = all_statuses_valid and result.all_valid
-        if not signatures and result.all_valid:
-            success = True
+        success = bool(result.all_trusted) and (all_statuses_valid or not signatures)
         if success:
             icon_name = "check"
             icon_tone = "success"
@@ -706,7 +783,9 @@ class ValidationDialog(QDialog):
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(6)
 
-        label_text, icon_name, icon_tone, status_prop = _status_display(ts_info.status)
+        label_text, icon_name, icon_tone, status_prop = _document_timestamp_status_display(
+            ts_info.status
+        )
         header = QHBoxLayout()
         header.setSpacing(10)
         status_icon = IconLabel(

@@ -17,6 +17,7 @@ from typing import Any, Literal
 from asn1crypto import x509 as asn1_x509
 from cryptography import x509 as crypto_x509
 from cryptography.hazmat.primitives import serialization
+from loguru import logger
 from pyhanko.pdf_utils.reader import PdfFileReader
 from pyhanko.sign.validation.dss import DocumentSecurityStore
 from pyhanko.sign.validation.errors import NoDSSFoundError
@@ -29,6 +30,7 @@ from pdfsigner.core.certificate.trust_store import TrustStore
 from pdfsigner.core.validator.validator_types import SignatureStatus
 
 __all__ = [
+    "DSSParseError",
     "RevocationInfoUnavailableError",
     "ValidationPolicy",
     "build_validation_context",
@@ -55,6 +57,10 @@ class ValidationPolicy:
 
 class RevocationInfoUnavailableError(RuntimeError):
     """Raised when the policy requires revocation info that cannot be obtained."""
+
+
+class DSSParseError(RuntimeError):
+    """Raised when an embedded /DSS entry cannot be parsed safely."""
 
 
 def _to_asn1_certificate(cert: Any) -> asn1_x509.Certificate:
@@ -132,6 +138,8 @@ def build_validation_context(
     moment: datetime | None = None,
     trust_roots: list[Any] | None = None,
     extra_other_certs: Iterable[bytes] = (),
+    crls: Iterable[Any] | None = None,
+    ocsps: Iterable[Any] | None = None,
 ) -> ValidationContext:
     """Build a pyHanko validation context from explicit roots and DSS data.
 
@@ -143,11 +151,15 @@ def build_validation_context(
         moment: Optional timezone-aware validation time (point-in-time validation).
         trust_roots: Explicit roots overriding trust store/policy root selection.
         extra_other_certs: Optional DER-encoded certificates to add as intermediates.
+        crls: Optional explicit CRLs (bytes or asn1crypto objects).
+        ocsps: Optional explicit OCSP responses (bytes or asn1crypto objects).
 
     Raises:
         ValueError: On invalid policy/moment combinations or naive moment.
+        DSSParseError: When embedded DSS data cannot be parsed.
         RevocationInfoUnavailableError: When revocation checking is mandatory
-            (hard-fail/require), network fetching is disabled and no DSS exists.
+            (hard-fail/require), network fetching is disabled and effective
+            revocation information is unavailable.
     """
     policy = policy or ValidationPolicy()
 
@@ -178,6 +190,13 @@ def build_validation_context(
     other_certs = [_to_asn1_certificate(cert) for cert in extra_other_certs]
     kwargs["other_certs"] = other_certs
 
+    explicit_crls = list(crls or ())
+    explicit_ocsps = list(ocsps or ())
+    if explicit_crls:
+        kwargs["crls"] = explicit_crls
+    if explicit_ocsps:
+        kwargs["ocsps"] = explicit_ocsps
+
     dss: DocumentSecurityStore | None = None
     root = getattr(reader, "root", None)
     has_dss = False
@@ -191,10 +210,51 @@ def build_validation_context(
             dss = DocumentSecurityStore.read_dss(reader)
         except (NoDSSFoundError, KeyError):
             dss = None
+        except Exception as exc:
+            logger.warning(f"Could not parse embedded DSS: {exc}")
+            raise DSSParseError(f"Could not parse embedded DSS: {exc}") from exc
+
+    has_effective_revinfo = bool(explicit_crls or explicit_ocsps)
+    if dss is not None and not has_effective_revinfo:
+        try:
+            dss_crls = list(getattr(dss, "crls", []) or [])
+            dss_ocsps = list(getattr(dss, "ocsps", []) or [])
+            has_effective_revinfo = bool(dss_crls) or bool(dss_ocsps)
+        except Exception as exc:
+            logger.warning(f"Could not inspect embedded DSS revocation data: {exc}")
+            raise DSSParseError(f"Could not inspect embedded DSS revocation data: {exc}") from exc
+
+    if (
+        revocation_checking_policy.essential
+        and not policy.allow_network
+        and not has_effective_revinfo
+    ):
+        raise RevocationInfoUnavailableError(
+            "Revocation checking is required by policy "
+            f"({policy.revocation_mode}) but no revocation information is "
+            "available in the document DSS and network fetching is disabled"
+        )
+
+    if dss is not None:
+        try:
+            return dss.as_validation_context(kwargs, include_revinfo=True)
+        except ValueError as exc:
+            message = str(exc).lower()
+            if "revocation data is not optional" in message or (
+                "revocation" in message and "allow_fetching" in message
+            ):
+                raise RevocationInfoUnavailableError(
+                    "Revocation checking is required by policy "
+                    f"({policy.revocation_mode}) but no revocation information is "
+                    "available in the document DSS and network fetching is disabled"
+                ) from exc
+            logger.warning(f"Could not parse embedded DSS validation data: {exc}")
+            raise DSSParseError(f"Could not parse embedded DSS validation data: {exc}") from exc
+        except Exception as exc:
+            logger.warning(f"Could not parse embedded DSS validation data: {exc}")
+            raise DSSParseError(f"Could not parse embedded DSS validation data: {exc}") from exc
 
     try:
-        if dss is not None:
-            return dss.as_validation_context(kwargs, include_revinfo=True)
         return ValidationContext(**kwargs)
     except ValueError as exc:
         message = str(exc).lower()

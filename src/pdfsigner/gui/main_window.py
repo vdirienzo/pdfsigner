@@ -50,7 +50,10 @@ from pdfsigner.gui.dialogs.pin_dialog import ask_pin
 from pdfsigner.gui.dialogs.settings_dialog import SettingsDialog
 from pdfsigner.gui.dialogs.shortcuts_dialog import ShortcutsDialog
 from pdfsigner.gui.dialogs.signature_options_dialog import SignatureOptionsDialog
-from pdfsigner.gui.dialogs.validation_dialog import ValidationDialog
+from pdfsigner.gui.dialogs.validation_dialog import (
+    ValidationDialog,
+    signature_status_label,
+)
 from pdfsigner.gui.models import (
     CertificateChoice,
     ProgressInfo,
@@ -1063,21 +1066,17 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _validation_result_is_trusted(result: ValidationResult) -> bool:
         if result.signatures:
-            return bool(
-                result.all_trusted
-                or (
-                    result.all_valid
-                    and all(sig.status == SignatureStatus.VALID for sig in result.signatures)
-                )
-            )
+            return bool(result.all_trusted)
         return bool(result.all_trusted or result.all_valid)
 
     @staticmethod
     def _signature_status_summary(result: ValidationResult) -> str:
-        counts: dict[str, int] = {}
+        counts: dict[SignatureStatus, int] = {}
         for sig in result.signatures:
-            counts[sig.status.value] = counts.get(sig.status.value, 0) + 1
-        return ", ".join(f"{count} {status}" for status, count in counts.items())
+            counts[sig.status] = counts.get(sig.status, 0) + 1
+        return ", ".join(
+            f"{count} {signature_status_label(status)}" for status, count in counts.items()
+        )
 
     def _apply_validation_result(self, result: ValidationResult) -> None:
         self._validation_cache[result.file_path] = result

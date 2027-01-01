@@ -156,9 +156,7 @@ class TestAddCustomCa:
             store.add_custom_ca(cert_path)
         assert store.custom_count == 0
 
-    def test_rejects_missing_and_malformed_and_oversized(
-        self, ca_dir: Path, tmp_path: Path
-    ):
+    def test_rejects_missing_and_malformed_and_oversized(self, ca_dir: Path, tmp_path: Path):
         store = TrustStore(custom_ca_dir=ca_dir)
         with pytest.raises(FileNotFoundError):
             store.add_custom_ca(tmp_path / "missing.pem")
@@ -188,9 +186,10 @@ class TestAddCustomCa:
         store = TrustStore(custom_ca_dir=ca_dir)
         store.add_custom_ca(str(cert_path))
         assert store.is_trusted(root_cert)
-        assert store.get_issuer(root_cert) is not None or store.get_certificate_by_subject(
-            root_cert.subject.public_bytes()
-        ) is not None
+        assert (
+            store.get_issuer(root_cert) is not None
+            or store.get_certificate_by_subject(root_cert.subject.public_bytes()) is not None
+        )
 
 
 class TestAddTrustedCertificate:
@@ -326,9 +325,7 @@ class TestSystemRootsAndTrustRoots:
         custom_only = store.get_trust_roots(include_system=False)
         assert [_fingerprint(c) for c in custom_only] == [_fingerprint(custom_cert)]
 
-    def test_get_trust_roots_never_raises_without_system_bundle(
-        self, ca_dir: Path, tmp_path: Path
-    ):
+    def test_get_trust_roots_never_raises_without_system_bundle(self, ca_dir: Path, tmp_path: Path):
         store = TrustStore(custom_ca_dir=ca_dir)
         store._system_ca_paths = [tmp_path / "missing.pem"]
         assert store.get_trust_roots(include_system=True) == []
@@ -351,3 +348,43 @@ class TestLegacyCompatibility:
         assert isinstance(store.get_system_ca_paths, list)
         assert store.SYSTEM_CA_PATHS is not None
         assert store.trusted_count >= 1
+
+
+class TestSystemSubjectIndexPreservation:
+    def test_removing_custom_ca_restores_system_cert_subject_index(
+        self, ca_dir: Path, tmp_path: Path
+    ):
+        system_cert, system_key = _generate_cert("Shared Subject CA", ca=True)
+        bundle = _write_pem(system_cert, tmp_path / "bundle.pem")
+        store = TrustStore(custom_ca_dir=ca_dir)
+        store._system_ca_paths = [bundle]
+        store.load_system_cas()
+        subject_der = system_cert.subject.public_bytes()
+        assert store.get_certificate_by_subject(subject_der) is not None
+
+        custom_cert, custom_key = _generate_cert("Shared Subject CA", ca=True)
+        custom_file = _write_pem(custom_cert, tmp_path / "custom-same-subject.pem")
+        store.add_custom_ca(custom_file)
+        assert store.get_certificate_by_subject(subject_der).serial_number == (
+            custom_cert.serial_number
+        )  # type: ignore[union-attr]
+
+        # A leaf issued by the system CA must resolve its issuer after removal.
+        leaf_cert, _ = _generate_cert(
+            "Shared Subject Leaf",
+            issuer_cert=system_cert,
+            issuer_key=system_key,
+            ca=False,
+            self_signed=False,
+        )
+        fp = _fingerprint(custom_cert)
+        assert store.remove_custom_ca(fp) is True
+        restored = store.get_certificate_by_subject(subject_der)
+        assert restored is not None
+        assert restored.serial_number == system_cert.serial_number
+        issuer = store.get_issuer(leaf_cert)
+        assert issuer is not None
+        assert issuer.serial_number == system_cert.serial_number
+        assert store.is_trusted(system_cert) is True
+        # Custom key material should not remain in the trusted fingerprint map.
+        assert fp not in store._trusted_fingerprints

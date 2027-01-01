@@ -440,3 +440,34 @@ msgstr "{} signature(s) · {}"
 
 msgid "{}/{} valid and trusted signatures"
 msgstr "{}/{} signatures valides et approuvées"
+
+# Document timestamp and review status UI
+msgid "Needs review"
+msgstr "À vérifier"
+
+msgid "Unknown signature status"
+msgstr "Statut de signature inconnu"
+
+msgid "Document timestamps"
+msgstr "Horodatages du document"
+
+msgid "Valid & trusted timestamp"
+msgstr "Horodatage valide et approuvé"
+
+msgid "Intact, untrusted timestamp"
+msgstr "Intègre, horodatage non approuvé"
+
+msgid "Timestamp revoked"
+msgstr "Horodatage révoqué"
+
+msgid "Timestamp expired"
+msgstr "Horodatage expiré"
+
+msgid "Modified or invalid timestamp"
+msgstr "Horodatage modifié ou invalide"
+
+msgid "Timestamp validation indeterminate"
+msgstr "Validation de l'horodatage indéterminée"
+
+msgid "Unknown timestamp status"
+msgstr "Statut d'horodatage inconnu"

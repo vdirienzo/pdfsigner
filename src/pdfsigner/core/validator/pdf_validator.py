@@ -43,6 +43,7 @@ from pdfsigner.core.validator.signature_validation import (
     extract_page_number,
 )
 from pdfsigner.core.validator.validation_context import (
+    DSSParseError,
     RevocationInfoUnavailableError,
     ValidationPolicy,
     build_validation_context,
@@ -380,6 +381,17 @@ class PDFValidator:
                     ts_validation_context=vc_now,
                     key_usage_settings=_KEY_USAGE_SETTINGS,
                 )
+            except DSSParseError as exc:
+                return self._revocation_unavailable_info(
+                    field_name,
+                    sig,
+                    reader,
+                    pdf_path,
+                    str(exc),
+                    status=SignatureStatus.UNKNOWN,
+                    trust_problem="DSS_PARSE_ERROR",
+                    message_prefix="Embedded DSS could not be parsed",
+                )
             except RevocationInfoUnavailableError as exc:
                 return self._revocation_unavailable_info(
                     field_name, sig, reader, pdf_path, str(exc)
@@ -406,6 +418,17 @@ class PDFValidator:
                             key_usage_settings=_KEY_USAGE_SETTINGS,
                         )
                         validation_time = timestamp_time
+                    except DSSParseError as exc:
+                        return self._revocation_unavailable_info(
+                            field_name,
+                            sig,
+                            reader,
+                            pdf_path,
+                            str(exc),
+                            status=SignatureStatus.UNKNOWN,
+                            trust_problem="DSS_PARSE_ERROR",
+                            message_prefix="Embedded DSS could not be parsed",
+                        )
                     except RevocationInfoUnavailableError as exc:
                         return self._revocation_unavailable_info(
                             field_name, sig, reader, pdf_path, str(exc)
@@ -540,6 +563,10 @@ class PDFValidator:
         reader: PdfFileReader,
         pdf_path: Path,
         error: str,
+        *,
+        status: SignatureStatus = SignatureStatus.INDETERMINATE,
+        trust_problem: str | None = None,
+        message_prefix: str = "Revocation information unavailable",
     ) -> SignatureInfo:
         cert = getattr(sig, "signer_cert", None)
         signer_name = "Unknown"
@@ -561,7 +588,7 @@ class PDFValidator:
             except Exception as exc:
                 logger.debug(f"Could not extract certificate details: {exc}")
 
-        message = f"Revocation information unavailable: {error}"
+        message = f"{message_prefix}: {error}"
         signing_time = getattr(sig, "self_reported_timestamp", None)
         page_number = None
         ltv_info = None
@@ -579,7 +606,7 @@ class PDFValidator:
             certificate_serial=serial,
             certificate_valid_from=valid_from,
             certificate_valid_to=valid_to,
-            status=SignatureStatus.INDETERMINATE,
+            status=status,
             status_message=message,
             field_name=field_name,
             covers_whole_document=False,
@@ -593,7 +620,7 @@ class PDFValidator:
             trusted=False,
             integrity_ok=False,
             trust_anchor=None,
-            trust_problem=None,
+            trust_problem=trust_problem,
             revocation_source=None,
             timestamp_trusted=False,
             validation_time=datetime.now(UTC),
@@ -640,6 +667,21 @@ class PDFValidator:
                         status=status,
                         message=message,
                         validation_time=validation_time,
+                    )
+                )
+            except DSSParseError as exc:
+                results.append(
+                    DocumentTimestampValidation(
+                        field_name=field_name,
+                        signing_time=getattr(ts_sig, "self_reported_timestamp", None)
+                        if isinstance(getattr(ts_sig, "self_reported_timestamp", None), datetime)
+                        else None,
+                        valid=False,
+                        intact=False,
+                        trusted=False,
+                        status=SignatureStatus.UNKNOWN,
+                        message=f"Embedded DSS could not be parsed: {exc}",
+                        validation_time=now,
                     )
                 )
             except RevocationInfoUnavailableError as exc:

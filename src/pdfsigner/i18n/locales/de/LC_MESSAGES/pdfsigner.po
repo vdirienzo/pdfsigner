@@ -440,3 +440,34 @@ msgstr "{} Signatur(en) · {}"
 
 msgid "{}/{} valid and trusted signatures"
 msgstr "{}/{} gültige und vertrauenswürdige Signaturen"
+
+# Document timestamp and review status UI
+msgid "Needs review"
+msgstr "Prüfung erforderlich"
+
+msgid "Unknown signature status"
+msgstr "Unbekannter Signaturstatus"
+
+msgid "Document timestamps"
+msgstr "Dokumentzeitstempel"
+
+msgid "Valid & trusted timestamp"
+msgstr "Gültiger und vertrauenswürdiger Zeitstempel"
+
+msgid "Intact, untrusted timestamp"
+msgstr "Intakter, nicht vertrauenswürdiger Zeitstempel"
+
+msgid "Timestamp revoked"
+msgstr "Zeitstempel widerrufen"
+
+msgid "Timestamp expired"
+msgstr "Zeitstempel abgelaufen"
+
+msgid "Modified or invalid timestamp"
+msgstr "Geänderter oder ungültiger Zeitstempel"
+
+msgid "Timestamp validation indeterminate"
+msgstr "Zeitstempelvalidierung unbestimmt"
+
+msgid "Unknown timestamp status"
+msgstr "Unbekannter Zeitstempelstatus"

@@ -588,3 +588,34 @@ msgstr "{} firma(s) · {}"
 
 msgid "{}/{} valid and trusted signatures"
 msgstr "{}/{} firmas válidas y confiables"
+
+# Document timestamp and review status UI
+msgid "Needs review"
+msgstr "Requiere revisión"
+
+msgid "Unknown signature status"
+msgstr "Estado de firma desconocido"
+
+msgid "Document timestamps"
+msgstr "Sellos de tiempo del documento"
+
+msgid "Valid & trusted timestamp"
+msgstr "Sello de tiempo válido y confiable"
+
+msgid "Intact, untrusted timestamp"
+msgstr "Íntegro, sello de tiempo no confiable"
+
+msgid "Timestamp revoked"
+msgstr "Sello de tiempo revocado"
+
+msgid "Timestamp expired"
+msgstr "Sello de tiempo vencido"
+
+msgid "Modified or invalid timestamp"
+msgstr "Sello de tiempo modificado o inválido"
+
+msgid "Timestamp validation indeterminate"
+msgstr "Validación del sello de tiempo indeterminada"
+
+msgid "Unknown timestamp status"
+msgstr "Estado del sello de tiempo desconocido"
