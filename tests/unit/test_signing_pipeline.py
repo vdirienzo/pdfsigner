@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from cryptography.hazmat.primitives.serialization import Encoding
@@ -13,7 +14,10 @@ from pyhanko.pdf_utils.reader import PdfFileReader
 from pdfsigner.core.certificate.pkcs12_certificate import create_pkcs12_signer
 from pdfsigner.core.signer.batch_manager import BatchManager
 from pdfsigner.core.signer.pdf_signer import PDFSigner
-from pdfsigner.core.signer.signing_pipeline import extract_cert_chain
+from pdfsigner.core.signer.signing_pipeline import (
+    extract_cert_chain,
+    is_certificate_chain_complete,
+)
 from pdfsigner.exceptions import ConfigurationError
 from tests.fixtures.test_certificates import (
     DEFAULT_P12_PASSWORD,
@@ -74,6 +78,22 @@ def p12_chain_signer(tmp_path_factory):
         chain["leaf_key"],
         chain["leaf_cert"],
         cas=[chain["root_cert"], chain["intermediate_cert"]],
+        password=DEFAULT_P12_PASSWORD,
+    )
+    signer = create_pkcs12_signer(path, DEFAULT_P12_PASSWORD)
+    return signer, chain
+
+
+@pytest.fixture(scope="module")
+def p12_leaf_intermediate_signer(tmp_path_factory):
+    directory = tmp_path_factory.mktemp("p12_leaf_intermediate_signer")
+    chain = create_certificate_chain()
+    path = directory / "leaf_intermediate.p12"
+    create_pkcs12_file(
+        path,
+        chain["leaf_key"],
+        chain["leaf_cert"],
+        cas=[chain["intermediate_cert"]],
         password=DEFAULT_P12_PASSWORD,
     )
     signer = create_pkcs12_signer(path, DEFAULT_P12_PASSWORD)
@@ -241,15 +261,18 @@ class TestCertificateChainExtraction:
             [chain["leaf_cert"], chain["intermediate_cert"], chain["root_cert"]]
         )
 
-
-class TestLeafOnlyP12Warnings:
-    def test_leaf_only_p12_with_ltv_warns_and_succeeds(
-        self, sample_pdf: Path, tmp_path: Path, monkeypatch
+    def test_leaf_intermediate_without_root_embeds_available_chain_with_warning(
+        self, sample_pdf: Path, p12_leaf_intermediate_signer, tmp_path: Path, monkeypatch
     ):
+        signer, chain = p12_leaf_intermediate_signer
         _patch_settings(monkeypatch, ltv_enabled=True, ltv_fail_open=True)
-        path, password = create_basic_pkcs12(tmp_path / "leaf_only.p12")
-        signer = create_pkcs12_signer(path, password)
-        output_path = tmp_path / "signed_leaf.pdf"
+        captured: list[list] = []
+
+        def fake_embed(self, pdf_path, cert_chain):
+            captured.append(cert_chain)
+
+        monkeypatch.setattr(PDFSigner, "_embed_ltv_info", fake_embed)
+        output_path = tmp_path / "signed_leaf_intermediate.pdf"
 
         result = PDFSigner(signer=signer).sign_pdf(
             sample_pdf,
@@ -259,18 +282,60 @@ class TestLeafOnlyP12Warnings:
 
         assert result.success is True, result.error
         assert output_path.exists()
+        assert len(captured) == 1
+        assert _certificate_ders(captured[0]) == _certificate_ders(
+            [chain["leaf_cert"], chain["intermediate_cert"]]
+        )
+        assert any("incomplete" in warning.lower() for warning in result.warnings)
+        assert any("chain" in warning.lower() for warning in result.warnings)
+
+    def test_non_x509_element_marks_chain_incomplete(self):
+        assert is_certificate_chain_complete([]) is False
+        assert is_certificate_chain_complete([MagicMock()]) is False
+
+
+class TestIncompleteChainLtvPolicy:
+    def test_leaf_only_attempts_embedding_and_succeeds_under_fail_open(
+        self, sample_pdf: Path, tmp_path: Path, monkeypatch
+    ):
+        _patch_settings(monkeypatch, ltv_enabled=True, ltv_fail_open=True)
+        path, password = create_basic_pkcs12(tmp_path / "leaf_only.p12")
+        signer = create_pkcs12_signer(path, password)
+        output_path = tmp_path / "signed_leaf.pdf"
+        captured: list[list] = []
+
+        def fake_embed(self, pdf_path, cert_chain):
+            captured.append(cert_chain)
+
+        monkeypatch.setattr(PDFSigner, "_embed_ltv_info", fake_embed)
+        result = PDFSigner(signer=signer).sign_pdf(
+            sample_pdf,
+            output_path=output_path,
+            embed_ltv=True,
+        )
+
+        assert result.success is True, result.error
+        assert output_path.exists()
+        assert len(captured) == 1
+        assert len(captured[0]) == 1
+        assert captured[0][0].public_bytes(Encoding.DER) == signer.signing_cert.dump()
         assert any(
             "ltv" in warning.lower() and "chain" in warning.lower() for warning in result.warnings
         )
 
-    def test_leaf_only_p12_with_ltv_fail_open_false_fails(
+    def test_leaf_only_attempts_embedding_then_fails_under_fail_closed(
         self, sample_pdf: Path, tmp_path: Path, monkeypatch
     ):
         _patch_settings(monkeypatch, ltv_enabled=True, ltv_fail_open=False)
         path, password = create_basic_pkcs12(tmp_path / "leaf_only.p12")
         signer = create_pkcs12_signer(path, password)
         output_path = tmp_path / "signed_leaf.pdf"
+        captured: list[list] = []
 
+        def fake_embed(self, pdf_path, cert_chain):
+            captured.append(cert_chain)
+
+        monkeypatch.setattr(PDFSigner, "_embed_ltv_info", fake_embed)
         result = PDFSigner(signer=signer).sign_pdf(
             sample_pdf,
             output_path=output_path,
@@ -280,7 +345,64 @@ class TestLeafOnlyP12Warnings:
         assert result.success is False
         assert result.output_path is None
         assert not output_path.exists()
+        assert len(captured) == 1
         assert any(
             "ltv" in warning.lower() and "chain" in warning.lower() for warning in result.warnings
         )
         assert "ltv" in (result.error or "").lower() or "chain" in (result.error or "").lower()
+
+    @pytest.mark.parametrize("fail_open", [True, False])
+    def test_leaf_only_embedding_error_respects_fail_open(
+        self, sample_pdf: Path, tmp_path: Path, monkeypatch, fail_open: bool
+    ):
+        _patch_settings(monkeypatch, ltv_enabled=True, ltv_fail_open=fail_open)
+        path, password = create_basic_pkcs12(tmp_path / "leaf_only.p12")
+        signer = create_pkcs12_signer(path, password)
+        output_path = tmp_path / "signed_leaf.pdf"
+        attempts: list[list] = []
+
+        def failing_embed(self, pdf_path, cert_chain):
+            attempts.append(cert_chain)
+            raise RuntimeError("simulated DSS failure")
+
+        monkeypatch.setattr(PDFSigner, "_embed_ltv_info", failing_embed)
+        result = PDFSigner(signer=signer).sign_pdf(
+            sample_pdf,
+            output_path=output_path,
+            embed_ltv=True,
+        )
+
+        assert len(attempts) == 1
+        if fail_open:
+            assert result.success is True, result.error
+            assert output_path.exists()
+            assert any("embedding failed" in warning.lower() for warning in result.warnings)
+        else:
+            assert result.success is False
+            assert result.output_path is None
+            assert not output_path.exists()
+            assert "simulated dss failure" in (result.error or "").lower()
+
+    def test_empty_chain_skips_dss_embedding(
+        self, sample_pdf: Path, p12_signer, tmp_path: Path, monkeypatch
+    ):
+        _patch_settings(monkeypatch, ltv_enabled=True, ltv_fail_open=True)
+        output_path = tmp_path / "signed_empty_chain.pdf"
+        captured: list[list] = []
+
+        monkeypatch.setattr(PDFSigner, "_extract_cert_chain", lambda self, signer: [])
+        monkeypatch.setattr(
+            PDFSigner,
+            "_embed_ltv_info",
+            lambda self, pdf_path, cert_chain: captured.append(cert_chain),
+        )
+        result = PDFSigner(signer=p12_signer).sign_pdf(
+            sample_pdf,
+            output_path=output_path,
+            embed_ltv=True,
+        )
+
+        assert result.success is True, result.error
+        assert output_path.exists()
+        assert captured == []
+        assert any("no certificate chain" in warning.lower() for warning in result.warnings)

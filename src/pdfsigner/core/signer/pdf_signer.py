@@ -43,6 +43,7 @@ from pdfsigner.exceptions import (
     ConfigurationError,
     PDFCorruptedError,
     PDFProtectedError,
+    SigningError,
 )
 
 
@@ -126,7 +127,6 @@ class PDFSigner:
         self.nss_handler = nss_handler
         self.lta_handler = lta_handler
         self.signer = signer
-        self._injected_signer = signer
         self._signer: signers.Signer | None = None
         self._remote_signer = None  # Set by create_remote()
         self._dss_manager: DSSManager | None = None
@@ -164,8 +164,8 @@ class PDFSigner:
 
     def _create_signer(self, cert_id: bytes | None = None) -> signers.Signer:
         """Return the injected signer or create one from the PKCS#11 token."""
-        if self._injected_signer is not None:
-            return self._injected_signer
+        if self.signer is not None:
+            return self.signer
         if self.nss_handler is None:
             raise ConfigurationError("PDFSigner requires an NSS handler or an injected signer")
         from pyhanko.sign.pkcs11 import PKCS11Signer
@@ -413,23 +413,28 @@ class PDFSigner:
                 ltv_fail_open = bool(getattr(settings, "ltv_fail_open", True))
                 try:
                     cert_chain = self._extract_cert_chain(signer)
-                    chain_warning = None
                     if not cert_chain:
-                        chain_warning = "LTV skipped: no certificate chain available"
-                    elif not is_certificate_chain_complete(cert_chain):
-                        chain_warning = (
-                            "LTV incomplete: certificate chain is missing issuer "
-                            "or root certificates"
-                        )
-
-                    if chain_warning is not None:
-                        warnings.append(chain_warning)
-                        logger.warning(chain_warning)
+                        message = "LTV skipped: no certificate chain available"
+                        warnings.append(message)
+                        logger.warning(message)
                         if not ltv_fail_open:
-                            raise RuntimeError(chain_warning)
+                            raise SigningError(message)
                     else:
+                        incomplete_message = None
+                        if not is_certificate_chain_complete(cert_chain):
+                            incomplete_message = (
+                                "LTV warning: incomplete certificate chain "
+                                "(missing issuer or root certificates); "
+                                "embedding available certificates"
+                            )
+                            warnings.append(incomplete_message)
+                            logger.warning(incomplete_message)
+
                         self._embed_ltv_info(temp_output, cert_chain)
                         logger.info("LTV validation info embedded successfully")
+
+                        if incomplete_message is not None and not ltv_fail_open:
+                            raise SigningError(incomplete_message)
                 except Exception as e:
                     if ltv_fail_open:
                         message = f"LTV embedding failed (continuing): {e}"

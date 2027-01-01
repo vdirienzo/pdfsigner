@@ -196,12 +196,10 @@ def _certificate_der(cert_ref) -> bytes:
 
 def _order_cert_chain(certs: list) -> list:
     """Deduplicate certificates by DER and order them leaf -> issuer -> root."""
-    from cryptography.hazmat.primitives.serialization import Encoding
-
     seen: set[bytes] = set()
     unique = []
     for cert in certs:
-        der = cert.public_bytes(Encoding.DER)
+        der = _certificate_der(cert)
         if der in seen:
             continue
         seen.add(der)
@@ -246,15 +244,14 @@ def is_certificate_chain_complete(cert_chain: list) -> bool:
 
     A leaf-only bundle has no issuer/root certificate available and is treated
     as incomplete for LTV purposes even when the leaf is self-signed.
-    Non-X.509 placeholders cannot be inspected and are treated as complete so
-    callers still attempt the normal LTV path.
+    Non-X.509 placeholders cannot be inspected and are treated as incomplete.
     """
     from cryptography import x509
 
     if not cert_chain:
         return False
     if not all(isinstance(cert, x509.Certificate) for cert in cert_chain):
-        return True
+        return False
     if len(cert_chain) < 2:
         return False
     try:

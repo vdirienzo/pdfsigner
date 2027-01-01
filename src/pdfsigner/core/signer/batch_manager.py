@@ -109,7 +109,6 @@ class BatchManager:
         self.nss_handler = nss_handler
         self.lta_handler = lta_handler
         self.signer = signer
-        self._injected_signer = signer
         self._cancelled = threading.Event()
         self._signer: PDFSigner | None = None
 
@@ -119,7 +118,7 @@ class BatchManager:
             self._signer = PDFSigner(
                 self.nss_handler,
                 self.lta_handler,
-                signer=self._injected_signer,
+                signer=self.signer,
             )
         return self._signer
 
