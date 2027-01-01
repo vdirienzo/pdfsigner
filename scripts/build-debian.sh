@@ -140,6 +140,8 @@ def parse_ldd(path: pathlib.Path) -> None:
             continue
         if not target.startswith("/"):
             continue
+        if not target.startswith(bundle_prefix):
+            system_libs.add(target)
         real = os.path.realpath(target)
         if not real.startswith(bundle_prefix):
             system_libs.add(real)
@@ -160,19 +162,40 @@ if missing:
     print("error: bundle references missing libraries: " + ", ".join(sorted(missing)), file=sys.stderr)
     sys.exit(1)
 
+
+def path_variants(path: str) -> list[str]:
+    """Try merged-usr and unmerged-usr spellings for a system library."""
+    variants = [path, os.path.realpath(path)]
+    for candidate in list(variants):
+        if candidate.startswith("/usr/"):
+            variants.append(candidate[4:])
+        elif candidate.startswith(("/lib/", "/lib64/", "/bin/", "/sbin/")):
+            variants.append("/usr" + candidate)
+    return list(dict.fromkeys(variants))
+
+
+def owning_packages(path: str) -> set[str]:
+    for candidate in path_variants(path):
+        result = subprocess.run(["dpkg", "-S", candidate], capture_output=True, text=True)
+        if result.returncode != 0:
+            continue
+        owners: set[str] = set()
+        for line in result.stdout.splitlines():
+            if line.startswith("diversion") or ":" not in line:
+                continue
+            owners.add(line.split(":", 1)[0].strip())
+        if owners:
+            return owners
+    return set()
+
+
 packages: set[str] = set()
 for lib in sorted(system_libs):
-    result = subprocess.run(["dpkg", "-S", lib], capture_output=True, text=True)
-    if result.returncode != 0:
+    owners = owning_packages(lib)
+    if not owners:
         unowned.add(lib)
         continue
-    for line in result.stdout.splitlines():
-        if line.startswith("diversion"):
-            continue
-        if ":" in line:
-            package = line.split(":", 1)[0].strip()
-            if package:
-                packages.add(package)
+    packages.update(owners)
 
 if unowned:
     print("error: no Debian package owns libraries: " + ", ".join(sorted(unowned)), file=sys.stderr)
