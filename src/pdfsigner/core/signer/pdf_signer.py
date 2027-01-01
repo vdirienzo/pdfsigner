@@ -294,22 +294,13 @@ class PDFSigner:
             overwrite = configured_overwrite if isinstance(configured_overwrite, bool) else False
 
         explicit_output = output_path is not None
+        final_path: Path | None = None
         if explicit_output:
             final_path = Path(output_path)  # type: ignore[arg-type]
             if self._same_path(final_path, input_path):
                 raise ValueError("Output path must be different from input path")
             if not overwrite and (final_path.exists() or final_path.is_symlink()):
                 raise FileExistsError(f"Output file already exists: {final_path}")
-        else:
-            suffix = getattr(settings, "output_suffix", "_signed")
-            if not isinstance(suffix, str) or not suffix:
-                suffix = "_signed"
-            final_path = reserve_output_path(
-                input_path,
-                suffix,
-                overwrite=overwrite,
-                reserved=reserved,
-            )
 
         logger.info(f"Signing: {input_path.name}")
 
@@ -320,7 +311,19 @@ class PDFSigner:
         auto_output = not explicit_output
 
         try:
-            temp_output = make_temp_output_path(final_path)
+            if final_path is None:
+                suffix = getattr(settings, "output_suffix", "_signed")
+                if not isinstance(suffix, str) or not suffix:
+                    suffix = "_signed"
+                final_path = reserve_output_path(
+                    input_path,
+                    suffix,
+                    overwrite=overwrite,
+                    reserved=reserved,
+                )
+            target_path = final_path
+
+            temp_output = make_temp_output_path(target_path)
             open_flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
             if hasattr(os, "O_NOFOLLOW"):
                 open_flags |= os.O_NOFOLLOW
@@ -425,26 +428,35 @@ class PDFSigner:
                         raise
 
             # Commit is the only operation that touches the final path.
-            commit_output(temp_output, final_path)
+            if (
+                explicit_output
+                and not overwrite
+                and (target_path.exists() or target_path.is_symlink())
+            ):
+                raise FileExistsError(f"Output file already exists: {target_path}")
+            commit_output(temp_output, target_path)
             committed = True
             temp_output = None
 
-            logger.info(f"PDF signed successfully: {final_path.name}")
+            logger.info(f"PDF signed successfully: {target_path.name}")
 
-            self._log_signing_success(
-                signer,
-                signer_name,
-                input_path,
-                final_path,
-                template_override,
-                reason,
-                location,
-            )
+            try:
+                self._log_signing_success(
+                    signer,
+                    signer_name,
+                    input_path,
+                    target_path,
+                    template_override,
+                    reason,
+                    location,
+                )
+            except Exception as audit_error:
+                logger.warning(f"Could not record signing success audit event: {audit_error}")
 
             return SigningResult(
                 success=True,
                 input_path=input_path,
-                output_path=final_path,
+                output_path=target_path,
                 signed_at=datetime.now(UTC),
             )
 
@@ -478,5 +490,5 @@ class PDFSigner:
                     temp_output.unlink(missing_ok=True)
                 except OSError as cleanup_error:
                     logger.warning(f"Could not remove temporary output: {cleanup_error}")
-            if auto_output and not committed:
+            if auto_output and not committed and final_path is not None:
                 release_output_path(final_path)

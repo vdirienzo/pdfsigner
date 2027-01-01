@@ -577,3 +577,49 @@ class TestArchiveTimestampAtomicity:
         assert output_path.exists()
         assert not list(tmp_path.glob(".*.tmp.*"))
         mock_stamper.timestamp_pdf.assert_called_once()
+
+    def test_base_exception_cleans_temp_and_preserves_destination(self, tmp_path: Path):
+        pdf_path = tmp_path / "signed.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4 input")
+        output_path = tmp_path / "signed_lta.pdf"
+        output_path.write_bytes(b"previous timestamped copy")
+        manager = ArchiveTimestampManager(tsa_urls=["https://tsa.example.com"], timeout=5)
+
+        mock_stamper = Mock()
+        mock_stamper.timestamp_pdf.side_effect = KeyboardInterrupt()
+        with (
+            patch(
+                "pdfsigner.core.signer.archive_ts_manager.PdfTimeStamper",
+                return_value=mock_stamper,
+            ),
+            patch("pdfsigner.core.signer.archive_ts_manager.IncrementalPdfFileWriter"),
+            patch("pdfsigner.core.signer.archive_ts_manager.PdfFileReader"),
+        ):
+            with pytest.raises(KeyboardInterrupt):
+                manager.add_archive_timestamp(pdf_path, output_path)
+
+        assert output_path.read_bytes() == b"previous timestamped copy"
+        assert not list(tmp_path.glob(".*.tmp.*"))
+
+    def test_success_preserves_existing_destination_mode(self, tmp_path: Path):
+        pdf_path = tmp_path / "signed.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4 input")
+        output_path = tmp_path / "signed_lta.pdf"
+        output_path.write_bytes(b"old")
+        output_path.chmod(0o640)
+        manager = ArchiveTimestampManager(tsa_urls=["https://tsa.example.com"], timeout=5)
+
+        mock_stamper = Mock()
+        with (
+            patch(
+                "pdfsigner.core.signer.archive_ts_manager.PdfTimeStamper",
+                return_value=mock_stamper,
+            ),
+            patch("pdfsigner.core.signer.archive_ts_manager.IncrementalPdfFileWriter"),
+            patch("pdfsigner.core.signer.archive_ts_manager.PdfFileReader"),
+        ):
+            result = manager.add_archive_timestamp(pdf_path, output_path)
+
+        assert result == output_path
+        assert (output_path.stat().st_mode & 0o777) == 0o640
+        assert not list(tmp_path.glob(".*.tmp.*"))

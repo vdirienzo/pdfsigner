@@ -75,6 +75,16 @@ class ArchiveTimestampManager:
 
         output = output_path or pdf_path
 
+        import os
+        import stat
+        import tempfile
+
+        existing_mode: int | None = None
+        try:
+            existing_mode = stat.S_IMODE(os.stat(output).st_mode)
+        except OSError:
+            existing_mode = None
+
         # Try each TSA in order until one succeeds
         last_error: Exception | None = None
 
@@ -83,45 +93,52 @@ class ArchiveTimestampManager:
             try:
                 logger.debug(f"Attempting archive timestamp with {timestamper.url}")
 
-                pdf_timestamper = PdfTimeStamper(timestamper)
-
                 # Write to a sibling temporary file; never truncate the
                 # destination before the timestamped PDF is complete.
-                import os
-                import tempfile
-
-                temp_fd, temp_name = tempfile.mkstemp(
-                    dir=output.parent,
-                    prefix=f".{output.name}.tmp.",
-                )
-                os.close(temp_fd)
+                try:
+                    temp_fd, temp_name = tempfile.mkstemp(
+                        dir=output.parent,
+                        prefix=f".{output.name}.tmp.",
+                    )
+                    os.close(temp_fd)
+                except OSError:
+                    logger.error(
+                        f"Could not create temporary file for archive timestamp in {output.parent}"
+                    )
+                    raise
                 temp_path = Path(temp_name)
 
-                # Read and timestamp the PDF
+                # Local I/O errors opening the files propagate as OSError; TSA
+                # failures (including network OSError subclasses) are retried.
                 with open(pdf_path, "rb") as inf:
                     with open(temp_path, "wb") as outf:
-                        reader = PdfFileReader(inf, strict=False)
-                        writer = IncrementalPdfFileWriter(outf, reader)
+                        try:
+                            pdf_timestamper = PdfTimeStamper(timestamper)
+                            reader = PdfFileReader(inf, strict=False)
+                            writer = IncrementalPdfFileWriter(outf, reader)
 
-                        pdf_timestamper.timestamp_pdf(
-                            writer,
-                            # md_algorithm='sha256'  # Optional: specify hash algorithm
-                        )
+                            pdf_timestamper.timestamp_pdf(
+                                writer,
+                                # md_algorithm='sha256'  # Optional hash algorithm
+                            )
+                        except Exception as e:
+                            logger.warning(f"TSA {timestamper.url} failed: {e}")
+                            last_error = e
+                            continue
 
+                if existing_mode is not None:
+                    os.chmod(temp_path, existing_mode)
                 os.replace(temp_path, output)
                 temp_path = None
                 logger.info(f"Archive timestamp added using {timestamper.url}")
                 return output
 
-            except Exception as e:
-                logger.warning(f"TSA {timestamper.url} failed: {e}")
-                last_error = e
+            finally:
                 if temp_path is not None:
                     try:
                         temp_path.unlink(missing_ok=True)
                     except OSError:
                         logger.warning(f"Could not remove temp file: {temp_path}")
-                continue
 
         # All TSAs failed
         error_msg = "All TSA servers failed"

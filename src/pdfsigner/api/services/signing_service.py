@@ -71,7 +71,7 @@ class SigningService:
             Job ID (UUID)
         """
         job_id = str(uuid.uuid4())
-        output_path = self._generate_output_path(input_path)
+        output_path = self._generate_output_path(input_path, filename=filename)
 
         job = SigningJob(
             job_id=job_id,
@@ -250,18 +250,26 @@ class SigningService:
 
         return cleaned
 
-    def _generate_output_path(self, input_path: Path) -> Path:
+    def _generate_output_path(self, input_path: Path, filename: str | None = None) -> Path:
         """
         Generate a collision-safe output path for signed PDF.
 
-        Uses the configured output suffix and never returns an existing path.
-        The API always uses overwrite=False.
+        When the sanitized original filename is provided, the output name is
+        derived from it (not from the temporary upload name). The configured
+        suffix and collision numbering are preserved. The API always uses
+        overwrite=False.
         """
         settings = get_settings()
         suffix = getattr(settings, "output_suffix", "_signed")
         if not isinstance(suffix, str) or not suffix:
             suffix = "_signed"
-        return resolve_output_path(Path(input_path), suffix, overwrite=False)
+        input_path = Path(input_path)
+        source = input_path
+        if filename:
+            safe_name = Path(filename).name
+            if safe_name:
+                source = input_path.parent / safe_name
+        return resolve_output_path(source, suffix, overwrite=False)
 
     def _determine_pades_level(self, request: SignRequest) -> str:
         """

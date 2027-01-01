@@ -886,7 +886,7 @@ async def test_signing_service_background_forces_overwrite_false(tmp_path: Path,
         service._jobs.pop(job_id, None)
 
     assert captured["overwrite"] is False
-    assert captured["output_path"] == tmp_path / "input_signed.pdf"
+    assert captured["output_path"] == tmp_path / "document_signed.pdf"
     assert service is not None
 
 
@@ -917,3 +917,60 @@ async def test_download_signed_pdf_uses_actual_output_filename(
     assert response.status_code == status.HTTP_200_OK
     disposition = unquote(response.headers.get("content-disposition", ""))
     assert "document_signed (2).pdf" in disposition
+
+
+async def test_output_and_download_name_derived_from_original_filename(
+    client, auth_headers, sample_pdf, tmp_path: Path, monkeypatch
+):
+    import io
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from starlette.datastructures import UploadFile
+
+    from pdfsigner.api.services.signing_service import get_signing_service
+    from pdfsigner.api.services.upload_handler import validate_and_save_upload
+
+    monkeypatch.setattr(
+        "pdfsigner.api.services.upload_handler.get_api_settings",
+        lambda: SimpleNamespace(max_upload_size_mb=50, temp_dir=tmp_path),
+    )
+    monkeypatch.setattr(
+        "pdfsigner.api.services.signing_service.get_settings",
+        lambda: SimpleNamespace(output_suffix="_signed"),
+    )
+
+    upload = UploadFile(filename="../../Quarterly Report.pdf", file=io.BytesIO(sample_pdf))
+    safe_name, temp_path = await validate_and_save_upload(upload, "testuser")
+    assert temp_path.name.startswith("upload_testuser_")
+    assert "testuser" not in safe_name
+
+    base_output = tmp_path / f"{Path(safe_name).stem}_signed.pdf"
+    base_output.write_bytes(b"existing signed output")
+
+    service = get_signing_service()
+    job_id = service.create_job(safe_name, temp_path, "testuser")
+    job = service.get_job(job_id)
+    assert job is not None
+    expected_output = tmp_path / f"{Path(safe_name).stem}_signed (2).pdf"
+    assert job.output_path == expected_output
+    assert "upload_" not in job.output_path.name
+    assert "testuser" not in job.output_path.name
+    assert temp_path.name not in job.output_path.name
+
+    job.output_path.write_bytes(b"%PDF-1.4 signed")
+    job.status = "completed"
+    job.completed_at = datetime.now(UTC)
+    try:
+        response = await client.get(f"/api/v1/sign/{job_id}/download", headers=auth_headers)
+    finally:
+        service._jobs.pop(job_id, None)
+        temp_path.unlink(missing_ok=True)
+        job.output_path.unlink(missing_ok=True)
+        base_output.unlink(missing_ok=True)
+
+    assert response.status_code == status.HTTP_200_OK
+    disposition = unquote(response.headers.get("content-disposition", ""))
+    assert expected_output.name in disposition
+    assert "upload_" not in disposition
+    assert "testuser" not in disposition

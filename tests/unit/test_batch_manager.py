@@ -481,3 +481,33 @@ class TestBatchSafeOutputs:
         assert all(path.read_bytes() == b"signed copy" for path in outputs)
         assert not list(temp_dir.glob(".*.tmp.*"))
         assert pdf.read_bytes() == b"%PDF-1.4 original"
+
+    def test_batch_continues_when_signer_raises_per_file(self, temp_dir: Path):
+        manager = BatchManager(MagicMock())
+        pdf1 = temp_dir / "first.pdf"
+        pdf2 = temp_dir / "second.pdf"
+        pdf1.write_bytes(b"%PDF-1.4")
+        pdf2.write_bytes(b"%PDF-1.4")
+
+        with patch.object(manager, "_get_signer") as mock_get_signer:
+            mock_signer = MagicMock()
+            mock_signer.sign_pdf.side_effect = [
+                PermissionError("Permission denied"),
+                SigningResult(
+                    success=True,
+                    input_path=pdf2,
+                    output_path=temp_dir / "second_signed.pdf",
+                ),
+            ]
+            mock_get_signer.return_value = mock_signer
+
+            result = manager.sign_batch([pdf1, pdf2])
+
+        assert result.total == 2
+        assert result.successful == 1
+        assert result.failed == 1
+        assert result.results[0].success is False
+        assert result.results[0].input_path == pdf1
+        assert "Permission denied" in (result.results[0].error or "")
+        assert result.results[1].success is True
+        assert result.results[1].input_path == pdf2

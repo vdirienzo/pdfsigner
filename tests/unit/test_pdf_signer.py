@@ -1188,3 +1188,87 @@ class TestPDFSignerAtomicOutput:
         (sample_pdf.parent / "test_signed.pdf").write_bytes(b"old")
 
         assert signer._get_output_path(sample_pdf) == sample_pdf.parent / "test_signed (2).pdf"
+
+    def test_success_audit_log_failure_still_returns_success(
+        self, mock_nss_handler, sample_pdf: Path, monkeypatch
+    ):
+        signer = PDFSigner(mock_nss_handler)
+        self._patch_flow(
+            monkeypatch,
+            signer,
+            sample_pdf,
+            self._write_execute(b"signed content"),
+        )
+
+        def fail_audit(*args, **kwargs):
+            raise RuntimeError("audit storage unavailable")
+
+        monkeypatch.setattr(signer, "_log_signing_success", fail_audit)
+        result = signer.sign_pdf(sample_pdf, embed_ltv=False)
+
+        assert result.success is True
+        assert result.output_path is not None
+        assert result.output_path.read_bytes() == b"signed content"
+        assert not list(sample_pdf.parent.glob(".*.tmp.*"))
+
+    def test_auto_output_missing_parent_returns_failure(
+        self, mock_nss_handler, sample_pdf: Path, tmp_path: Path, monkeypatch
+    ):
+        signer = PDFSigner(mock_nss_handler)
+        self._patch_flow(
+            monkeypatch,
+            signer,
+            sample_pdf,
+            self._write_execute(b"never"),
+        )
+        missing = tmp_path / "missing_dir" / "document.pdf"
+
+        result = signer.sign_pdf(missing, embed_ltv=False)
+
+        assert result.success is False
+        assert result.output_path is None
+        assert result.error
+        assert not missing.parent.exists()
+
+    def test_auto_output_readonly_parent_returns_failure(
+        self, mock_nss_handler, sample_pdf: Path, monkeypatch
+    ):
+        import os
+
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            pytest.skip("root bypasses directory permissions")
+        signer = PDFSigner(mock_nss_handler)
+        self._patch_flow(
+            monkeypatch,
+            signer,
+            sample_pdf,
+            self._write_execute(b"never"),
+        )
+        sample_pdf.parent.chmod(0o500)
+        try:
+            result = signer.sign_pdf(sample_pdf, embed_ltv=False)
+        finally:
+            sample_pdf.parent.chmod(0o700)
+
+        assert result.success is False
+        assert result.output_path is None
+        assert "permission" in (result.error or "").lower()
+        assert not (sample_pdf.parent / "test_signed.pdf").exists()
+
+    def test_explicit_output_race_does_not_clobber_foreign_file(
+        self, mock_nss_handler, sample_pdf: Path, monkeypatch
+    ):
+        signer = PDFSigner(mock_nss_handler)
+        final = sample_pdf.parent / "target.pdf"
+
+        def racing_execute(pdf_to_sign, output_path, *args, **kwargs):
+            Path(output_path).write_bytes(b"new signed")
+            final.write_bytes(b"foreign appeared during signing")
+
+        self._patch_flow(monkeypatch, signer, sample_pdf, racing_execute)
+        result = signer.sign_pdf(sample_pdf, output_path=final, embed_ltv=False)
+
+        assert result.success is False
+        assert "already exists" in (result.error or "")
+        assert final.read_bytes() == b"foreign appeared during signing"
+        assert not list(sample_pdf.parent.glob(".*.tmp.*"))

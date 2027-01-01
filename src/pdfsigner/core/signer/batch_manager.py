@@ -183,18 +183,27 @@ class BatchManager:
                 )
                 progress_callback(progress)
 
-            # Sign file
-            signing_result = signer.sign_pdf(
-                input_path=pdf_path,
-                appearance=appearance,
-                cert_id=cert_id,
-                template_override=template_override,
-                reason=reason,
-                location=location,
-                contact_info=contact_info,
-                overwrite=overwrite,
-                reserved=reserved,
-            )
+            # Sign file; a per-file exception must not abort the batch.
+            try:
+                signing_result = signer.sign_pdf(
+                    input_path=pdf_path,
+                    appearance=appearance,
+                    cert_id=cert_id,
+                    template_override=template_override,
+                    reason=reason,
+                    location=location,
+                    contact_info=contact_info,
+                    overwrite=overwrite,
+                    reserved=reserved,
+                )
+            except Exception as exc:
+                logger.warning(f"Error in {pdf_path.name}: {exc}")
+                signing_result = SigningResult(
+                    success=False,
+                    input_path=pdf_path,
+                    output_path=None,
+                    error=str(exc),
+                )
 
             result.results.append(signing_result)
 
