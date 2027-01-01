@@ -472,7 +472,13 @@ class TestBatchSafeOutputs:
         monkeypatch.setattr(
             PDFSigner,
             "_prepare_signing_context",
-            lambda self, input_path, cert_id: (MagicMock(signing_cert=None), None, "S", "O", 0),
+            lambda self, input_path, cert_id, password=None: (
+                MagicMock(signing_cert=None),
+                None,
+                "S",
+                "O",
+                0,
+            ),
         )
         monkeypatch.setattr(
             PDFSigner,

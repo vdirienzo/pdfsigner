@@ -19,6 +19,7 @@ from loguru import logger
 from PIL import Image
 
 from pdfsigner.config.settings import get_settings
+from pdfsigner.exceptions import SigningError
 
 if TYPE_CHECKING:
     from pdfsigner.core.signature.template import Template
@@ -346,6 +347,11 @@ def add_visual_stamps_to_pdf(
 
     doc = fitz.open(input_path)
     try:
+        if doc.needs_pass or doc.is_encrypted:
+            raise SigningError(
+                "Refusing to rewrite an encrypted PDF with visual stamps; "
+                "multi-page visual stamps are not supported for encrypted PDFs"
+            )
         for pos in stamp_positions:
             if pos.page < len(doc):
                 page = doc[pos.page]

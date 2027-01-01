@@ -101,7 +101,7 @@ def authenticate_reader(
 
     try:
         encrypted = reader.encrypted
-    except misc.PdfError as exc:
+    except (misc.PdfError, KeyError, ValueError) as exc:
         raise _protected_error(
             f"{subject} cannot be opened: unsupported security handler or "
             f"malformed encryption settings ({exc}); only standard password "
@@ -113,11 +113,11 @@ def authenticate_reader(
 
     try:
         auth_result = reader.decrypt(password or "")
-    except misc.PdfError as exc:
+    except (misc.PdfError, KeyError, ValueError) as exc:
         handler = None
         try:
             handler = getattr(reader, "security_handler", None)
-        except misc.PdfError:
+        except (misc.PdfError, KeyError, ValueError):
             handler = None
 
         if isinstance(handler, PubKeySecurityHandler):
@@ -188,3 +188,32 @@ def check_signing_permissions(
             "filling an existing signature field requires "
             "ALLOW_FORM_FILLING or ALLOW_ANNOTS_FORM_FILLING"
         )
+
+
+def count_regular_signatures(reader: PdfFileReader) -> int:
+    """Count embedded regular ``/Sig`` signatures using a reader.
+
+    The caller is responsible for authenticating encrypted readers with
+    :func:`authenticate_reader` before calling this helper. Document
+    timestamps (``/DocTimeStamp``) are not counted as regular signatures.
+    """
+    return len(list(reader.embedded_regular_signatures))
+
+
+def is_encrypted_pdf(pdf_path: Path | str) -> bool:
+    """Return whether a PDF declares ``/Encrypt`` encryption without modifying it.
+
+    This performs a read-only check and does not require (or attempt) password
+    authentication. It is safe to use before deciding whether an operation
+    would need to rewrite a decrypted copy of the document. Unreadable or
+    malformed files conservatively report ``False`` here; callers validating a
+    PDF surface those errors separately.
+    """
+    try:
+        with open(pdf_path, "rb") as stream:
+            reader = PdfFileReader(stream, strict=False)
+            if "/Encrypt" in reader.trailer:
+                return True
+            return bool(reader.encrypted)
+    except Exception:
+        return False

@@ -131,6 +131,7 @@ def create_signature_field_specs(
     existing_signature_count: int = 0,
     *,
     custom_position: CustomPosition | None = None,
+    password: str | None = None,
 ) -> list[SigFieldSpec]:
     """
     Creates visible signature field specifications.
@@ -164,6 +165,7 @@ def create_signature_field_specs(
         position_preference,
         existing_signature_count,
         custom_position=custom_position,
+        password=password,
     )
 
     if result.field_spec:
@@ -181,6 +183,7 @@ def create_signature_field_with_stamps(
     existing_signature_count: int = 0,
     *,
     custom_position: CustomPosition | None = None,
+    password: str | None = None,
 ) -> SignatureFieldResult:
     """
     Creates a signature field and positions for visual stamps on other pages.
@@ -209,7 +212,7 @@ def create_signature_field_with_stamps(
     field_spec = None
     visual_stamps: list[StampPosition] = []
 
-    with ContentAnalyzer(pdf_path) as analyzer:
+    with ContentAnalyzer(pdf_path, password=password) as analyzer:
         total_pages = analyzer.page_count
         pages_to_sign = get_pages_to_sign(total_pages, page_setting)
 

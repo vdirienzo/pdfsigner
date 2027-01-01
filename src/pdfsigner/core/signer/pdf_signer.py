@@ -17,6 +17,12 @@ from pyhanko.sign import signers
 from pdfsigner.config.settings import get_settings
 from pdfsigner.core.pdf_analyzer.page_geometry import CustomPosition
 from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
+from pdfsigner.core.pdf_security import (
+    authenticate_reader,
+    check_signing_permissions,
+    count_regular_signatures,
+    is_encrypted_pdf,
+)
 from pdfsigner.core.signer.archive_ts_manager import ArchiveTimestampManager
 from pdfsigner.core.signer.dss_manager import DSSManager
 from pdfsigner.core.signer.lta_handler import LTAHandler
@@ -38,7 +44,6 @@ from pdfsigner.core.signer.signing_pipeline import (
 )
 from pdfsigner.core.signer.stamp_builder import build_stamp_style, render_template_stamp
 from pdfsigner.core.token.nss_handler import NSSHandler
-from pdfsigner.core.validator.pdf_validator import PDFValidator
 from pdfsigner.exceptions import (
     ConfigurationError,
     PDFCorruptedError,
@@ -175,22 +180,27 @@ class PDFSigner:
             cert_id=cert_id,
         )
 
-    def _validate_pdf(self, pdf_path: Path) -> None:
-        """Validates that the PDF can be signed."""
+    def _validate_pdf(
+        self,
+        pdf_path: Path,
+        password: str | None = None,
+        *,
+        create_new_field: bool = True,
+    ) -> None:
+        """Validates that the PDF can be signed (including password/permissions)."""
         try:
             with open(pdf_path, "rb") as f:
                 reader = PdfFileReader(f, strict=False)
 
+                # Authenticate before touching document objects so unsupported
+                # security handlers surface as PDFProtectedError, not a
+                # generic corruption error.
+                auth_result = authenticate_reader(reader, password)
+                check_signing_permissions(auth_result, create_new_field=create_new_field)
+
                 # Verify it's not corrupted
                 if reader.root is None:
                     raise PDFCorruptedError(pdf_path.name)
-
-                # Verify permissions
-                if reader.security_handler is not None:
-                    # PDF is encrypted
-                    perms = reader.security_handler.permissions
-                    if perms is not None and not perms.can_modify:
-                        raise PDFProtectedError(pdf_path.name)
 
         except PDFCorruptedError:
             raise
@@ -249,12 +259,15 @@ class PDFSigner:
         self,
         input_path: Path,
         cert_id: bytes | None,
+        password: str | None = None,
     ) -> tuple[signers.Signer, object | None, str | None, str | None, int]:
         """Prepare signing context: signer, timestamper, and certificate info."""
-        self._validate_pdf(input_path)
+        self._validate_pdf(input_path, password)
 
-        validator = PDFValidator()
-        existing_sig_count = validator.get_signature_count(input_path)
+        with open(input_path, "rb") as f:
+            reader = PdfFileReader(f, strict=False)
+            authenticate_reader(reader, password)
+            existing_sig_count = count_regular_signatures(reader)
 
         signer = self._create_signer(cert_id)
 
@@ -302,6 +315,7 @@ class PDFSigner:
         embed_ltv: bool | None = None,
         overwrite: bool | None = None,
         reserved: set[str] | None = None,
+        password: str | None = None,
     ) -> SigningResult:
         """Signs a PDF with PAdES-LTV. Main public API."""
         input_path = Path(input_path)
@@ -352,7 +366,7 @@ class PDFSigner:
 
             # Phase 1: Prepare signing context
             signer, timestamper, signer_name, organization, existing_sig_count = (
-                self._prepare_signing_context(input_path, cert_id)
+                self._prepare_signing_context(input_path, cert_id, password=password)
             )
 
             # Phase 2: Create signature fields
@@ -373,6 +387,7 @@ class PDFSigner:
                 appearance.position_preference,
                 existing_signature_count=existing_sig_count,
                 custom_position=custom_position,
+                password=password,
             )
 
             # Phase 3: Preprocess PDF with visual stamps if multi-page
@@ -383,6 +398,7 @@ class PDFSigner:
                 signer_name,
                 appearance,
                 organization,
+                password=password,
             )
 
             # Phase 4: Execute signing into the sibling temp file
@@ -402,15 +418,23 @@ class PDFSigner:
                     reason=reason,
                     location=location,
                     contact_info=contact_info,
+                    password=password,
                 )
             finally:
                 if temp_pdf_path and temp_pdf_path.exists():
                     temp_pdf_path.unlink()
 
             # Phase 5: Embed LTV validation info (DSS) on the temp file
+            input_is_encrypted = is_encrypted_pdf(input_path)
             should_embed_ltv = embed_ltv if embed_ltv is not None else settings.ltv_enabled
-            if should_embed_ltv:
-                ltv_fail_open = bool(getattr(settings, "ltv_fail_open", True))
+            ltv_fail_open = bool(getattr(settings, "ltv_fail_open", True))
+            if should_embed_ltv and input_is_encrypted:
+                message = "LTV skipped: encrypted PDF"
+                warnings.append(message)
+                logger.warning(message)
+                if not ltv_fail_open:
+                    raise SigningError(message)
+            elif should_embed_ltv:
                 try:
                     cert_chain = self._extract_cert_chain(signer)
                     if not cert_chain:
@@ -445,7 +469,17 @@ class PDFSigner:
                         raise
 
             # Phase 6: Add archive timestamp (PAdES B-LTA) on the temp file
-            if settings.archive_ts_enabled and settings.archive_ts_auto:
+            archive_ts_requested = bool(
+                getattr(settings, "archive_ts_enabled", False)
+                and getattr(settings, "archive_ts_auto", False)
+            )
+            if archive_ts_requested and input_is_encrypted:
+                message = "Archive timestamp skipped: encrypted PDF"
+                warnings.append(message)
+                logger.warning(message)
+                if not ltv_fail_open:
+                    raise SigningError(message)
+            elif settings.archive_ts_enabled and settings.archive_ts_auto:
                 try:
                     # Build TSA URL list (primary first, then fallbacks)
                     tsa_urls = []
