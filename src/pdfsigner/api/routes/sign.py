@@ -204,7 +204,7 @@ async def download_signed_pdf(
     return FileResponse(
         path=str(job.output_path),
         media_type="application/pdf",
-        filename=job.filename.replace(".pdf", "_signed.pdf"),
+        filename=job.output_path.name,
     )
 
 

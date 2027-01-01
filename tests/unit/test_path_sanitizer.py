@@ -171,9 +171,10 @@ class TestSanitizeOutputSuffix:
         assert sanitize_output_suffix("-firmado") == "-firmado"
         assert sanitize_output_suffix("_v2") == "_v2"
 
-    def test_empty_suffix_passes(self):
-        """Empty suffix is valid."""
-        assert sanitize_output_suffix("") == ""
+    def test_empty_suffix_raises(self):
+        """Empty suffix is rejected for new values."""
+        with pytest.raises(PathTraversalError, match="Empty output suffix"):
+            sanitize_output_suffix("")
 
     def test_path_separator_raises(self):
         """Path separator in suffix should raise error."""

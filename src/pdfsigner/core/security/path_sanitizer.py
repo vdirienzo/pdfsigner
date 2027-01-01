@@ -180,7 +180,7 @@ def sanitize_output_suffix(suffix: str) -> str:
         PathTraversalError: If the suffix is invalid
     """
     if not suffix:
-        return ""
+        raise PathTraversalError("Empty output suffix not allowed")
 
     # Check for dangerous characters
     if "/" in suffix or "\\" in suffix:

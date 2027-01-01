@@ -384,3 +384,130 @@ class TestCreateBatchManager:
         assert isinstance(manager, BatchManager)
         assert manager.nss_handler == nss
         assert manager.lta_handler == lta
+
+
+class TestBatchSafeOutputs:
+    """Tests for overwrite/reserved propagation and unique batch outputs."""
+
+    def test_sign_batch_passes_overwrite_and_shared_reserved(self, temp_dir: Path):
+        manager = BatchManager(MagicMock())
+        pdf1 = temp_dir / "a.pdf"
+        pdf2 = temp_dir / "b.pdf"
+        pdf1.write_bytes(b"%PDF-1.4")
+        pdf2.write_bytes(b"%PDF-1.4")
+        captured: list[dict] = []
+
+        def fake_sign(input_path, **kwargs):
+            captured.append(kwargs)
+            return SigningResult(
+                success=True,
+                input_path=input_path,
+                output_path=temp_dir / "out.pdf",
+            )
+
+        with patch.object(manager, "_get_signer") as mock_get_signer:
+            mock_signer = MagicMock()
+            mock_signer.sign_pdf.side_effect = fake_sign
+            mock_get_signer.return_value = mock_signer
+
+            manager.sign_batch([pdf1, pdf2], overwrite=True)
+
+        assert len(captured) == 2
+        assert all(call["overwrite"] is True for call in captured)
+        assert captured[0]["reserved"] is captured[1]["reserved"]
+        assert isinstance(captured[0]["reserved"], set)
+
+    def test_batch_with_duplicate_input_and_preexisting_output_creates_unique_names(
+        self, temp_dir: Path, monkeypatch
+    ):
+        from types import SimpleNamespace
+
+        from pdfsigner.core.signer.pdf_signer import PDFSigner
+
+        pdf = temp_dir / "doc.pdf"
+        pdf.write_bytes(b"%PDF-1.4 original")
+        existing = temp_dir / "doc_signed.pdf"
+        existing.write_bytes(b"previous")
+
+        settings = SimpleNamespace(
+            output_suffix="_signed",
+            output_overwrite=False,
+            ltv_enabled=False,
+            ltv_fail_open=True,
+            ltv_ocsp_timeout=30,
+            ltv_crl_timeout=30,
+            ltv_prefer_ocsp=True,
+            archive_ts_enabled=False,
+            archive_ts_auto=False,
+            tsa_url="",
+            archive_ts_tsa_urls=[],
+            signature_template="",
+        )
+        monkeypatch.setattr("pdfsigner.core.signer.pdf_signer.get_settings", lambda: settings)
+        monkeypatch.setattr(
+            "pdfsigner.core.signer.signature_field.create_signature_field_with_stamps",
+            lambda *args, **kwargs: MagicMock(field_spec=None, visual_stamps=[]),
+        )
+        monkeypatch.setattr(
+            PDFSigner,
+            "_prepare_signing_context",
+            lambda self, input_path, cert_id: (MagicMock(signing_cert=None), None, "S", "O", 0),
+        )
+        monkeypatch.setattr(
+            PDFSigner,
+            "_preprocess_pdf_with_stamps",
+            lambda self, input_path, *args, **kwargs: (input_path, None),
+        )
+
+        def fake_execute(self, pdf_to_sign, output_path, *args, **kwargs):
+            Path(output_path).write_bytes(b"signed copy")
+
+        monkeypatch.setattr(PDFSigner, "_execute_signing", fake_execute)
+        monkeypatch.setattr(PDFSigner, "_log_signing_success", lambda self, *a, **k: None)
+        monkeypatch.setattr(PDFSigner, "_log_signing_failure", lambda self, *a, **k: None)
+
+        manager = BatchManager(MagicMock())
+        manager._signer = PDFSigner(MagicMock())
+        result = manager.sign_batch([pdf, pdf], overwrite=False)
+
+        assert result.successful == 2
+        assert result.failed == 0
+        outputs = [r.output_path for r in result.results]
+        assert outputs == [
+            temp_dir / "doc_signed (2).pdf",
+            temp_dir / "doc_signed (3).pdf",
+        ]
+        assert existing.read_bytes() == b"previous"
+        assert all(path.read_bytes() == b"signed copy" for path in outputs)
+        assert not list(temp_dir.glob(".*.tmp.*"))
+        assert pdf.read_bytes() == b"%PDF-1.4 original"
+
+    def test_batch_continues_when_signer_raises_per_file(self, temp_dir: Path):
+        manager = BatchManager(MagicMock())
+        pdf1 = temp_dir / "first.pdf"
+        pdf2 = temp_dir / "second.pdf"
+        pdf1.write_bytes(b"%PDF-1.4")
+        pdf2.write_bytes(b"%PDF-1.4")
+
+        with patch.object(manager, "_get_signer") as mock_get_signer:
+            mock_signer = MagicMock()
+            mock_signer.sign_pdf.side_effect = [
+                PermissionError("Permission denied"),
+                SigningResult(
+                    success=True,
+                    input_path=pdf2,
+                    output_path=temp_dir / "second_signed.pdf",
+                ),
+            ]
+            mock_get_signer.return_value = mock_signer
+
+            result = manager.sign_batch([pdf1, pdf2])
+
+        assert result.total == 2
+        assert result.successful == 1
+        assert result.failed == 1
+        assert result.results[0].success is False
+        assert result.results[0].input_path == pdf1
+        assert "Permission denied" in (result.results[0].error or "")
+        assert result.results[1].success is True
+        assert result.results[1].input_path == pdf2

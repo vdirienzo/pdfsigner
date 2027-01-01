@@ -12,8 +12,9 @@ Validators are defined in settings_validators.py.
 """
 
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
+from loguru import logger
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
@@ -38,6 +39,29 @@ from pdfsigner.config.settings_validators import (
     validate_signature_template as _validate_signature_template,
 )
 from pdfsigner.core.platform import get_log_dir, resolve_nss_db_path
+
+
+def _migrate_loaded_output_suffix(data: Any) -> Any:
+    """Migrate legacy empty output_suffix loaded from config/env to _signed."""
+    if isinstance(data, dict) and data.get("output_suffix") == "":
+        logger.warning("Empty output_suffix in configuration is deprecated; using '_signed'")
+        migrated = dict(data)
+        migrated["output_suffix"] = "_signed"
+        return migrated
+    return data
+
+
+class _MigratingSettingsSource:
+    """Wrap a pydantic-settings source to migrate legacy empty suffix values."""
+
+    def __init__(self, source: Any) -> None:
+        self._source = source
+
+    def __call__(self) -> dict[str, Any]:
+        return _migrate_loaded_output_suffix(self._source())
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._source, name)
 
 
 class Settings(
@@ -70,10 +94,12 @@ class Settings(
         # Priority: init > env > dotenv > toml > secrets
         return (
             init_settings,
-            env_settings,
-            dotenv_settings,
-            TomlConfigSettingsSource(
-                settings_cls, toml_file=resolve_config_file_path(TOML_CONFIG_PATH)
+            _MigratingSettingsSource(env_settings),
+            _MigratingSettingsSource(dotenv_settings),
+            _MigratingSettingsSource(
+                TomlConfigSettingsSource(
+                    settings_cls, toml_file=resolve_config_file_path(TOML_CONFIG_PATH)
+                )
             ),
             file_secret_settings,
         )
@@ -162,6 +188,10 @@ class Settings(
     output_suffix: str = Field(
         default="_signed",
         description="Suffix for signed files",
+    )
+    output_overwrite: bool = Field(
+        default=False,
+        description="Overwrite existing signed files instead of creating a unique name",
     )
 
     # --- Logging ---

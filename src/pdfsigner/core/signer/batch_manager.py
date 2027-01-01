@@ -130,6 +130,7 @@ class BatchManager:
         reason: str | None = None,
         location: str | None = None,
         contact_info: str | None = None,
+        overwrite: bool | None = None,
     ) -> BatchResult:
         """
         Signs a batch of PDFs.
@@ -143,6 +144,7 @@ class BatchManager:
             reason: Signature reason (e.g., "I approve this document")
             location: Signature location (e.g., "New York, NY")
             contact_info: Contact information (e.g., "email@company.com")
+            overwrite: Whether to replace existing outputs (None = setting default)
 
         Returns:
             Batch result with statistics and details
@@ -162,6 +164,7 @@ class BatchManager:
             return result
 
         signer = self._get_signer()
+        reserved: set[str] = set()
         logger.info(f"Starting signing of {total} file(s)")
 
         for i, pdf_path in enumerate(pdf_files):
@@ -180,16 +183,27 @@ class BatchManager:
                 )
                 progress_callback(progress)
 
-            # Sign file
-            signing_result = signer.sign_pdf(
-                input_path=pdf_path,
-                appearance=appearance,
-                cert_id=cert_id,
-                template_override=template_override,
-                reason=reason,
-                location=location,
-                contact_info=contact_info,
-            )
+            # Sign file; a per-file exception must not abort the batch.
+            try:
+                signing_result = signer.sign_pdf(
+                    input_path=pdf_path,
+                    appearance=appearance,
+                    cert_id=cert_id,
+                    template_override=template_override,
+                    reason=reason,
+                    location=location,
+                    contact_info=contact_info,
+                    overwrite=overwrite,
+                    reserved=reserved,
+                )
+            except Exception as exc:
+                logger.warning(f"Error in {pdf_path.name}: {exc}")
+                signing_result = SigningResult(
+                    success=False,
+                    input_path=pdf_path,
+                    output_path=None,
+                    error=str(exc),
+                )
 
             result.results.append(signing_result)
 

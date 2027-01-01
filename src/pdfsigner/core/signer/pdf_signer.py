@@ -4,6 +4,7 @@ pdf_signer.py - PDF signer with PAdES-LTV (orchestrator)
 Delegates to stamp_builder and signing_pipeline modules.
 """
 
+import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
@@ -19,6 +20,13 @@ from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
 from pdfsigner.core.signer.archive_ts_manager import ArchiveTimestampManager
 from pdfsigner.core.signer.dss_manager import DSSManager
 from pdfsigner.core.signer.lta_handler import LTAHandler
+from pdfsigner.core.signer.output_paths import (
+    commit_output,
+    make_temp_output_path,
+    release_output_path,
+    reserve_output_path,
+    resolve_output_path,
+)
 from pdfsigner.core.signer.signing_pipeline import (
     embed_ltv_info,
     execute_signing,
@@ -173,10 +181,12 @@ class PDFSigner:
             raise PDFCorruptedError(pdf_path.name) from e
 
     def _get_output_path(self, input_path: Path) -> Path:
-        """Generates the output path for the signed PDF."""
+        """Generates a collision-safe output path for the signed PDF."""
         settings = get_settings()
-        suffix = settings.output_suffix
-        return input_path.with_stem(f"{input_path.stem}{suffix}")
+        suffix = getattr(settings, "output_suffix", "_signed")
+        if not isinstance(suffix, str) or not suffix:
+            suffix = "_signed"
+        return resolve_output_path(input_path, suffix)
 
     # -- Thin wrappers for backward compatibility with tests --
 
@@ -210,7 +220,11 @@ class PDFSigner:
 
     def _log_signing_failure(self, *args, **kwargs) -> None:
         """Delegate to signing_pipeline.log_signing_failure."""
-        log_signing_failure(*args, **kwargs)
+        try:
+            log_signing_failure(*args, **kwargs)
+        except Exception as exc:
+            # Never mask the original signing error with an audit log error.
+            logger.warning(f"Could not record signing failure audit event: {exc}")
 
     def _prepare_signing_context(
         self,
@@ -239,6 +253,23 @@ class PDFSigner:
 
         return signer, timestamper, signer_name, organization, existing_sig_count
 
+    @staticmethod
+    def _same_path(first: Path, second: Path) -> bool:
+        """Return True when two paths refer to the same file."""
+        if os.path.abspath(os.fspath(first)) == os.path.abspath(os.fspath(second)):
+            return True
+        try:
+            if first.resolve(strict=False) == second.resolve(strict=False):
+                return True
+        except OSError:
+            pass
+        try:
+            if first.exists() and second.exists() and os.path.samefile(first, second):
+                return True
+        except OSError:
+            pass
+        return False
+
     def sign_pdf(
         self,
         input_path: Path,
@@ -250,18 +281,55 @@ class PDFSigner:
         location: str | None = None,
         contact_info: str | None = None,
         embed_ltv: bool | None = None,
+        overwrite: bool | None = None,
+        reserved: set[str] | None = None,
     ) -> SigningResult:
         """Signs a PDF with PAdES-LTV. Main public API."""
         input_path = Path(input_path)
-        output_path = output_path or self._get_output_path(input_path)
         appearance = appearance or SignatureAppearance()
+        settings = get_settings()
+
+        if overwrite is None:
+            configured_overwrite = getattr(settings, "output_overwrite", False)
+            overwrite = configured_overwrite if isinstance(configured_overwrite, bool) else False
+
+        explicit_output = output_path is not None
+        final_path: Path | None = None
+        if explicit_output:
+            final_path = Path(output_path)  # type: ignore[arg-type]
+            if self._same_path(final_path, input_path):
+                raise ValueError("Output path must be different from input path")
+            if not overwrite and (final_path.exists() or final_path.is_symlink()):
+                raise FileExistsError(f"Output file already exists: {final_path}")
 
         logger.info(f"Signing: {input_path.name}")
 
         signer = None
         signer_name = None
+        temp_output: Path | None = None
+        committed = False
+        auto_output = not explicit_output
 
         try:
+            if final_path is None:
+                suffix = getattr(settings, "output_suffix", "_signed")
+                if not isinstance(suffix, str) or not suffix:
+                    suffix = "_signed"
+                final_path = reserve_output_path(
+                    input_path,
+                    suffix,
+                    overwrite=overwrite,
+                    reserved=reserved,
+                )
+            target_path = final_path
+
+            temp_output = make_temp_output_path(target_path)
+            open_flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+            if hasattr(os, "O_NOFOLLOW"):
+                open_flags |= os.O_NOFOLLOW
+            temp_fd = os.open(temp_output, open_flags, 0o600)
+            os.close(temp_fd)
+
             # Phase 1: Prepare signing context
             signer, timestamper, signer_name, organization, existing_sig_count = (
                 self._prepare_signing_context(input_path, cert_id)
@@ -297,11 +365,11 @@ class PDFSigner:
                 organization,
             )
 
-            # Phase 4: Execute signing
+            # Phase 4: Execute signing into the sibling temp file
             try:
                 self._execute_signing(
                     pdf_to_sign,
-                    output_path,
+                    temp_output,
                     input_path,
                     field_result,
                     signer,
@@ -319,14 +387,13 @@ class PDFSigner:
                 if temp_pdf_path and temp_pdf_path.exists():
                     temp_pdf_path.unlink()
 
-            # Phase 5: Embed LTV validation info (DSS)
-            settings = get_settings()
+            # Phase 5: Embed LTV validation info (DSS) on the temp file
             should_embed_ltv = embed_ltv if embed_ltv is not None else settings.ltv_enabled
             if should_embed_ltv:
                 try:
                     cert_chain = self._extract_cert_chain(signer)
                     if cert_chain:
-                        self._embed_ltv_info(output_path, cert_chain)
+                        self._embed_ltv_info(temp_output, cert_chain)
                         logger.info("LTV validation info embedded successfully")
                     else:
                         logger.warning("No certificate chain available for LTV")
@@ -336,7 +403,7 @@ class PDFSigner:
                     else:
                         raise
 
-            # Phase 6: Add archive timestamp (PAdES B-LTA)
+            # Phase 6: Add archive timestamp (PAdES B-LTA) on the temp file
             if settings.archive_ts_enabled and settings.archive_ts_auto:
                 try:
                     # Build TSA URL list (primary first, then fallbacks)
@@ -350,7 +417,7 @@ class PDFSigner:
                             tsa_urls=tsa_urls,
                             timeout=settings.ltv_ocsp_timeout,  # reuse timeout
                         )
-                        archive_manager.add_archive_timestamp(output_path)
+                        archive_manager.add_archive_timestamp(temp_output)
                         logger.info("Archive timestamp added successfully (PAdES B-LTA)")
                     else:
                         logger.warning("Archive timestamp skipped: no TSA URL configured")
@@ -360,22 +427,36 @@ class PDFSigner:
                     else:
                         raise
 
-            logger.info(f"PDF signed successfully: {output_path.name}")
+            # Commit is the only operation that touches the final path.
+            if (
+                explicit_output
+                and not overwrite
+                and (target_path.exists() or target_path.is_symlink())
+            ):
+                raise FileExistsError(f"Output file already exists: {target_path}")
+            commit_output(temp_output, target_path)
+            committed = True
+            temp_output = None
 
-            self._log_signing_success(
-                signer,
-                signer_name,
-                input_path,
-                output_path,
-                template_override,
-                reason,
-                location,
-            )
+            logger.info(f"PDF signed successfully: {target_path.name}")
+
+            try:
+                self._log_signing_success(
+                    signer,
+                    signer_name,
+                    input_path,
+                    target_path,
+                    template_override,
+                    reason,
+                    location,
+                )
+            except Exception as audit_error:
+                logger.warning(f"Could not record signing success audit event: {audit_error}")
 
             return SigningResult(
                 success=True,
                 input_path=input_path,
-                output_path=output_path,
+                output_path=target_path,
                 signed_at=datetime.now(UTC),
             )
 
@@ -403,3 +484,11 @@ class PDFSigner:
                 output_path=None,
                 error=str(e),
             )
+        finally:
+            if temp_output is not None:
+                try:
+                    temp_output.unlink(missing_ok=True)
+                except OSError as cleanup_error:
+                    logger.warning(f"Could not remove temporary output: {cleanup_error}")
+            if auto_output and not committed and final_path is not None:
+                release_output_path(final_path)

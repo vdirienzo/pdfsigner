@@ -13,6 +13,7 @@ import tempfile
 from datetime import UTC, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.parse import unquote
 
 import httpx
 import pytest
@@ -821,3 +822,155 @@ async def test_user_role_in_token(client, auth_headers):
     assert response.status_code == status.HTTP_200_OK
     data = response.json()
     assert data["role"] == "signer"  # Updated for RBAC: default role is signer
+
+
+# --- Safe Output Tests ---
+
+
+async def test_signing_service_generate_output_path_uses_suffix_and_collisions(
+    tmp_path: Path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from pdfsigner.api.services.signing_service import SigningService
+
+    monkeypatch.setattr(
+        "pdfsigner.api.services.signing_service.get_settings",
+        lambda: SimpleNamespace(output_suffix="_firmado"),
+    )
+    service = SigningService()
+    source = tmp_path / "doc.pdf"
+    source.write_bytes(b"%PDF-1.4")
+    (tmp_path / "doc_firmado.pdf").write_bytes(b"existing")
+
+    output = service._generate_output_path(source)
+
+    assert output == tmp_path / "doc_firmado (2).pdf"
+
+
+async def test_signing_service_background_forces_overwrite_false(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from pdfsigner.api.schemas.sign import SignRequest
+    from pdfsigner.api.services.signing_service import SigningService
+    from pdfsigner.core.signer.pdf_signer import SigningResult
+
+    monkeypatch.setattr(
+        "pdfsigner.api.services.signing_service.get_settings",
+        lambda: SimpleNamespace(output_suffix="_signed"),
+    )
+    service = SigningService()
+    input_path = tmp_path / "input.pdf"
+    input_path.write_bytes(b"%PDF-1.4")
+    job_id = service.create_job("document.pdf", input_path, "testuser")
+    captured: dict = {}
+
+    class FakePDFSigner:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def sign_pdf(self, **kwargs):
+            captured.update(kwargs)
+            return SigningResult(
+                success=True,
+                input_path=kwargs["input_path"],
+                output_path=kwargs["output_path"],
+            )
+
+    monkeypatch.setattr("pdfsigner.api.services.signing_service.PDFSigner", FakePDFSigner)
+
+    try:
+        await service.sign_pdf_background(job_id, SignRequest(), Mock())
+    finally:
+        service._jobs.pop(job_id, None)
+
+    assert captured["overwrite"] is False
+    assert captured["output_path"] == tmp_path / "document_signed.pdf"
+    assert service is not None
+
+
+async def test_download_signed_pdf_uses_actual_output_filename(
+    client, auth_headers, tmp_path: Path
+):
+    from datetime import UTC, datetime
+
+    from pdfsigner.api.services.signing_service import get_signing_service
+
+    service = get_signing_service()
+    input_path = tmp_path / "upload.pdf"
+    input_path.write_bytes(b"%PDF-1.4")
+    job_id = service.create_job("document.pdf", input_path, "testuser")
+    job = service.get_job(job_id)
+    assert job is not None
+    output = tmp_path / "document_signed (2).pdf"
+    output.write_bytes(b"%PDF-1.4 signed")
+    job.status = "completed"
+    job.output_path = output
+    job.completed_at = datetime.now(UTC)
+
+    try:
+        response = await client.get(f"/api/v1/sign/{job_id}/download", headers=auth_headers)
+    finally:
+        service._jobs.pop(job_id, None)
+
+    assert response.status_code == status.HTTP_200_OK
+    disposition = unquote(response.headers.get("content-disposition", ""))
+    assert "document_signed (2).pdf" in disposition
+
+
+async def test_output_and_download_name_derived_from_original_filename(
+    client, auth_headers, sample_pdf, tmp_path: Path, monkeypatch
+):
+    import io
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from starlette.datastructures import UploadFile
+
+    from pdfsigner.api.services.signing_service import get_signing_service
+    from pdfsigner.api.services.upload_handler import validate_and_save_upload
+
+    monkeypatch.setattr(
+        "pdfsigner.api.services.upload_handler.get_api_settings",
+        lambda: SimpleNamespace(max_upload_size_mb=50, temp_dir=tmp_path),
+    )
+    monkeypatch.setattr(
+        "pdfsigner.api.services.signing_service.get_settings",
+        lambda: SimpleNamespace(output_suffix="_signed"),
+    )
+
+    upload = UploadFile(filename="../../Quarterly Report.pdf", file=io.BytesIO(sample_pdf))
+    safe_name, temp_path = await validate_and_save_upload(upload, "testuser")
+    assert temp_path.name.startswith("upload_testuser_")
+    assert "testuser" not in safe_name
+
+    base_output = tmp_path / f"{Path(safe_name).stem}_signed.pdf"
+    base_output.write_bytes(b"existing signed output")
+
+    service = get_signing_service()
+    job_id = service.create_job(safe_name, temp_path, "testuser")
+    job = service.get_job(job_id)
+    assert job is not None
+    expected_output = tmp_path / f"{Path(safe_name).stem}_signed (2).pdf"
+    assert job.output_path == expected_output
+    assert "upload_" not in job.output_path.name
+    assert "testuser" not in job.output_path.name
+    assert temp_path.name not in job.output_path.name
+
+    job.output_path.write_bytes(b"%PDF-1.4 signed")
+    job.status = "completed"
+    job.completed_at = datetime.now(UTC)
+    try:
+        response = await client.get(f"/api/v1/sign/{job_id}/download", headers=auth_headers)
+    finally:
+        service._jobs.pop(job_id, None)
+        temp_path.unlink(missing_ok=True)
+        job.output_path.unlink(missing_ok=True)
+        base_output.unlink(missing_ok=True)
+
+    assert response.status_code == status.HTTP_200_OK
+    disposition = unquote(response.headers.get("content-disposition", ""))
+    assert expected_output.name in disposition
+    assert "upload_" not in disposition
+    assert "testuser" not in disposition
