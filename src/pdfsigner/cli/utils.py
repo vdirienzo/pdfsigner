@@ -50,6 +50,12 @@ def collect_pdf_passwords(pdf_files: list[Path]) -> tuple[dict[Path, str], dict[
                 if info.state == "owner_required":
                     if password is not None:
                         print(_("The password for {} does not allow signing.").format(path.name))
+                    else:
+                        print(
+                            _("{} opens without a password but does not allow signing.").format(
+                                path.name
+                            )
+                        )
                     prompt = _("Enter the owner password for {}:").format(path.name)
                 elif info.state == "password_required":
                     prompt = _("Enter the password for {}:").format(path.name)
@@ -62,10 +68,10 @@ def collect_pdf_passwords(pdf_files: list[Path]) -> tuple[dict[Path, str], dict[
                     entered = getpass.getpass(f"{prompt} ")
                 except (KeyboardInterrupt, EOFError):
                     print()
-                    failures[path] = _("Password required")
+                    failures[key] = _("Password required")
                     break
                 if not entered:
-                    failures[path] = _("Password required")
+                    failures[key] = _("Password required")
                     break
                 password = entered
         finally:

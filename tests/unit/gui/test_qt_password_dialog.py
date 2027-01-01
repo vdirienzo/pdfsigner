@@ -516,6 +516,137 @@ class TestPdfPasswordPreflightFlow:
         assert window._pdf_passwords == {}
         assert window._preflight_failed == {}
 
+    def test_owner_retry_keeps_owner_wording_after_wrong_owner_password(
+        self, window_factory, patch_options, tmp_path, monkeypatch, qapp
+    ):
+        window, _qapp, _settings = window_factory()
+        pdf = _make_encrypted_pdf(
+            tmp_path / "restricted-retry.pdf",
+            permissions=int(fitz.PDF_PERM_PRINT),
+        )
+        window.add_files([str(pdf)])
+        patch_options([])
+        requests = _install_fake_signer(monkeypatch)
+        responses = iter([PDF_SECRET, "wrong-owner", OWNER_SECRET])
+        calls: list[dict[str, object]] = []
+
+        def fake_ask_password(parent, *, title, message, placeholder="", error=None):
+            calls.append(
+                {
+                    "title": title,
+                    "message": message,
+                    "placeholder": placeholder,
+                    "error": error,
+                }
+            )
+            return next(responses)
+
+        monkeypatch.setattr(PasswordDialog, "ask_password", staticmethod(fake_ask_password))
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", lambda *a, **k: "1234")
+        window.sign_files()
+        assert _wait_until(
+            qapp,
+            lambda: window.file_list.get_status(pdf) == "signed" and _idle(window),
+        )
+
+        assert [call["title"] for call in calls] == [
+            "PDF Password Required",
+            "Owner Password Required",
+            "Owner Password Required",
+        ]
+        assert calls[0]["error"] is None
+        assert calls[1]["error"]
+        assert "owner password" in str(calls[1]["error"]).lower()
+        assert "owner password" in str(calls[2]["message"]).lower()
+        assert "incorrect" in str(calls[2]["error"]).lower()
+        assert requests[0].pdf_passwords == {pdf.resolve(): OWNER_SECRET}
+
+    def test_empty_user_restricted_pdf_prompts_owner_with_clear_wording(
+        self, window_factory, patch_options, tmp_path, monkeypatch, qapp
+    ):
+        window, _qapp, _settings = window_factory()
+        pdf = _make_encrypted_pdf(
+            tmp_path / "empty-restricted.pdf",
+            user_pw="",
+            permissions=int(fitz.PDF_PERM_PRINT),
+        )
+        window.add_files([str(pdf)])
+        patch_options([])
+        requests = _install_fake_signer(monkeypatch)
+        calls: list[dict[str, object]] = []
+
+        def fake_ask_password(parent, *, title, message, placeholder="", error=None):
+            calls.append(
+                {
+                    "title": title,
+                    "message": message,
+                    "placeholder": placeholder,
+                    "error": error,
+                }
+            )
+            return OWNER_SECRET
+
+        monkeypatch.setattr(PasswordDialog, "ask_password", staticmethod(fake_ask_password))
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", lambda *a, **k: "1234")
+        window.sign_files()
+        assert _wait_until(
+            qapp,
+            lambda: window.file_list.get_status(pdf) == "signed" and _idle(window),
+        )
+
+        assert len(calls) == 1
+        assert calls[0]["title"] == "Owner Password Required"
+        assert "opens without a password" in str(calls[0]["message"]).lower()
+        assert "owner password" in str(calls[0]["message"]).lower()
+        assert calls[0]["error"] is None
+        assert requests[0].pdf_passwords == {pdf.resolve(): OWNER_SECRET}
+
+    def test_all_files_cancelled_preflight_counts_failed_once(
+        self, window_factory, patch_options, tmp_path, monkeypatch, qapp
+    ):
+        window, _qapp, _settings = window_factory()
+        pdf = _make_encrypted_pdf(tmp_path / "only.pdf")
+        window.add_files([str(pdf)])
+        patch_options([])
+        requests = _install_fake_signer(monkeypatch)
+        monkeypatch.setattr(PasswordDialog, "ask_password", staticmethod(lambda *a, **k: None))
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", lambda *a, **k: "1234")
+
+        window.sign_files()
+        assert _wait_until(
+            qapp,
+            lambda: window.file_list.get_status(pdf) == "error" and _idle(window),
+        )
+
+        assert requests == []
+        assert window.file_list.get_message(pdf) == "Password required"
+        assert window.job_panel.message_label.text() == "Signed 0 of 1 file(s); 1 failed"
+        assert window.job_panel.status == "failed"
+        assert window._pdf_passwords == {}
+        assert window._preflight_failed == {}
+
+    def test_aborted_certificate_load_clears_pending_and_pdf_passwords(
+        self, window_factory, tmp_path
+    ):
+        window, _qapp, _settings = window_factory()
+        pdf = _make_encrypted_pdf(tmp_path / "aborted.pdf")
+        window.cert_selector.set_certificates([])
+        window._pending_sign = (_options_result(), "2468")
+        window._pending_p12_sign = None
+        window._session_pin = "2468"
+        window._pdf_passwords[pdf.resolve()] = PDF_SECRET
+        window._preflight_failed[pdf.resolve()] = "Password required"
+        window._active_preflight_failed[pdf] = "Password required"
+
+        window._on_certificates_loaded([])
+
+        assert window._pending_sign is None
+        assert window._session_pin is None
+        assert window._pdf_passwords == {}
+        assert window._preflight_failed == {}
+        assert window._active_preflight_failed == {}
+        assert "cancelled" in window.statusBar().currentMessage().lower()
+
     def test_options_cancel_and_clear_close_forget_cached_passwords(
         self, window_factory, tmp_path, monkeypatch, qapp
     ):

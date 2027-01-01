@@ -16,6 +16,7 @@ from pdfsigner.cli.sign import _sign_dry_run, _sign_real
 from pdfsigner.cli.utils import collect_pdf_passwords
 from pdfsigner.core.mock.mock_batch import MockBatchResult
 from pdfsigner.core.signer.batch_manager import BatchResult
+from pdfsigner.core.signer.pdf_signer import SigningResult
 from pdfsigner.main import main
 
 
@@ -224,8 +225,8 @@ class TestSignCommandPdfPasswords:
 
         assert passwords == {}
         assert failures == {
-            empty_cancel: "Password required",
-            interrupted: "Password required",
+            empty_cancel.resolve(): "Password required",
+            interrupted.resolve(): "Password required",
         }
 
     def test_collect_pdf_passwords_prompts_owner_for_restricted_permissions(
@@ -250,6 +251,30 @@ class TestSignCommandPdfPasswords:
         assert len(prompts) == 2
         assert "restricted.pdf" in prompts[0]
         assert "owner password" in prompts[1].lower()
+
+    def test_collect_pdf_passwords_empty_user_restricted_prompts_owner(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        restricted = _make_encrypted_pdf(
+            tmp_path / "empty-restricted.pdf",
+            user_pw="",
+            permissions=int(fitz.PDF_PERM_PRINT),
+        )
+        prompts: list[str] = []
+
+        def fake_getpass(prompt):
+            prompts.append(prompt)
+            return "owner-secret"
+
+        monkeypatch.setattr("pdfsigner.cli.utils.getpass.getpass", fake_getpass)
+        passwords, failures = collect_pdf_passwords([restricted])
+
+        assert failures == {}
+        assert passwords == {restricted.resolve(): "owner-secret"}
+        assert len(prompts) == 1
+        assert "owner password" in prompts[0].lower()
+        out = capsys.readouterr().out
+        assert "opens without a password but does not allow signing" in out
 
     def test_dry_run_sign_passes_passwords_and_merges_skipped_file(self, tmp_path, monkeypatch):
         plain = _make_pdf(tmp_path / "plain.pdf")
@@ -371,3 +396,104 @@ class TestSignCommandPdfPasswords:
         assert captured["passwords"] == {pdf.resolve(): "pdf-secret"}
         assert captured["field_name"] == "ExistingField"
         assert captured["overwrite"] is True
+
+    def test_real_sign_skips_file_with_password_failure_without_crashing(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        plain = _make_pdf(tmp_path / "plain.pdf")
+        locked = _make_encrypted_pdf(tmp_path / "locked.pdf")
+        captured: dict[str, object] = {}
+        returned: list[BatchResult] = []
+
+        class FakeHandler:
+            def initialize(self):
+                pass
+
+            def connect_token(self):
+                pass
+
+            def get_available_tokens(self):
+                return ["Token"]
+
+            def authenticate(self, pin):
+                self.pin = pin
+
+            def close(self):
+                pass
+
+        class FakeSelector:
+            def __init__(self, handler):
+                pass
+
+            def get_valid_certificates(self):
+                return [
+                    SimpleNamespace(
+                        display_name="Signer",
+                        days_until_expiry=100,
+                        is_expiring_soon=False,
+                        info=SimpleNamespace(pkcs11_id=b"cert-id"),
+                    )
+                ]
+
+        class FakeBatchManager:
+            def __init__(self, handler, lta_handler):
+                pass
+
+            def sign_batch(self, **kwargs):
+                captured.update(kwargs)
+                result = BatchResult(
+                    total=len(kwargs["pdf_files"]),
+                    successful=len(kwargs["pdf_files"]),
+                    failed=0,
+                    results=[
+                        SigningResult(
+                            success=True,
+                            input_path=path,
+                            output_path=path.with_name(f"{path.stem}_signed.pdf"),
+                        )
+                        for path in kwargs["pdf_files"]
+                    ],
+                )
+                returned.append(result)
+                return result
+
+        monkeypatch.setattr("pdfsigner.cli.sign.NSSHandler", FakeHandler)
+        monkeypatch.setattr("pdfsigner.cli.sign.CertificateSelector", FakeSelector)
+        monkeypatch.setattr("pdfsigner.cli.sign.BatchManager", FakeBatchManager)
+        monkeypatch.setattr(
+            "pdfsigner.cli.sign.create_lta_handler_from_settings",
+            lambda: None,
+        )
+        monkeypatch.setattr("pdfsigner.cli.sign.get_pin_from_user", lambda: "1234")
+        monkeypatch.setattr(
+            "pdfsigner.cli.sign.collect_pdf_passwords",
+            lambda files: ({}, {locked.resolve(): "Password required"}),
+        )
+        args = SimpleNamespace(
+            cert=None,
+            page="last",
+            visible=False,
+            qr_code=False,
+            reason=None,
+            location=None,
+            contact=None,
+            overwrite=False,
+            field=None,
+            scan_phi=False,
+        )
+
+        result = _sign_real(args, [plain, locked])
+
+        assert result == 1
+        assert captured["pdf_files"] == [plain]
+        assert captured["passwords"] == {}
+        assert len(returned) == 1
+        batch_result = returned[0]
+        assert batch_result.total == 2
+        assert batch_result.successful == 1
+        assert batch_result.failed == 1
+        assert batch_result.all_successful is False
+        assert batch_result.get_failed_files() == [(locked.resolve(), "Password required")]
+        out = capsys.readouterr().out
+        assert "Password required" in out
+        assert "1 successful, 1 failed" in out

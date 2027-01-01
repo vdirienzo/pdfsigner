@@ -677,3 +677,9 @@ msgstr "Ce PDF est chiffré et nécessite un mot de passe. Les autres options pe
 
 msgid "This password does not allow signing. Enter the owner password."
 msgstr "Ce mot de passe n'autorise pas la signature. Saisissez le mot de passe propriétaire."
+
+msgid "{} opens without a password but does not allow signing."
+msgstr "{} s'ouvre sans mot de passe mais n'autorise pas la signature."
+
+msgid "{} opens without a password but does not allow signing. Enter the owner password:"
+msgstr "{} s'ouvre sans mot de passe mais n'autorise pas la signature. Saisissez le mot de passe propriétaire :"

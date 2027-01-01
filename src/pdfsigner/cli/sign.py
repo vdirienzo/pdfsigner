@@ -105,7 +105,9 @@ def _sign_dry_run(args: argparse.Namespace, pdf_files: list[Path]) -> int:
 
     overwrite = True if getattr(args, "overwrite", False) else None
     passwords, password_failures = collect_pdf_passwords(pdf_files)
-    signable_files = [path for path in pdf_files if path not in password_failures]
+    signable_files = [
+        path for path in pdf_files if _canonical_pdf_path(path) not in password_failures
+    ]
 
     print()
     result = batch_manager.sign_batch(
@@ -314,7 +316,9 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
 
     overwrite = True if getattr(args, "overwrite", False) else None
     passwords, password_failures = collect_pdf_passwords(pdf_files)
-    signable_files = [path for path in pdf_files if path not in password_failures]
+    signable_files = [
+        path for path in pdf_files if _canonical_pdf_path(path) not in password_failures
+    ]
 
     print()
     result = batch_manager.sign_batch(
@@ -344,6 +348,14 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
         return 1
 
 
+def _canonical_pdf_path(path: Path | str) -> Path:
+    candidate = Path(path)
+    try:
+        return candidate.resolve()
+    except OSError:
+        return candidate
+
+
 def _merge_password_failures(result, failures: dict[Path, str]) -> None:
     """Append preflight password failures to a batch result (in place)."""
     if not failures or result is None:
@@ -362,7 +374,6 @@ def _merge_password_failures(result, failures: dict[Path, str]) -> None:
         result.failed += 1
         if is_mock:
             result.errors[path] = error
-        if hasattr(result, "all_successful"):
             result.all_successful = False
         if hasattr(result, "total"):
             result.total += 1

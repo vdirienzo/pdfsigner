@@ -113,6 +113,7 @@ class MainWindow(QMainWindow):
         self._preflight_results: dict[Path, PdfInspection] = {}
         self._preflight_queue: list[Path] = []
         self._preflight_attempted: set[Path] = set()
+        self._preflight_owner_files: set[Path] = set()
         self._preflight_failed: dict[Path, str] = {}
         self._active_preflight_failed: dict[Path, str] = {}
 
@@ -875,7 +876,7 @@ class MainWindow(QMainWindow):
         options, pending_pin = pending
         cert = self._select_pending_certificate(certs)
         if cert is None:
-            self._session_pin = None
+            self._clear_pending_sign()
             self.statusBar().showMessage(_("Signing cancelled"), 3000)
             self.show_toast(_("Signing cancelled"), tone="warning")
             return
@@ -926,6 +927,7 @@ class MainWindow(QMainWindow):
         self._preflight_results.clear()
         self._preflight_queue.clear()
         self._preflight_attempted.clear()
+        self._preflight_owner_files.clear()
         self._preflight_failed.clear()
         self._active_preflight_failed.clear()
 
@@ -964,6 +966,7 @@ class MainWindow(QMainWindow):
         self._preflight_results = {}
         self._preflight_queue = []
         self._preflight_attempted = set()
+        self._preflight_owner_files = set()
         self._preflight_failed = {}
         self._active_preflight_failed = {}
         self._update_action_states()
@@ -983,12 +986,22 @@ class MainWindow(QMainWindow):
         *,
         error: str | None = None,
         owner: bool = False,
+        had_password: bool = True,
+        wrong_owner: bool = False,
     ) -> str | None:
         if owner:
             title = _("Owner Password Required")
-            message = _(
-                "The password for {} does not allow signing. Enter the owner password:"
-            ).format(path.name)
+            if not had_password:
+                message = _(
+                    "{} opens without a password but does not allow signing. "
+                    "Enter the owner password:"
+                ).format(path.name)
+            elif wrong_owner:
+                message = _("Enter the owner password for {}:").format(path.name)
+            else:
+                message = _(
+                    "The password for {} does not allow signing. Enter the owner password:"
+                ).format(path.name)
             placeholder = _("Owner password")
         else:
             title = _("PDF Password Required")
@@ -1039,6 +1052,11 @@ class MainWindow(QMainWindow):
             if not inspection.needs_password_prompt:
                 self._preflight_queue.pop(0)
                 continue
+            owner_context = (
+                inspection.state == "owner_required" or canonical in self._preflight_owner_files
+            )
+            if inspection.state == "owner_required":
+                self._preflight_owner_files.add(canonical)
             error: str | None = None
             if canonical in self._preflight_attempted:
                 if inspection.state == "owner_required":
@@ -1048,7 +1066,13 @@ class MainWindow(QMainWindow):
             password = self._prompt_pdf_password(
                 inspection.path,
                 error=error,
-                owner=inspection.state == "owner_required",
+                owner=owner_context,
+                had_password=canonical in self._preflight_attempted,
+                wrong_owner=(
+                    owner_context
+                    and inspection.state == "password_incorrect"
+                    and canonical in self._preflight_owner_files
+                ),
             )
             if password is None:
                 self._preflight_failed[canonical] = _("Password required")
@@ -1067,6 +1091,7 @@ class MainWindow(QMainWindow):
         self._preflight_results.clear()
         self._preflight_queue.clear()
         self._preflight_attempted.clear()
+        self._preflight_owner_files.clear()
         self._update_action_states()
         if not self._signing_active:
             self._open_signature_options()
@@ -1201,7 +1226,7 @@ class MainWindow(QMainWindow):
                 SignOutcome(
                     total=len(all_files),
                     successful=0,
-                    failed=len(preflight_failed),
+                    failed=0,
                     results=[],
                     dry_run=bool(self.settings.dry_run),
                 )

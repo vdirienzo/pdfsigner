@@ -819,6 +819,28 @@ class TestSignaturePreviewPanel:
         finally:
             panel.deleteLater()
 
+    def test_preview_password_copies_clear_on_files_change_close_and_destroy(self, qapp, tmp_path):
+        plain = _write_pdf(tmp_path / "plain.pdf")
+        encrypted = _write_encrypted_pdf(tmp_path / "encrypted.pdf")
+        panel = SignaturePreviewPanel(pdf_passwords={encrypted: "user-secret"})
+        try:
+            assert panel.pdf_passwords == {encrypted.resolve(): "user-secret"}
+            panel.set_files([plain], passwords={encrypted: "user-secret"})
+            assert panel.pdf_passwords
+            panel.set_files([plain])
+            assert panel.pdf_passwords == {}
+            panel.set_files([encrypted], passwords={encrypted: "user-secret"})
+            assert panel.pdf_passwords
+            panel.close()
+            assert panel.pdf_passwords == {}
+            panel.set_pdf_passwords({encrypted: "user-secret"})
+            panel.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            qapp.processEvents()
+            assert panel._pdf_passwords == {}
+        finally:
+            pass
+
     def test_unexpected_render_failure_does_not_crash(self, qapp, tmp_path, monkeypatch):
         pdf = _write_pdf(tmp_path / "doc.pdf", pages=1)
         monkeypatch.setattr(
@@ -1149,6 +1171,28 @@ class TestSignatureOptionsDialogPreviewIntegration:
             assert dialog._password_for_path(encrypted) == "user-secret"
         finally:
             dialog.close()
+            dialog.deleteLater()
+            qapp.processEvents()
+
+    def test_dialog_clears_password_copies_on_reject_and_close(self, qapp, tmp_path):
+        encrypted = _write_encrypted_pdf(tmp_path / "encrypted.pdf")
+        dialog = self._make_dialog(
+            preview_files=[encrypted],
+            pdf_passwords={encrypted: "user-secret"},
+        )
+        try:
+            assert dialog.pdf_passwords == {encrypted.resolve(): "user-secret"}
+            assert dialog.preview_panel.pdf_passwords
+            dialog.reject()
+            assert dialog._pdf_passwords == {}
+            assert dialog.preview_panel.pdf_passwords == {}
+
+            dialog._pdf_passwords[encrypted.resolve()] = "user-secret"
+            dialog.preview_panel.set_pdf_passwords({encrypted: "user-secret"})
+            dialog.close()
+            assert dialog._pdf_passwords == {}
+            assert dialog.preview_panel.pdf_passwords == {}
+        finally:
             dialog.deleteLater()
             qapp.processEvents()
 

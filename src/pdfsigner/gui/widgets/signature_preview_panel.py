@@ -410,6 +410,8 @@ class SignaturePreviewPanel(QWidget):
         self._refresh_timer.setInterval(self.DEBOUNCE_MS)
         self._refresh_timer.timeout.connect(self._start_async_refresh)
         self.destroyed.connect(self._on_destroyed)
+        passwords_ref = self._pdf_passwords
+        self.destroyed.connect(lambda *_args, p=passwords_ref: p.clear())
 
         self._build_ui()
         self._set_empty_state()
@@ -473,9 +475,14 @@ class SignaturePreviewPanel(QWidget):
         """Current preview state: ``empty``, ``loading``, ``ready`` or ``error``."""
         return self._state
 
+    def clear_pdf_passwords(self) -> None:
+        """Drop in-memory PDF passwords without scheduling a render."""
+        self._pdf_passwords.clear()
+
     def set_pdf_passwords(self, passwords: Mapping[Path, str] | None) -> None:
         """Attach in-memory per-file PDF passwords used for preview rendering."""
-        self._pdf_passwords = normalize_pdf_passwords(passwords)
+        self._pdf_passwords.clear()
+        self._pdf_passwords.update(normalize_pdf_passwords(passwords))
         if self._files:
             self._generation += 1
             self._schedule_refresh()
@@ -500,8 +507,8 @@ class SignaturePreviewPanel(QWidget):
                 continue
             normalized.append(path)
         mapping = pdf_passwords if pdf_passwords is not None else passwords
-        if mapping is not None:
-            self._pdf_passwords = normalize_pdf_passwords(mapping)
+        self._pdf_passwords.clear()
+        self._pdf_passwords.update(normalize_pdf_passwords(mapping))
         self._generation += 1
         self._files = normalized
         self.page_index = None
@@ -562,6 +569,7 @@ class SignaturePreviewPanel(QWidget):
         if self._refresh_timer.isActive():
             self._refresh_timer.stop()
         self._generation += 1
+        self._pdf_passwords.clear()
         super().closeEvent(event)
 
     def _schedule_refresh(self) -> None:

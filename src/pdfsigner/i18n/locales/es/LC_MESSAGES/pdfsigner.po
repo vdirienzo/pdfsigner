@@ -825,3 +825,9 @@ msgstr "Este PDF está cifrado y requiere una contraseña. Las demás opciones s
 
 msgid "This password does not allow signing. Enter the owner password."
 msgstr "Esta contraseña no permite firmar. Ingresa la contraseña de propietario."
+
+msgid "{} opens without a password but does not allow signing."
+msgstr "{} se abre sin contraseña pero no permite firmar."
+
+msgid "{} opens without a password but does not allow signing. Enter the owner password:"
+msgstr "{} se abre sin contraseña pero no permite firmar. Ingresa la contraseña de propietario:"

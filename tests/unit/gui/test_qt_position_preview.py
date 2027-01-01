@@ -968,6 +968,7 @@ class TestPositionPreviewDialogAsync:
         finally:
             dialog.close()
             qapp.processEvents()
+        assert dialog._password is None
 
         wrong = PositionPreviewDialog(
             parent=None,
@@ -992,6 +993,7 @@ class TestPositionPreviewDialogAsync:
         finally:
             wrong.close()
             qapp.processEvents()
+        assert wrong._password is None
 
     def test_pdf_preview_module_render_error_type(self):
         assert issubclass(PdfPreviewError, Exception)

@@ -11,7 +11,7 @@ from typing import Any
 from loguru import logger
 from PIL import Image
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QCloseEvent, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -114,11 +114,42 @@ class SignatureOptionsDialog(QDialog):
         self._connect_signals()
         self._update_position_options_visibility()
         self._refresh_live_preview()
+        passwords_ref = self._pdf_passwords
+        self.destroyed.connect(lambda *_args, p=passwords_ref: p.clear())
 
     @property
     def pdf_passwords(self) -> dict[Path, str]:
         """Copy of the in-memory PDF passwords used for preview and fields."""
         return normalize_pdf_passwords(self._pdf_passwords)
+
+    def _clear_pdf_secrets(self) -> None:
+        self._pdf_passwords.clear()
+        preview_panel = getattr(self, "preview_panel", None)
+        if preview_panel is not None:
+            try:
+                preview_panel.clear_pdf_passwords()
+            except RuntimeError:
+                # The child widget may already be deleted during teardown.
+                pass
+
+    def done(self, result: int) -> None:
+        """Close the dialog and forget in-memory PDF passwords."""
+        self._clear_pdf_secrets()
+        super().done(result)
+
+    def accept(self) -> None:
+        """Accept the dialog and forget in-memory PDF passwords."""
+        self._clear_pdf_secrets()
+        super().accept()
+
+    def reject(self) -> None:
+        """Reject the dialog and forget in-memory PDF passwords."""
+        self._clear_pdf_secrets()
+        super().reject()
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt override
+        self._clear_pdf_secrets()
+        super().closeEvent(event)
 
     # -- UI construction -------------------------------------------------
 
