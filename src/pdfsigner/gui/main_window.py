@@ -44,6 +44,7 @@ from pdfsigner.core.validator.pdf_validator import (
 )
 from pdfsigner.gui import icons
 from pdfsigner.gui.dialogs.about_dialog import AboutDialog
+from pdfsigner.gui.dialogs.conflict_dialog import ConflictChoice, ConflictDialog
 from pdfsigner.gui.dialogs.help_dialog import HelpDialog
 from pdfsigner.gui.dialogs.nss_wizard import NSSSetupWizard
 from pdfsigner.gui.dialogs.pin_dialog import ask_pin
@@ -61,6 +62,7 @@ from pdfsigner.gui.models import (
     SignRequest,
 )
 from pdfsigner.gui.recent_files import get_recent_files_store
+from pdfsigner.gui.services import find_output_conflicts
 from pdfsigner.gui.signature_options import SignatureOptionsResult
 from pdfsigner.gui.widgets.cert_selector import CertificateSelectorWidget
 from pdfsigner.gui.widgets.file_list import FileListWidget
@@ -872,6 +874,22 @@ class MainWindow(QMainWindow):
         if not files:
             self._clear_pending_sign()
             return
+        overwrite = bool(getattr(self.settings, "output_overwrite", False))
+        if not overwrite:
+            suffix = getattr(self.settings, "output_suffix", "_signed")
+            if not isinstance(suffix, str) or not suffix:
+                suffix = "_signed"
+            conflicts = find_output_conflicts(files, suffix=suffix)
+            if conflicts:
+                # The signer takes a single batch-wide overwrite flag, so the
+                # choice confirmed with apply-to-all governs every conflict.
+                choice, _apply_to_all = ConflictDialog.ask(self, conflicts)
+                if choice is ConflictChoice.CANCEL:
+                    self._clear_pending_sign()
+                    self.statusBar().showMessage(_("Signing cancelled"), 3000)
+                    self.show_toast(_("Signing cancelled"), tone="warning")
+                    return
+                overwrite = choice is ConflictChoice.REPLACE
         metadata = options.metadata
         request = SignRequest(
             files=files,
@@ -884,6 +902,7 @@ class MainWindow(QMainWindow):
             contact_info=metadata.get("contact_info") or None,
             cert_id=cert.pkcs11_id,
             nss_db_path=self.settings.nss_db_path,
+            overwrite=overwrite,
         )
         self._signing_active = True
         self._active_sign_files = files
@@ -965,21 +984,40 @@ class MainWindow(QMainWindow):
                     self.file_list.update_file_status(path, "cancelled", _("Cancelled"))
 
         folder = output_paths[0].parent if output_paths else None
+        warnings = list(outcome.warnings)
         if outcome.cancelled:
             message = _("Signing cancelled")
             toast_tone = "warning"
-            self.job_panel.finish("warning", message, folder=folder, status="cancelled")
+            self.job_panel.finish(
+                "warning",
+                message,
+                folder=folder,
+                status="cancelled",
+                warnings=warnings,
+            )
         elif outcome.failed:
             message = _("Signed {} of {} file(s); {} failed").format(
                 outcome.successful, outcome.total, outcome.failed
             )
             toast_tone = "error"
             tone = "error" if outcome.successful == 0 else "warning"
-            self.job_panel.finish(tone, message, folder=folder, status="failed")
+            self.job_panel.finish(
+                tone,
+                message,
+                folder=folder,
+                status="failed",
+                warnings=warnings,
+            )
         else:
             message = _("Signed {} file(s) successfully").format(outcome.successful)
             toast_tone = "success"
-            self.job_panel.finish("success", message, folder=folder, status="done")
+            self.job_panel.finish(
+                "success",
+                message,
+                folder=folder,
+                status="done",
+                warnings=warnings,
+            )
 
         self.status_label.setText(message)
         self.statusBar().showMessage(message, 6000)

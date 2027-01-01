@@ -18,6 +18,7 @@ from loguru import logger
 from pdfsigner.config.settings import get_settings
 from pdfsigner.core.mock import MockBatchManager, MockNSSHandler
 from pdfsigner.core.signer.batch_manager import BatchManager
+from pdfsigner.core.signer.output_paths import resolve_output_path
 from pdfsigner.core.token.cert_selector import CertificateSelector
 from pdfsigner.core.token.nss_handler import NSSHandler
 from pdfsigner.core.validator.pdf_validator import PDFValidator, ValidationResult
@@ -198,10 +199,40 @@ def _normalize_progress(progress: Any, files: list[Path]) -> ProgressInfo:
     )
 
 
+def find_output_conflicts(files: list[Path], *, suffix: str = "_signed") -> list[Path]:
+    """Return existing base output paths that would collide for a batch.
+
+    Paths are resolved without touching the filesystem; only the base target
+    (for example ``doc_signed.pdf``) is reported, never its numbered copies.
+    """
+    conflicts: list[Path] = []
+    seen: set[str] = set()
+    for raw_path in files:
+        source = Path(raw_path)
+        try:
+            base = resolve_output_path(source, suffix, overwrite=True)
+            free = resolve_output_path(source, suffix, overwrite=False)
+        except (OSError, ValueError):
+            continue
+        if free == base:
+            continue
+        key = str(base)
+        if key not in seen:
+            seen.add(key)
+            conflicts.append(base)
+    return conflicts
+
+
 def _normalize_results(raw_results: list[Any]) -> list[SignFileResult]:
     results: list[SignFileResult] = []
     for raw in raw_results:
         output_path = getattr(raw, "output_path", None)
+        raw_warnings = getattr(raw, "warnings", None)
+        warnings = (
+            [str(item) for item in raw_warnings if str(item).strip()]
+            if isinstance(raw_warnings, (list, tuple))
+            else []
+        )
         results.append(
             SignFileResult(
                 success=bool(getattr(raw, "success", False)),
@@ -209,6 +240,7 @@ def _normalize_results(raw_results: list[Any]) -> list[SignFileResult]:
                 output_path=Path(output_path) if output_path else None,
                 error=getattr(raw, "error", None),
                 signed_at=getattr(raw, "signed_at", None),
+                warnings=warnings,
             )
         )
     return results
@@ -265,6 +297,7 @@ def sign_files(
                 reason=request.reason,
                 location=request.location,
                 contact_info=request.contact_info,
+                overwrite=request.overwrite,
             )
         except SigningCancelledError:
             cancelled = True
@@ -286,6 +319,7 @@ def sign_files(
                 reason=request.reason,
                 location=request.location,
                 contact_info=request.contact_info,
+                overwrite=request.overwrite,
             )
         finally:
             try:

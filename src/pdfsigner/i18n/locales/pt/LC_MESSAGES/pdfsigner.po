@@ -471,3 +471,71 @@ msgstr "Validação do carimbo de tempo indeterminada"
 
 msgid "Unknown timestamp status"
 msgstr "Status do carimbo de tempo desconhecido"
+
+# Overwrite conflicts, warnings and output settings UI
+
+msgid "Overwrite existing signed files"
+msgstr "Sobrescrever arquivos assinados existentes"
+
+msgid "Replace existing signed files instead of creating a unique copy"
+msgstr "Substituir os arquivos assinados existentes em vez de criar uma cópia única"
+
+msgid "Output suffix cannot be empty"
+msgstr "O sufixo de saída não pode estar vazio"
+
+msgid "Invalid output suffix: {}"
+msgstr "Sufixo de saída inválido: {}"
+
+msgid "Existing signed files"
+msgstr "Arquivos assinados existentes"
+
+msgid "Choose how to handle the existing signed files before signing continues."
+msgstr "Escolha como lidar com os arquivos assinados existentes antes de continuar a assinatura."
+
+msgid "Signed output already exists"
+msgstr "A saída assinada já existe"
+
+msgid "Existing files ({})"
+msgstr "Arquivos existentes ({})"
+
+msgid "Files that already exist and would be kept or replaced"
+msgstr "Arquivos que já existem e serão mantidos ou substituídos"
+
+msgid "Apply this choice to all conflicting files"
+msgstr "Aplicar esta escolha a todos os arquivos em conflito"
+
+msgid "Use the same decision for every conflicting file in this batch"
+msgstr "Usar a mesma decisão para cada arquivo em conflito deste lote"
+
+msgid "Cancel signing"
+msgstr "Cancelar assinatura"
+
+msgid "Stop signing without changing any files"
+msgstr "Interromper a assinatura sem alterar nenhum arquivo"
+
+msgid "Replace"
+msgstr "Substituir"
+
+msgid "Replace existing signed files"
+msgstr "Substituir arquivos assinados existentes"
+
+msgid "Overwrite the existing signed files"
+msgstr "Sobrescrever os arquivos assinados existentes"
+
+msgid "Save copy"
+msgstr "Salvar cópia"
+
+msgid "Keep existing files and write a new numbered copy"
+msgstr "Manter os arquivos existentes e gravar uma nova cópia numerada"
+
+msgid "Warnings"
+msgstr "Avisos"
+
+msgid "Warning: {}"
+msgstr "Aviso: {}"
+
+msgid "Warnings: {} (+{} more)"
+msgstr "Avisos: {} (+{} mais)"
+
+msgid "Signing cancelled"
+msgstr "Assinatura cancelada"

@@ -470,3 +470,71 @@ msgstr "Timestamp validation indeterminate"
 
 msgid "Unknown timestamp status"
 msgstr "Unknown timestamp status"
+
+# Overwrite conflicts, warnings and output settings UI
+
+msgid "Overwrite existing signed files"
+msgstr "Overwrite existing signed files"
+
+msgid "Replace existing signed files instead of creating a unique copy"
+msgstr "Replace existing signed files instead of creating a unique copy"
+
+msgid "Output suffix cannot be empty"
+msgstr "Output suffix cannot be empty"
+
+msgid "Invalid output suffix: {}"
+msgstr "Invalid output suffix: {}"
+
+msgid "Existing signed files"
+msgstr "Existing signed files"
+
+msgid "Choose how to handle the existing signed files before signing continues."
+msgstr "Choose how to handle the existing signed files before signing continues."
+
+msgid "Signed output already exists"
+msgstr "Signed output already exists"
+
+msgid "Existing files ({})"
+msgstr "Existing files ({})"
+
+msgid "Files that already exist and would be kept or replaced"
+msgstr "Files that already exist and would be kept or replaced"
+
+msgid "Apply this choice to all conflicting files"
+msgstr "Apply this choice to all conflicting files"
+
+msgid "Use the same decision for every conflicting file in this batch"
+msgstr "Use the same decision for every conflicting file in this batch"
+
+msgid "Cancel signing"
+msgstr "Cancel signing"
+
+msgid "Stop signing without changing any files"
+msgstr "Stop signing without changing any files"
+
+msgid "Replace"
+msgstr "Replace"
+
+msgid "Replace existing signed files"
+msgstr "Replace existing signed files"
+
+msgid "Overwrite the existing signed files"
+msgstr "Overwrite the existing signed files"
+
+msgid "Save copy"
+msgstr "Save copy"
+
+msgid "Keep existing files and write a new numbered copy"
+msgstr "Keep existing files and write a new numbered copy"
+
+msgid "Warnings"
+msgstr "Warnings"
+
+msgid "Warning: {}"
+msgstr "Warning: {}"
+
+msgid "Warnings: {} (+{} more)"
+msgstr "Warnings: {} (+{} more)"
+
+msgid "Signing cancelled"
+msgstr "Signing cancelled"

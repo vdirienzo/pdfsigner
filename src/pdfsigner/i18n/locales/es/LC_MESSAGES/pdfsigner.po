@@ -619,3 +619,71 @@ msgstr "Validación del sello de tiempo indeterminada"
 
 msgid "Unknown timestamp status"
 msgstr "Estado del sello de tiempo desconocido"
+
+# Overwrite conflicts, warnings and output settings UI
+
+msgid "Overwrite existing signed files"
+msgstr "Sobrescribir archivos firmados existentes"
+
+msgid "Replace existing signed files instead of creating a unique copy"
+msgstr "Reemplazar los archivos firmados existentes en lugar de crear una copia única"
+
+msgid "Output suffix cannot be empty"
+msgstr "El sufijo de salida no puede estar vacío"
+
+msgid "Invalid output suffix: {}"
+msgstr "Sufijo de salida no válido: {}"
+
+msgid "Existing signed files"
+msgstr "Archivos firmados existentes"
+
+msgid "Choose how to handle the existing signed files before signing continues."
+msgstr "Elige cómo gestionar los archivos firmados existentes antes de continuar con la firma."
+
+msgid "Signed output already exists"
+msgstr "La salida firmada ya existe"
+
+msgid "Existing files ({})"
+msgstr "Archivos existentes ({})"
+
+msgid "Files that already exist and would be kept or replaced"
+msgstr "Archivos que ya existen y se conservarán o reemplazarán"
+
+msgid "Apply this choice to all conflicting files"
+msgstr "Aplicar esta opción a todos los archivos en conflicto"
+
+msgid "Use the same decision for every conflicting file in this batch"
+msgstr "Usar la misma decisión para cada archivo en conflicto de este lote"
+
+msgid "Cancel signing"
+msgstr "Cancelar firma"
+
+msgid "Stop signing without changing any files"
+msgstr "Detener la firma sin modificar ningún archivo"
+
+msgid "Replace"
+msgstr "Reemplazar"
+
+msgid "Replace existing signed files"
+msgstr "Reemplazar archivos firmados existentes"
+
+msgid "Overwrite the existing signed files"
+msgstr "Sobrescribir los archivos firmados existentes"
+
+msgid "Save copy"
+msgstr "Guardar copia"
+
+msgid "Keep existing files and write a new numbered copy"
+msgstr "Conservar los archivos existentes y escribir una nueva copia numerada"
+
+msgid "Warnings"
+msgstr "Advertencias"
+
+msgid "Warning: {}"
+msgstr "Advertencia: {}"
+
+msgid "Warnings: {} (+{} more)"
+msgstr "Advertencias: {} (+{} más)"
+
+msgid "Signing cancelled"
+msgstr "Firma cancelada"

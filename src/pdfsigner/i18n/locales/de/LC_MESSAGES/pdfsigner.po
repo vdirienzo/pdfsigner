@@ -471,3 +471,71 @@ msgstr "Zeitstempelvalidierung unbestimmt"
 
 msgid "Unknown timestamp status"
 msgstr "Unbekannter Zeitstempelstatus"
+
+# Overwrite conflicts, warnings and output settings UI
+
+msgid "Overwrite existing signed files"
+msgstr "Vorhandene signierte Dateien überschreiben"
+
+msgid "Replace existing signed files instead of creating a unique copy"
+msgstr "Vorhandene signierte Dateien ersetzen, statt eine eindeutige Kopie anzulegen"
+
+msgid "Output suffix cannot be empty"
+msgstr "Das Ausgabe-Suffix darf nicht leer sein"
+
+msgid "Invalid output suffix: {}"
+msgstr "Ungültiges Ausgabe-Suffix: {}"
+
+msgid "Existing signed files"
+msgstr "Vorhandene signierte Dateien"
+
+msgid "Choose how to handle the existing signed files before signing continues."
+msgstr "Wählen Sie, wie mit den vorhandenen signierten Dateien vor dem Fortsetzen des Signierens umgegangen werden soll."
+
+msgid "Signed output already exists"
+msgstr "Signierte Ausgabedatei existiert bereits"
+
+msgid "Existing files ({})"
+msgstr "Vorhandene Dateien ({})"
+
+msgid "Files that already exist and would be kept or replaced"
+msgstr "Dateien, die bereits existieren und beibehalten oder ersetzt würden"
+
+msgid "Apply this choice to all conflicting files"
+msgstr "Diese Auswahl auf alle betroffenen Dateien anwenden"
+
+msgid "Use the same decision for every conflicting file in this batch"
+msgstr "Dieselbe Entscheidung für jede betroffene Datei in diesem Stapel verwenden"
+
+msgid "Cancel signing"
+msgstr "Signieren abbrechen"
+
+msgid "Stop signing without changing any files"
+msgstr "Signieren beenden, ohne Dateien zu ändern"
+
+msgid "Replace"
+msgstr "Ersetzen"
+
+msgid "Replace existing signed files"
+msgstr "Vorhandene signierte Dateien ersetzen"
+
+msgid "Overwrite the existing signed files"
+msgstr "Die vorhandenen signierten Dateien überschreiben"
+
+msgid "Save copy"
+msgstr "Kopie speichern"
+
+msgid "Keep existing files and write a new numbered copy"
+msgstr "Vorhandene Dateien behalten und eine neue nummerierte Kopie schreiben"
+
+msgid "Warnings"
+msgstr "Warnungen"
+
+msgid "Warning: {}"
+msgstr "Warnung: {}"
+
+msgid "Warnings: {} (+{} more)"
+msgstr "Warnungen: {} (+{} weitere)"
+
+msgid "Signing cancelled"
+msgstr "Signieren abgebrochen"

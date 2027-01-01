@@ -44,6 +44,7 @@ REQUIRED_UPDATE_KEYS = {
     "qr_position",
     "signature_template",
     "output_suffix",
+    "output_overwrite",
     "default_signature_reason",
     "default_signature_location",
     "default_signature_contact",
@@ -258,6 +259,7 @@ class TestSettingsCollectUpdates:
                 "pin_cache_enabled",
                 "recent_files_enabled",
                 "system_notifications_enabled",
+                "output_overwrite",
                 "validation_use_system_trust_store",
                 "validation_allow_network",
                 "ltv_enabled",
@@ -319,6 +321,7 @@ class TestSettingsCollectUpdates:
             dialog.signature_location_edit.setText("CABA")
             dialog.signature_contact_edit.setText("a@example.test")
             dialog.output_suffix_edit.setText("_ok")
+            dialog.output_overwrite_check.setChecked(True)
             dialog.pin_cache_check.setChecked(True)
             dialog.pin_cache_timeout_spin.setValue(600)
             dialog.validation_allow_network_check.setChecked(True)
@@ -384,6 +387,7 @@ class TestSettingsCollectUpdates:
             assert updates["default_signature_location"] == "CABA"
             assert updates["default_signature_contact"] == "a@example.test"
             assert updates["output_suffix"] == "_ok"
+            assert updates["output_overwrite"] is True
             assert updates["pin_cache_enabled"] is True
             assert updates["pin_cache_timeout_seconds"] == 600
             assert updates["validation_allow_network"] is True
@@ -1498,6 +1502,85 @@ def _write_test_cert(path: Path, *, cn: str, ca: bool) -> Path:
     )
     path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     return path
+
+
+class TestOutputSettings:
+    def test_overwrite_checkbox_defaults_false_and_persists(self, qapp, monkeypatch, tmp_path):
+        config_path = tmp_path / "config.toml"
+        dialog = _make_dialog(monkeypatch, tmp_path)
+        try:
+            assert dialog.output_overwrite_check.text() == "Overwrite existing signed files"
+            assert dialog.output_overwrite_check.objectName() == "outputOverwriteCheck"
+            assert dialog.output_overwrite_check.isChecked() is False
+            assert dialog.output_overwrite_check.accessibleName() == (
+                "Overwrite existing signed files"
+            )
+            assert dialog.collect_updates()["output_overwrite"] is False
+            assert dialog._is_dirty() is False
+
+            dialog.output_overwrite_check.setChecked(True)
+            assert dialog._is_dirty() is True
+            assert dialog.dirty_label.isHidden() is False
+            assert dialog.collect_updates()["output_overwrite"] is True
+
+            dialog.output_overwrite_check.setChecked(False)
+            assert dialog._is_dirty() is False
+
+            dialog.output_overwrite_check.setChecked(True)
+            dialog._config_path = config_path
+            monkeypatch.setattr(
+                sd,
+                "reload_settings",
+                lambda: _isolated_settings(output_overwrite=True),
+            )
+            assert dialog.save() is True
+            parsed = tomllib.loads(config_path.read_text(encoding="utf-8"))
+            assert parsed["output_overwrite"] is True
+            assert dialog._is_dirty() is False
+        finally:
+            dialog.deleteLater()
+
+    def test_overwrite_checkbox_loads_existing_config_value(self, qapp, monkeypatch, tmp_path):
+        config_path = tmp_path / "config.toml"
+        config_path.write_text(
+            'output_suffix = "_ok"\noutput_overwrite = true\n',
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(sd, "apply_theme", lambda app, theme: None)
+        dialog = SettingsDialog(config_path=config_path)
+        try:
+            assert dialog.output_suffix_edit.text() == "_ok"
+            assert dialog.output_overwrite_check.isChecked() is True
+            updates = dialog.collect_updates()
+            assert updates["output_suffix"] == "_ok"
+            assert updates["output_overwrite"] is True
+            assert dialog._is_dirty() is False
+        finally:
+            dialog.deleteLater()
+
+    def test_empty_output_suffix_is_blocked_on_save(self, qapp, monkeypatch, tmp_path):
+        config_path = tmp_path / "config.toml"
+        dialog = _make_dialog(monkeypatch, tmp_path)
+        try:
+            dialog._config_path = config_path
+            dialog.output_suffix_edit.setText("")
+            assert dialog._is_dirty() is True
+            assert dialog.save() is False
+            assert not config_path.exists()
+            assert dialog.status_label.objectName() == "errorText"
+            assert dialog.status_label.text() == "Output suffix cannot be empty"
+
+            dialog.output_suffix_edit.setText("   ")
+            assert dialog.save() is False
+            assert not config_path.exists()
+            assert dialog.status_label.objectName() == "errorText"
+
+            dialog.output_suffix_edit.setText("_signed")
+            monkeypatch.setattr(sd, "reload_settings", lambda: _isolated_settings())
+            assert dialog.save() is True
+            assert config_path.exists()
+        finally:
+            dialog.deleteLater()
 
 
 class TestValidationTrustSettings:
