@@ -247,7 +247,7 @@ Version history tracked in each document's Section 12/13/15 (varies by doc).
 ### PDFSigner Documentation
 - **Main README:** `/home/user/projects/pdfsigner/README.md`
 - **Developer Guide:** `/home/user/projects/pdfsigner/CLAUDE.md`
-- **Compliance Plans:** `/home/user/projects/pdfsigner/GOV_COMPLIANCE_PLAN.md`
+- **Compliance Plans:** `/home/user/projects/pdfsigner/docs/compliance/GOV_COMPLIANCE_PLAN.md`
 - **Security Features:** `/home/user/projects/pdfsigner/docs/SECURITY.md`
 
 ---

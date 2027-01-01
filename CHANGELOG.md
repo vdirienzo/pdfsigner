@@ -23,6 +23,11 @@ Format: [SemVer](https://semver.org/) with `Added | Changed | Fixed | Security` 
   searches known Windows/macOS install locations and supports
   `PDFSIGNER_CERTUTIL_PATH`.
 - **Regression suite** `tests/unit/test_windows_portability.py` (45 tests).
+- **Flatpak (Linux x86_64)**: updated `flatpak/com.pdfsigner.app.yaml` to
+  GNOME Platform/SDK 50 and full `pyproject.toml` dependency installation;
+  `scripts/flatpak/build-flatpak.sh` builds and smoke-verifies
+  `dist/flatpak/PDFSigner-1.1.0.flatpak`. Documentation updated in README,
+  migration notes and changelog.
 
 ### Changed
 
@@ -38,6 +43,13 @@ Format: [SemVer](https://semver.org/) with `Added | Changed | Fixed | Security` 
 - `pdfsigner.core` and `pdfsigner.api` package initializers are lazy to avoid
   circular imports and eager FastAPI app creation.
 - PDFSigner config path can be overridden with `PDFSIGNER_CONFIG_PATH`.
+- Flatpak manifest now uses the installed GNOME 50 runtime, grants home/device
+  access consistent with NSS/token workflows, installs all runtime
+  dependencies from `pyproject.toml`, and ships current AppStream screenshot
+  metadata.
+- Documentation reorganized: loose root Markdown files moved into
+  `docs/` subfolders (`docs/compliance/`, `docs/planning/`, `docs/security/`,
+  `docs/argentina/`) with references updated.
 
 ### Fixed
 
@@ -114,7 +126,7 @@ Format: [SemVer](https://semver.org/) with `Added | Changed | Fixed | Security` 
   - NIST 800-53: 90% → 100% ✅
   - eIDAS: 95% → 100% ✅
 - **Test count:** 2,473 → 2,675 (+202 tests)
-- **STANDARDS_COMPLIANCE.md:** All P1-P3 standards at 100%
+- **docs/compliance/STANDARDS_COMPLIANCE.md:** All P1-P3 standards at 100%
 
 ---
 
@@ -153,7 +165,7 @@ Format: [SemVer](https://semver.org/) with `Added | Changed | Fixed | Security` 
 
 ### Changed
 - **Test count:** 2,350 → 2,473 (+123 tests)
-- **STANDARDS_COMPLIANCE.md:** Phase 3 marked complete
+- **docs/compliance/STANDARDS_COMPLIANCE.md:** Phase 3 marked complete
 
 ---
 
@@ -448,7 +460,7 @@ Format: [SemVer](https://semver.org/) with `Added | Changed | Fixed | Security` 
 
 ### Changed
 - GUI validation now shows PAdES level (B-B/T/LT/LTA) in `validation_handler.py`
-- Updated `ROADMAP_STATE_OF_ART.md` - EPIC 1 and EPIC 2 completed
+- Updated `docs/planning/ROADMAP_STATE_OF_ART.md` - EPIC 1 and EPIC 2 completed
 
 ---
 

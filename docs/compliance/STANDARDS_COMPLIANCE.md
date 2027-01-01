@@ -1002,8 +1002,8 @@ docs/isms/
 
 | Document | Path |
 |----------|------|
-| HIPAA Compliance Plan | `HEALTHCARE_COMPLIANCE_PLAN.md` |
-| Government Compliance Plan | `GOV_COMPLIANCE_PLAN.md` |
+| HIPAA Compliance Plan | `docs/compliance/HEALTHCARE_COMPLIANCE_PLAN.md` |
+| Government Compliance Plan | `docs/compliance/GOV_COMPLIANCE_PLAN.md` |
 | Technical Documentation | `CLAUDE.md` |
 | Security Policy | `docs/SECURITY.md` |
 

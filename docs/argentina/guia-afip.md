@@ -521,7 +521,7 @@ uv run pdfsigner sign documento.pdf \
 - Normativa: Ley 25.506 - https://www.argentina.gob.ar/normativa/nacional/ley-25506-70749
 
 **Documentación PDFSigner:**
-- Normativa Argentina: `docs/argentina/NORMATIVA-ARG.md` (en raíz del proyecto)
+- Normativa Argentina: `docs/argentina/NORMATIVA-ARG.md`
 - Security: `docs/SECURITY.md`
 - Audit Trail: `docs/audit_trail.md`
 

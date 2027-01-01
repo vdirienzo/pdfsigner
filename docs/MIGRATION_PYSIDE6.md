@@ -217,6 +217,13 @@ The old GTK mock module and GTK-only GUI tests were removed.
   `pdfsigner.gui.app:run_gui`. On Linux CI install Qt runtime libraries such as
   `libxcb-cursor0`, `libxkbcommon-x11-0`, `libegl1`; on macOS set the deployment
   target required by the PySide6 wheels (14.0+ for current releases).
+* **Flatpak**: `flatpak/com.pdfsigner.app.yaml` targets
+  `org.gnome.Platform//50` / `org.gnome.Sdk//50` and installs the full Python
+  dependency set from `pyproject.toml` with the SDK Python 3.13. Build with
+  `scripts/flatpak/build-flatpak.sh` (or `scripts/build-packages.sh --flatpak`);
+  the result is `dist/flatpak/PDFSigner-<version>.flatpak`. AppStream catalog
+  composition is disabled for the standalone bundle; desktop file, metainfo,
+  icons and screenshots are installed under `/app/share`.
 * **Windows**: `scripts/PDFSigner.windows.spec` builds a PyInstaller onedir
   bundle with `PDFSigner.exe` (windowed GUI) and `PDFSignerCLI.exe` (console
   CLI/API) sharing `_internal`, plus `.cmd` wrappers. `scripts/build-windows.ps1`

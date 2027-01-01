@@ -6,33 +6,32 @@
 # Run: flatpak run com.pdfsigner.app
 
 app-id: com.pdfsigner.app
-runtime: org.kde.Platform
-runtime-version: '6.9'
-sdk: org.kde.Sdk
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
 command: pdfsigner-gui
+# The bundle installs share/metainfo directly; skip appstreamcli compose which
+# requires the optional appstream-compose/libvips media worker on the builder.
+appstream-compose: false
 
 finish-args:
   # USB tokens access (required for PKCS#11)
   - --device=all
 
-  # Home directory access for PDF files
+  # Home directory access for PDF files, ~/.nss and ~/.config/pdfsigner
   - --filesystem=home
 
-  # NSS database (read-only)
-  - --filesystem=~/.nss:ro
-
-  # Application config
-  - --filesystem=~/.config/pdfsigner:create
-
-  # Display
+  # Display and Qt shared memory
   - --socket=wayland
   - --socket=fallback-x11
+  - --share=ipc
 
-  # Network for TSA timestamps and pip install
+  # Network for TSA timestamps and eIDAS trust lists
   - --share=network
 
-  # DBus for portal access
+  # Secret storage and desktop portal access
   - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.freedesktop.portal.Desktop
   - --talk-name=org.gtk.vfs.*
 
 cleanup:
@@ -43,20 +42,15 @@ cleanup:
   - '*.a'
 
 modules:
-  # Main application with all dependencies
+  # Main application with all dependencies from pyproject.toml
   - name: pdfsigner
     buildsystem: simple
     build-options:
       build-args:
         - --share=network
     build-commands:
-      # Install build backend and dependencies
-      - pip3 install --prefix=${FLATPAK_DEST} --no-cache-dir
-          hatchling pyhanko[pkcs11] python-pkcs11 pymupdf pydantic-settings
-          loguru cryptography certifi urllib3 babel qrcode pillow PySide6
-
-      # Install the application itself
-      - pip3 install --prefix=${FLATPAK_DEST} --no-deps .
+      # Install the application and its runtime dependencies (PySide6, pyHanko, ...)
+      - python3 -m pip install --prefix=${FLATPAK_DEST} --no-cache-dir .
 
       # Install desktop file
       - install -Dm644 data/com.pdfsigner.app.desktop
@@ -68,7 +62,7 @@ modules:
 
       # Install icons
       - |
-        for size in 16 32 48 64 128 256 512; do
+        for size in 16 32 48 128 256 512; do
           install -Dm644 data/icons/${size}x${size}/apps/com.pdfsigner.app.png \
             ${FLATPAK_DEST}/share/icons/hicolor/${size}x${size}/apps/com.pdfsigner.app.png
         done
@@ -83,3 +77,11 @@ modules:
     sources:
       - type: dir
         path: ..
+        skip:
+          - .git
+          - .venv
+          - build
+          - dist
+          - .pytest_cache
+          - .ruff_cache
+          - src/**/__pycache__

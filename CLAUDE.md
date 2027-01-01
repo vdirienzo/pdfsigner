@@ -428,7 +428,7 @@ PKCS11_LIB_PATHS = {
 NSS_DB_PATH = "~/.nss"
 ```
 
-**Documentation:** See `NORMATIVA-ARG.md` for full regulatory details
+**Documentation:** See `docs/argentina/NORMATIVA-ARG.md` for full regulatory details
 
 ## QA Improvement Plan Progress (2026-02-01)
 

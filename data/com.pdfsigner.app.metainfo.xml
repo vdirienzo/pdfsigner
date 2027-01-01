@@ -31,19 +31,23 @@
 
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/vdirienzo/pdfsigner/dev/screenshots/01.png</image>
-      <caption>Main window with PDF list</caption>
+      <image>https://raw.githubusercontent.com/vdirienzo/pdfsigner/main/screenshots/main-window-light.png</image>
+      <caption>Signing Desk main window</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/vdirienzo/pdfsigner/dev/screenshots/02.png</image>
-      <caption>Signing in progress</caption>
+      <image>https://raw.githubusercontent.com/vdirienzo/pdfsigner/main/screenshots/main-window-dark.png</image>
+      <caption>Dark theme</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/vdirienzo/pdfsigner/dev/screenshots/03.png</image>
-      <caption>Settings dialog</caption>
+      <image>https://raw.githubusercontent.com/vdirienzo/pdfsigner/main/screenshots/signature-options.png</image>
+      <caption>Signature options with live preview</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/vdirienzo/pdfsigner/dev/screenshots/04.png</image>
+      <image>https://raw.githubusercontent.com/vdirienzo/pdfsigner/main/screenshots/settings.png</image>
+      <caption>Preferences</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/vdirienzo/pdfsigner/main/screenshots/validation.png</image>
       <caption>Signature validation</caption>
     </screenshot>
   </screenshots>
@@ -55,6 +59,12 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="1.1.0" date="2026-12-31">
+      <description>
+        <p>Signing Desk redesign with PySide6/Qt 6, PAdES B-LTA, Windows support
+        and packaging updates.</p>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-01-27">
       <description>
         <p>First stable release with enterprise features:</p>

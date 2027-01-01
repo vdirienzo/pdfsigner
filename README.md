@@ -183,6 +183,34 @@ The **Build Debian package** workflow (`.github/workflows/build-linux.yml`)
 builds the `amd64` package inside a `debian:bookworm` container for
 compatibility with Debian 12, 13 and newer, and runs an offscreen GUI smoke test.
 
+## Flatpak (Linux)
+
+Flatpak bundles are built on Linux with `flatpak` and `flatpak-builder` using
+the GNOME 50 runtime:
+
+```bash
+# Requirements: flatpak, flatpak-builder and network access for pip during build
+./scripts/flatpak/build-flatpak.sh
+# or: ./scripts/build-packages.sh --flatpak
+# -> dist/flatpak/PDFSigner-1.1.0.flatpak
+
+flatpak install --user dist/flatpak/PDFSigner-1.1.0.flatpak
+flatpak run com.pdfsigner.app
+
+# Test the installed app without a hardware token
+PDFSIGNER_DRY_RUN=true flatpak run com.pdfsigner.app
+```
+
+The manifest (`flatpak/com.pdfsigner.app.yaml`) requires
+`org.gnome.Platform//50` and `org.gnome.Sdk//50` (the build script installs
+them for the current user from Flathub if missing). It installs the complete
+Python dependency set from `pyproject.toml` into `/app` using the SDK's
+Python 3.13, so the build needs network access once. The sandbox grants access
+to the home directory (PDFs, `~/.nss`, config/audit data), `--device=all` for
+USB PKCS#11 tokens, network access for TSA/eIDAS services, and the secrets
+service for keyring. AppStream catalog composition is disabled for the
+standalone bundle; `share/metainfo` is still installed.
+
 ## macOS (Apple Silicon)
 
 macOS bundles are built **for Apple Silicon (arm64, M1 and newer) only** and
@@ -349,7 +377,7 @@ argentine_compliance_enabled = false
 ```
 
 Compliance and security details live in [`docs/security/README.md`](docs/security/README.md)
-and [`NORMATIVA-ARG.md`](NORMATIVA-ARG.md).
+and [`docs/argentina/NORMATIVA-ARG.md`](docs/argentina/NORMATIVA-ARG.md).
 
 ## Supported standards and platforms
 
@@ -424,6 +452,9 @@ QT_QPA_PLATFORM=offscreen uv run python scripts/capture_gui_screens.py --out /tm
   `./scripts/build-debian.sh` (self-contained `.deb`). `./scripts/build-packages.sh`
   builds AppImage, Flatpak and Snap; its `--deb` path delegates to the Debian
   builder.
+- **Flatpak (Linux x86_64)**: `./scripts/flatpak/build-flatpak.sh` or
+  `./scripts/build-packages.sh --flatpak` (GNOME Platform/SDK 50 manifest,
+  `dist/flatpak/PDFSigner-<version>.flatpak`).
 - **Windows (x64)**: `.github/workflows/build-windows.yml` or
   `./scripts/build-windows.ps1` on Windows (PyInstaller onedir bundle with
   `PDFSigner.exe`, `PDFSignerCLI.exe` and `.cmd` wrappers, packaged as
@@ -441,6 +472,8 @@ QT_QPA_PLATFORM=offscreen uv run python scripts/capture_gui_screens.py --out /tm
 | macOS app blocked by Gatekeeper | Right-click → Open, or `xattr -dr com.apple.quarantine /Applications/PDFSigner.app` |
 | `.deb` installs but app cannot open its Qt plugin | Install with `sudo apt install ./PDFSigner-Debian-amd64.deb` instead of `dpkg -i` alone |
 | AppImage FUSE error | `./PDFSigner-*.AppImage --appimage-extract && ./squashfs-root/AppRun` |
+| Flatpak build cannot find runtime/SDK | Install `flatpak-builder` and `org.gnome.Platform//50` + `org.gnome.Sdk//50`, or let `scripts/flatpak/build-flatpak.sh` install them with `flatpak install --user flathub ...` |
+| Flatpak token not found | Ensure the token's PKCS#11 driver is installed on the host and the app has `--device=all`; check NSS path in Preferences |
 | Windows SmartScreen warning | Unsigned build: **More info → Run anyway**; sign binaries with `signtool.exe` for distribution |
 | Windows NSS setup fails | Install NSS tools (Mozilla/NSS or nss-win) and set `PDFSIGNER_CERTUTIL_PATH` if needed; do not use `C:\Windows\System32\certutil.exe` |
 | Windows CLI prints nothing | Use `PDFSignerCLI.exe` or `pdfsigner.cmd`; `PDFSigner.exe` is the windowed GUI |
@@ -450,7 +483,11 @@ QT_QPA_PLATFORM=offscreen uv run python scripts/capture_gui_screens.py --out /tm
 - [UI/UX design system](docs/UI_UX_REDESIGN.md)
 - [PySide6 migration notes](docs/MIGRATION_PYSIDE6.md)
 - [Security documentation](docs/security/README.md)
-- [Argentina compliance](NORMATIVA-ARG.md)
+- [Security audit](docs/security/SECURITY_AUDIT.md)
+- [Argentina compliance](docs/argentina/NORMATIVA-ARG.md)
+- [Standards compliance](docs/compliance/STANDARDS_COMPLIANCE.md)
+- [Roadmap](docs/planning/ROADMAP_STATE_OF_ART.md)
+- [Testing audit plan](docs/planning/TESTING_AUDIT_PLAN.md)
 - [eIDAS 2 implementation plan](docs/EIDAS2_IMPLEMENTATION_PLAN.md)
 - [QA improvement plan](docs/QA_IMPROVEMENT_PLAN.md)
 - [Contributing](CONTRIBUTING.md)

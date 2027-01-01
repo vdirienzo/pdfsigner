@@ -686,7 +686,7 @@ pkcs11-tool --module /usr/lib/libeToken.so --init-pin      # Desbloquear con PUK
 ### Documentación Oficial
 
 - **PDFSigner:** `/home/user/projects/pdfsigner/README.md`
-- **Compliance Argentina:** `/home/user/projects/pdfsigner/NORMATIVA-ARG.md`
+- **Compliance Argentina:** `/home/user/projects/pdfsigner/docs/argentina/NORMATIVA-ARG.md`
 - **Configuración:** `/home/user/projects/pdfsigner/CLAUDE.md`
 
 ### SafeNet
