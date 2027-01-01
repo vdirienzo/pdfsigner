@@ -183,13 +183,95 @@ def execute_signing(
             pdf_signer.sign_pdf(writer, output=out)
 
 
+def _certificate_der(cert_ref) -> bytes:
+    """Return DER bytes from an asn1crypto or cryptography certificate."""
+    if hasattr(cert_ref, "dump"):
+        return cert_ref.dump()
+    from cryptography.hazmat.primitives.serialization import Encoding
+
+    if hasattr(cert_ref, "public_bytes"):
+        return cert_ref.public_bytes(Encoding.DER)
+    raise TypeError(f"Unsupported certificate object: {type(cert_ref).__name__}")
+
+
+def _order_cert_chain(certs: list) -> list:
+    """Deduplicate certificates by DER and order them leaf -> issuer -> root."""
+    seen: set[bytes] = set()
+    unique = []
+    for cert in certs:
+        der = _certificate_der(cert)
+        if der in seen:
+            continue
+        seen.add(der)
+        unique.append(cert)
+
+    if len(unique) < 2:
+        return unique
+
+    # Prefer the certificate that is not the issuer of any other cert as leaf
+    # when no signing certificate was supplied.
+    issuer_names = {cert.issuer for cert in unique}
+    leaf = next(
+        (cert for cert in unique if cert.subject not in issuer_names),
+        unique[0],
+    )
+    ordered = [leaf]
+    remaining = [cert for cert in unique if cert is not leaf]
+    while remaining:
+        current = ordered[-1]
+        try:
+            if current.subject == current.issuer:
+                break
+            match_index = next(
+                (
+                    index
+                    for index, candidate in enumerate(remaining)
+                    if candidate.subject == current.issuer
+                ),
+                None,
+            )
+        except Exception:
+            break
+        if match_index is None:
+            break
+        ordered.append(remaining.pop(match_index))
+    ordered.extend(remaining)
+    return ordered
+
+
+def is_certificate_chain_complete(cert_chain: list) -> bool:
+    """Return True when the chain is linked from leaf to a self-signed root.
+
+    A leaf-only bundle has no issuer/root certificate available and is treated
+    as incomplete for LTV purposes even when the leaf is self-signed.
+    Non-X.509 placeholders cannot be inspected and are treated as incomplete.
+    """
+    from cryptography import x509
+
+    if not cert_chain:
+        return False
+    if not all(isinstance(cert, x509.Certificate) for cert in cert_chain):
+        return False
+    if len(cert_chain) < 2:
+        return False
+    try:
+        for cert, issuer in zip(cert_chain, cert_chain[1:]):
+            if cert.issuer != issuer.subject:
+                return False
+        last = cert_chain[-1]
+        return last.subject == last.issuer
+    except Exception:
+        return False
+
+
 def extract_cert_chain(signer: signers.Signer) -> list:
     """
     Extract certificate chain from signer in cryptography format.
 
     Converts the signing certificate and any intermediate certificates
     from asn1crypto (pyHanko format) to cryptography format for use
-    with DSSManager.
+    with DSSManager, deduplicating by DER and ordering the chain from
+    the signing certificate up to the root CA.
 
     Args:
         signer: pyHanko signer with certificate info
@@ -200,36 +282,32 @@ def extract_cert_chain(signer: signers.Signer) -> list:
     from cryptography import x509
     from cryptography.hazmat.backends import default_backend
 
-    cert_chain = []
+    certs = []
 
-    # Add signing certificate
+    # Add signing certificate first so ordering starts from the leaf.
     if signer.signing_cert:
         try:
-            cert_der = signer.signing_cert.dump()
+            cert_der = _certificate_der(signer.signing_cert)
             cert = x509.load_der_x509_certificate(cert_der, default_backend())
-            cert_chain.append(cert)
+            certs.append(cert)
             logger.debug("Extracted signing certificate for LTV")
         except Exception as e:
             logger.warning(f"Could not extract signing certificate: {e}")
 
-    # Add intermediate certificates from cert_registry
+    # Add chain/intermediate certificates from cert_registry.
     if hasattr(signer, "cert_registry") and signer.cert_registry:
         try:
-            # The cert_registry is a SimpleCertificateStore
-            # Iterate through all certificates
             for cert_ref in signer.cert_registry:
                 try:
-                    cert_der = cert_ref.dump()
+                    cert_der = _certificate_der(cert_ref)
                     cert = x509.load_der_x509_certificate(cert_der, default_backend())
-                    # Avoid duplicates
-                    if cert not in cert_chain:
-                        cert_chain.append(cert)
-                        logger.debug("Extracted intermediate certificate for LTV")
+                    certs.append(cert)
                 except Exception as e:
                     logger.warning(f"Could not load certificate from registry: {e}")
         except Exception as e:
             logger.warning(f"Could not iterate cert_registry: {e}")
 
+    cert_chain = _order_cert_chain(certs)
     logger.info(f"Extracted {len(cert_chain)} certificate(s) for LTV")
     return cert_chain
 

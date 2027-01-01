@@ -17,7 +17,7 @@ from pdfsigner.core.signer.pdf_signer import (
     SignatureAppearance,
     SigningResult,
 )
-from pdfsigner.exceptions import PDFCorruptedError
+from pdfsigner.exceptions import ConfigurationError, PDFCorruptedError
 
 
 class TestSignatureAppearance:
@@ -98,6 +98,16 @@ class TestSigningResult:
         assert result.output_path is None
         assert result.error == "PDF is corrupted"
 
+    def test_warnings_default_to_independent_empty_lists(self, temp_dir: Path):
+        input_path = temp_dir / "input.pdf"
+        first = SigningResult(success=True, input_path=input_path, output_path=None)
+        second = SigningResult(success=True, input_path=input_path, output_path=None)
+
+        assert first.warnings == []
+        first.warnings.append("warning")
+
+        assert second.warnings == []
+
 
 class TestPDFSigner:
     """Tests for PDFSigner class."""
@@ -131,6 +141,21 @@ class TestPDFSigner:
 
         assert signer.nss_handler == mock_nss_handler
         assert signer.lta_handler == mock_lta_handler
+
+    def test_initialization_without_nss_or_signer_raises(self):
+        """Test PDFSigner requires an NSS handler or an injected signer."""
+        with pytest.raises(ConfigurationError):
+            PDFSigner()
+
+    def test_initialization_with_only_injected_signer(self):
+        """Test PDFSigner accepts an injected signer without an NSS handler."""
+        injected = MagicMock()
+
+        signer = PDFSigner(signer=injected)
+
+        assert signer.nss_handler is None
+        assert signer._create_signer() is injected
+        assert signer._create_signer(b"cert-id") is injected
 
     def test_get_output_path(self, mock_nss_handler, temp_dir: Path, mock_settings):
         """Test output path generation."""
@@ -630,7 +655,7 @@ class TestPDFSignerRobustness:
         assert result.error is not None
 
     def test_template_rendering_qr_failure_fallback_continues_without_qr(
-        self, mock_nss_handler, sample_pdf: Path
+        self, mock_nss_handler, sample_pdf: Path, tmp_path: Path
     ):
         """Test continue without QR if generation fails."""
         signer = PDFSigner(mock_nss_handler)
@@ -652,13 +677,11 @@ class TestPDFSignerRobustness:
             mock_load.return_value = mock_template
             mock_hash.return_value = "abc123"
             mock_qr.side_effect = Exception("QR generation failed")
-            mock_render.return_value = Path("/tmp/stamp.png")
-            mock_templates_dir.return_value = Path("/tmp/templates")
+            mock_render.return_value = tmp_path / "stamp.png"
+            mock_templates_dir.return_value = tmp_path / "templates"
 
             # Should not raise, should continue without QR
-            stamp_path = signer._render_template_stamp(
-                "test_template", "Signer", sample_pdf, appearance
-            )
+            signer._render_template_stamp("test_template", "Signer", sample_pdf, appearance)
 
         # Should still render template (without QR)
         assert mock_render.called

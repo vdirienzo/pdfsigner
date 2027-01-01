@@ -534,6 +534,27 @@ class TestCreatePkcs12Signer:
             chain["root_cert"].public_bytes(serialization.Encoding.DER),
         }
 
+    def test_signer_chain_extract_is_leaf_to_root(self, tmp_path):
+        from pdfsigner.core.signer.signing_pipeline import extract_cert_chain
+
+        chain = create_certificate_chain()
+        path = tmp_path / "chain_for_extract.p12"
+        create_pkcs12_file(
+            path,
+            chain["leaf_key"],
+            chain["leaf_cert"],
+            cas=[chain["root_cert"], chain["intermediate_cert"]],
+        )
+
+        signer = create_pkcs12_signer(path, DEFAULT_P12_PASSWORD)
+        extracted = extract_cert_chain(signer)
+
+        assert [cert.public_bytes(serialization.Encoding.DER) for cert in extracted] == [
+            chain["leaf_cert"].public_bytes(serialization.Encoding.DER),
+            chain["intermediate_cert"].public_bytes(serialization.Encoding.DER),
+            chain["root_cert"].public_bytes(serialization.Encoding.DER),
+        ]
+
     def test_signer_with_utf8_password(self, tmp_path):
         path, _, cert = _create_self_signed_p12(tmp_path, password=UTF8_P12_PASSWORD)
 

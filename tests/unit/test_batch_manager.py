@@ -201,6 +201,27 @@ class TestBatchManager:
 
         assert manager.lta_handler == mock_lta_handler
 
+    def test_initialization_with_injected_signer(self):
+        """Test BatchManager accepts an injected pyHanko signer without NSS."""
+        from pdfsigner.core.signer.pdf_signer import PDFSigner
+
+        injected = MagicMock()
+        manager = BatchManager(signer=injected)
+
+        assert manager.nss_handler is None
+        assert manager.lta_handler is None
+        pdf_signer = manager._get_signer()
+        assert isinstance(pdf_signer, PDFSigner)
+        assert pdf_signer.nss_handler is None
+        assert pdf_signer._create_signer() is injected
+
+    def test_initialization_without_nss_or_signer_raises(self):
+        """Test BatchManager requires an NSS handler or an injected signer."""
+        from pdfsigner.exceptions import ConfigurationError
+
+        with pytest.raises(ConfigurationError):
+            BatchManager()
+
     def test_cancel(self, mock_nss_handler):
         """Test cancellation request."""
         manager = BatchManager(mock_nss_handler)

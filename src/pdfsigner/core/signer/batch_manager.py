@@ -14,10 +14,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from loguru import logger
+from pyhanko.sign import signers
 
 from pdfsigner.core.signer.lta_handler import LTAHandler
 from pdfsigner.core.signer.pdf_signer import PDFSigner, SignatureAppearance, SigningResult
 from pdfsigner.core.token.nss_handler import NSSHandler
+from pdfsigner.exceptions import ConfigurationError
 
 
 @dataclass
@@ -90,25 +92,34 @@ class BatchManager:
 
     def __init__(
         self,
-        nss_handler: NSSHandler,
+        nss_handler: NSSHandler | None = None,
         lta_handler: LTAHandler | None = None,
+        signer: signers.Signer | None = None,
     ):
         """
         Initializes the batch manager.
 
         Args:
-            nss_handler: Authenticated NSS handler
+            nss_handler: Authenticated NSS handler (optional when signer is injected)
             lta_handler: LTA handler for timestamp
+            signer: Optional pyHanko signer (e.g. from a PKCS#12 file)
         """
+        if nss_handler is None and signer is None:
+            raise ConfigurationError("BatchManager requires an NSS handler or an injected signer")
         self.nss_handler = nss_handler
         self.lta_handler = lta_handler
+        self.signer = signer
         self._cancelled = threading.Event()
         self._signer: PDFSigner | None = None
 
     def _get_signer(self) -> PDFSigner:
         """Gets or creates the signer."""
         if self._signer is None:
-            self._signer = PDFSigner(self.nss_handler, self.lta_handler)
+            self._signer = PDFSigner(
+                self.nss_handler,
+                self.lta_handler,
+                signer=self.signer,
+            )
         return self._signer
 
     def cancel(self) -> None:
@@ -236,8 +247,9 @@ class BatchManager:
 
 
 def create_batch_manager(
-    nss_handler: NSSHandler,
+    nss_handler: NSSHandler | None = None,
     lta_handler: LTAHandler | None = None,
+    signer: signers.Signer | None = None,
 ) -> BatchManager:
     """
     Factory to create BatchManager.
@@ -245,8 +257,9 @@ def create_batch_manager(
     Args:
         nss_handler: Authenticated NSS handler
         lta_handler: Optional LTA handler
+        signer: Optional pyHanko signer
 
     Returns:
         Configured BatchManager
     """
-    return BatchManager(nss_handler, lta_handler)
+    return BatchManager(nss_handler, lta_handler, signer=signer)
