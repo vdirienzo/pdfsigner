@@ -25,7 +25,11 @@ from pdfsigner.config.settings import Settings
 from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
 from pdfsigner.core.signer.pdf_signer import SignatureAppearance
 from pdfsigner.core.token.pin_cache import clear_global_cache, get_pin_cache
-from pdfsigner.core.validator.pdf_validator import ValidationResult
+from pdfsigner.core.validator.pdf_validator import (
+    SignatureInfo,
+    SignatureStatus,
+    ValidationResult,
+)
 from pdfsigner.gui.dialogs.progress_dialog import ProgressDialog
 from pdfsigner.gui.models import CertificateChoice
 from pdfsigner.gui.recent_files import RecentFilesStore
@@ -1197,7 +1201,9 @@ class TestMainWindowValidation:
         release = threading.Event()
 
         def fake_validate(files, *, result_callback):
-            from pdfsigner.core.validator.pdf_validator import ValidationResult
+            from pdfsigner.core.validator.pdf_validator import (
+                ValidationResult,
+            )
 
             started.set()
             release.wait(3.0)
@@ -1445,3 +1451,81 @@ class TestDragAndDrop:
         window.dropEvent(event)
         qapp.processEvents()
         assert window.file_list.get_files() == [pdf]
+
+
+class TestMainWindowTrustValidationStatuses:
+    @staticmethod
+    def _signature(field_name: str, status: SignatureStatus) -> SignatureInfo:
+        return SignatureInfo(
+            signer_name="Test Signer",
+            signer_email=None,
+            signing_time=None,
+            is_timestamp_valid=status == SignatureStatus.VALID,
+            certificate_issuer="Test CA",
+            certificate_serial="01",
+            certificate_valid_from=None,
+            certificate_valid_to=None,
+            status=status,
+            status_message=f"Message for {status.value}",
+            field_name=field_name,
+            covers_whole_document=True,
+            is_modification_allowed=False,
+            page_number=1,
+            trusted=status == SignatureStatus.VALID,
+            integrity_ok=status in (SignatureStatus.VALID, SignatureStatus.INTACT_UNTRUSTED),
+            timestamp_trusted=status == SignatureStatus.VALID,
+        )
+
+    @staticmethod
+    def _result(path: Path, status: SignatureStatus) -> ValidationResult:
+        sig = TestMainWindowTrustValidationStatuses._signature("Signature1", status)
+        valid = status == SignatureStatus.VALID
+        return ValidationResult(
+            file_path=path,
+            is_signed=True,
+            signature_count=1,
+            all_valid=valid,
+            all_trusted=valid,
+            signatures=[sig],
+        )
+
+    def test_untrusted_row_uses_warning_status_without_invalid_label(self, make_window, tmp_path):
+        window = make_window()
+        pdf = _make_pdf(tmp_path / "untrusted.pdf")
+        window.add_files([str(pdf)])
+        window._apply_validation_result(self._result(pdf, SignatureStatus.INTACT_UNTRUSTED))
+        assert window.file_list.get_status(pdf) == "warning"
+        message = window.file_list.get_message(pdf)
+        assert "Intact, untrusted signer" in message
+        assert "intact_untrusted" not in message.lower()
+        assert "invalid" not in message.lower()
+        assert window.file_list.get_status(pdf) != "signed"
+
+    def test_trusted_row_uses_signed_status(self, make_window, tmp_path):
+        window = make_window()
+        pdf = _make_pdf(tmp_path / "trusted.pdf")
+        window.add_files([str(pdf)])
+        window._apply_validation_result(self._result(pdf, SignatureStatus.VALID))
+        assert window.file_list.get_status(pdf) == "signed"
+
+    def test_finished_with_untrusted_reports_warning_not_invalid(self, make_window, tmp_path):
+        window = make_window()
+        pdf = _make_pdf(tmp_path / "untrusted.pdf")
+        window._validation_active = True
+        window._on_validation_finished([self._result(pdf, SignatureStatus.INTACT_UNTRUSTED)])
+        message = window.job_panel.message_label.text()
+        assert "untrusted" in message.lower()
+        assert "some issues" not in message.lower()
+        assert "invalid" not in message.lower()
+        assert window.job_panel.status == "warning"
+        assert window.job_panel.property("status") == "warning"
+        assert window.toast.property("tone") == "warning"
+
+    def test_finished_with_trusted_reports_success(self, make_window, tmp_path):
+        window = make_window()
+        pdf = _make_pdf(tmp_path / "trusted.pdf")
+        window._validation_active = True
+        window._on_validation_finished([self._result(pdf, SignatureStatus.VALID)])
+        assert window.job_panel.status == "done"
+        assert window.job_panel.property("status") == "success"
+        assert "valid signature" in window.job_panel.message_label.text().lower()

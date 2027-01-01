@@ -14,10 +14,16 @@ from pdfsigner.api.schemas.validate import (
     ValidateResponse,
 )
 from pdfsigner.api.schemas.validate import (
+    DocumentTimestampValidation as APIDocumentTimestampValidation,
+)
+from pdfsigner.api.schemas.validate import (
     LTVInfo as APILTVInfo,
 )
 from pdfsigner.api.schemas.validate import (
     SignatureInfo as APISignatureInfo,
+)
+from pdfsigner.core.validator.pdf_validator import (
+    DocumentTimestampValidation as CoreDocumentTimestampValidation,
 )
 from pdfsigner.core.validator.pdf_validator import (
     LTVInfo as CoreLTVInfo,
@@ -139,11 +145,30 @@ class ValidationService:
             filename=result.file_path.name,
             is_signed=result.is_signed,
             is_valid=result.all_valid,
+            all_trusted=result.all_trusted,
             signature_count=result.signature_count,
             signatures=api_signatures,
+            document_timestamps=[
+                self._convert_document_timestamp(ts) for ts in result.document_timestamps
+            ],
             ltv_info=ltv_info,
             pades_level=pades_level,
             errors=errors,
+        )
+
+    @staticmethod
+    def _convert_document_timestamp(
+        ts: CoreDocumentTimestampValidation,
+    ) -> APIDocumentTimestampValidation:
+        return APIDocumentTimestampValidation(
+            field_name=ts.field_name,
+            signing_time=ts.signing_time,
+            valid=ts.valid,
+            intact=ts.intact,
+            trusted=ts.trusted,
+            status=ts.status.value,
+            message=ts.message,
+            validation_time=ts.validation_time,
         )
 
     def _convert_signature_info(self, sig: CoreSignatureInfo) -> APISignatureInfo:
@@ -187,9 +212,17 @@ class ValidationService:
             location=None,  # Core SignatureInfo doesn't have location field
             is_valid=is_valid,
             validation_errors=validation_errors,
-            has_timestamp=sig.is_timestamp_valid,
-            timestamp_time=sig.signing_time if sig.is_timestamp_valid else None,
+            has_timestamp=sig.timestamp_trusted,
+            timestamp_time=sig.signing_time if sig.timestamp_trusted else None,
             pades_level=pades_level,
+            status=sig.status.value,
+            trusted=sig.trusted,
+            integrity_ok=sig.integrity_ok,
+            trust_anchor=sig.trust_anchor,
+            trust_problem=sig.trust_problem,
+            revocation_source=sig.revocation_source,
+            timestamp_trusted=sig.timestamp_trusted,
+            validation_time=sig.validation_time,
         )
 
     def _convert_ltv_info(self, ltv: CoreLTVInfo) -> APILTVInfo:

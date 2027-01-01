@@ -7,6 +7,7 @@ Implements the 'validate' command to validate PDF signatures.
 """
 
 import argparse
+from collections import Counter
 
 from loguru import logger
 
@@ -40,20 +41,39 @@ def cmd_validate(args: argparse.Namespace) -> int:
 
         total_signatures += result.signature_count
 
-        if result.all_valid:
-            print(f"✓ {pdf_path.name}: {result.signature_count} valid signature(s)")
+        if result.all_trusted:
+            print(f"✓ {pdf_path.name}: {result.signature_count} valid and trusted signature(s)")
         else:
-            print(f"⚠ {pdf_path.name}: {result.signature_count} signature(s), some invalid")
+            status_counts = Counter(sig.status.value for sig in result.signatures)
+            status_summary = ", ".join(
+                f"{count} {status}" for status, count in status_counts.items()
+            )
+            print(
+                f"⚠ {pdf_path.name}: {result.signature_count} signature(s) "
+                f"({status_summary or 'not trusted'})"
+            )
             all_valid = False
 
         # Show details if verbose
         if args.verbose:
             for sig in result.signatures:
-                status_icon = "✓" if sig.status == SignatureStatus.VALID else "✗"
+                if sig.status == SignatureStatus.VALID:
+                    status_icon = "✓"
+                elif sig.status in (
+                    SignatureStatus.INTACT_UNTRUSTED,
+                    SignatureStatus.INDETERMINATE,
+                    SignatureStatus.UNKNOWN,
+                ):
+                    status_icon = "⚠"
+                else:
+                    status_icon = "✗"
                 ts_info = ""
-                if sig.is_timestamp_valid and sig.signing_time:
+                if sig.timestamp_trusted and sig.signing_time:
                     ts_info = f" ({sig.signing_time.strftime('%d/%m/%Y %H:%M')})"
-                print(f"    {status_icon} {sig.signer_name}{ts_info}")
+                print(
+                    f"    {status_icon} {sig.signer_name} "
+                    f"[{sig.status.value}]{ts_info}: {sig.status_message}"
+                )
 
     print(f"\nTotal: {len(pdf_files)} file(s), {total_signatures} signature(s)")
     return 0 if all_valid else 1

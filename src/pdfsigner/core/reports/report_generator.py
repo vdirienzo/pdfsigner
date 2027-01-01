@@ -19,7 +19,7 @@ from pdfsigner.core.reports.report_pdf_builder import (
     result_status_label,
 )
 from pdfsigner.core.types.report_format import ReportFormat
-from pdfsigner.core.validator.pdf_validator import ValidationResult
+from pdfsigner.core.validator.pdf_validator import SignatureInfo, ValidationResult
 
 
 @dataclass
@@ -99,24 +99,41 @@ class ValidationReportGenerator:
         "Signed",
         "Signature Count",
         "All Valid",
+        "All Trusted",
         "Signer Name",
         "Signer Email",
         "Signing Time",
         "Certificate Valid Until",
+        "Signature Status",
+        "Trusted",
+        "Integrity OK",
+        "Trust Anchor",
+        "Trust Problem",
+        "Revocation Source",
+        "Timestamp Trusted",
+        "Validation Time",
         "Error",
     ]
 
-    def _build_csv_row(self, result: ValidationResult) -> list:
-        """Build a single CSV row from a validation result."""
+    def _build_csv_row_for_signature(
+        self, result: ValidationResult, sig: SignatureInfo | None
+    ) -> list:
+        """Build one CSV row for a file/signature pair."""
         status = result_status_label(result)
-
         signer_name = ""
         signer_email = ""
         signing_time = ""
         cert_valid_until = ""
+        signature_status = ""
+        trusted = ""
+        integrity_ok = ""
+        trust_anchor = ""
+        trust_problem = ""
+        revocation_source = ""
+        timestamp_trusted = ""
+        validation_time = ""
 
-        if result.signatures:
-            sig = result.signatures[0]
+        if sig is not None:
             signer_name = sig.signer_name
             signer_email = sig.signer_email or ""
             signing_time = (
@@ -125,6 +142,16 @@ class ValidationReportGenerator:
             cert_valid_until = (
                 sig.certificate_valid_to.strftime("%Y-%m-%d") if sig.certificate_valid_to else ""
             )
+            signature_status = sig.status.value
+            trusted = "Yes" if sig.trusted else "No"
+            integrity_ok = "Yes" if sig.integrity_ok else "No"
+            trust_anchor = sig.trust_anchor or ""
+            trust_problem = sig.trust_problem or ""
+            revocation_source = sig.revocation_source or "revocation not checked"
+            timestamp_trusted = "Yes" if sig.timestamp_trusted else "No"
+            validation_time = (
+                sig.validation_time.strftime("%Y-%m-%d %H:%M:%S") if sig.validation_time else ""
+            )
 
         return [
             result.file_path.name,
@@ -132,12 +159,31 @@ class ValidationReportGenerator:
             "Yes" if result.is_signed else "No",
             result.signature_count,
             "Yes" if result.all_valid else "No",
+            "Yes" if result.all_trusted else "No",
             signer_name,
             signer_email,
             signing_time,
             cert_valid_until,
+            signature_status,
+            trusted,
+            integrity_ok,
+            trust_anchor,
+            trust_problem,
+            revocation_source,
+            timestamp_trusted,
+            validation_time,
             result.error or "",
         ]
+
+    def _build_csv_rows(self, result: ValidationResult) -> list[list]:
+        """Build CSV rows, one per signature (or one empty row for unsigned files)."""
+        if result.signatures:
+            return [self._build_csv_row_for_signature(result, sig) for sig in result.signatures]
+        return [self._build_csv_row_for_signature(result, None)]
+
+    def _build_csv_row(self, result: ValidationResult) -> list:
+        """Build the first CSV row for a validation result (backwards compatible)."""
+        return self._build_csv_rows(result)[0]
 
     def generate_csv(self, results: list[ValidationResult]) -> str:
         """Generate CSV report (Excel-compatible).
@@ -153,7 +199,8 @@ class ValidationReportGenerator:
         writer.writerow(self._CSV_HEADERS)
 
         for result in results:
-            writer.writerow(self._build_csv_row(result))
+            for row in self._build_csv_rows(result):
+                writer.writerow(row)
 
         return output.getvalue()
 
@@ -186,8 +233,24 @@ class ValidationReportGenerator:
                 "is_signed": result.is_signed,
                 "signature_count": result.signature_count,
                 "all_valid": result.all_valid,
+                "all_trusted": result.all_trusted,
                 "error": result.error,
                 "signatures": signatures_list,
+                "document_timestamps": [
+                    {
+                        "field_name": ts.field_name,
+                        "signing_time": ts.signing_time.isoformat() if ts.signing_time else None,
+                        "valid": ts.valid,
+                        "intact": ts.intact,
+                        "trusted": ts.trusted,
+                        "status": ts.status.value,
+                        "message": ts.message,
+                        "validation_time": ts.validation_time.isoformat()
+                        if ts.validation_time
+                        else None,
+                    }
+                    for ts in result.document_timestamps
+                ],
             }
 
             for sig in result.signatures:
@@ -196,6 +259,7 @@ class ValidationReportGenerator:
                     "signer_email": sig.signer_email,
                     "signing_time": sig.signing_time.isoformat() if sig.signing_time else None,
                     "is_timestamp_valid": sig.is_timestamp_valid,
+                    "timestamp_trusted": sig.timestamp_trusted,
                     "certificate": {
                         "issuer": sig.certificate_issuer,
                         "serial": sig.certificate_serial,
@@ -212,6 +276,14 @@ class ValidationReportGenerator:
                     },
                     "status": sig.status.value,
                     "status_message": sig.status_message,
+                    "trusted": sig.trusted,
+                    "integrity_ok": sig.integrity_ok,
+                    "trust_anchor": sig.trust_anchor,
+                    "trust_problem": sig.trust_problem,
+                    "revocation_source": sig.revocation_source or "revocation not checked",
+                    "validation_time": sig.validation_time.isoformat()
+                    if sig.validation_time
+                    else None,
                     "field_name": sig.field_name,
                     "covers_whole_document": sig.covers_whole_document,
                     "is_modification_allowed": sig.is_modification_allowed,
@@ -229,6 +301,7 @@ class ValidationReportGenerator:
         signed = sum(1 for r in results if r.is_signed)
         unsigned = total - signed
         all_valid = sum(1 for r in results if r.all_valid and r.is_signed)
+        all_trusted = sum(1 for r in results if r.all_trusted and r.is_signed)
         has_issues = signed - all_valid
         errors = sum(1 for r in results if r.error is not None)
 
@@ -237,6 +310,7 @@ class ValidationReportGenerator:
             "signed_files": signed,
             "unsigned_files": unsigned,
             "all_valid": all_valid,
+            "all_trusted": all_trusted,
             "has_issues": has_issues,
             "errors": errors,
         }
@@ -250,9 +324,10 @@ class ValidationReportGenerator:
                 status_counter["error"] += 1
             elif not result.is_signed:
                 status_counter["unsigned"] += 1
-            elif result.all_valid:
+            elif result.all_trusted:
                 status_counter["valid"] += 1
             else:
-                status_counter["invalid"] += 1
+                label = result_status_label(result).lower()
+                status_counter[label] += 1
 
         return dict(status_counter)

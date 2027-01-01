@@ -252,8 +252,12 @@ def generate_expired_cert(subject_name: str, issuer_cert, issuer_key):
 
 
 @pytest.fixture
-def trust_store():
-    """Create empty trust store."""
+def trust_store(tmp_path, monkeypatch):
+    """Create empty trust store backed by an isolated config directory."""
+    monkeypatch.setattr(
+        "pdfsigner.core.certificate.trust_store.get_app_config_dir",
+        lambda: tmp_path / "config",
+    )
     return TrustStore()
 
 

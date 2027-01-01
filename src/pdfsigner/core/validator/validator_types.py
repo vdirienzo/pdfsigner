@@ -37,6 +37,9 @@ class SignatureStatus(Enum):
     INVALID = "invalid"
     UNKNOWN = "unknown"
     INDETERMINATE = "indeterminate"
+    INTACT_UNTRUSTED = "intact_untrusted"
+    REVOKED = "revoked"
+    EXPIRED = "expired"
 
 
 class PAdESLevel(str, Enum):
@@ -87,6 +90,27 @@ class SignatureInfo:
     argentine_compliance_result: ArgentineValidationResult | None = None  # Argentine Ley 25.506
     eidas_level: str | None = None  # "QES", "AdES-QC", "AdES", "Basic" or None
     eidas_tsp_name: str | None = None  # Qualified TSP name from EUTL
+    trusted: bool = False
+    integrity_ok: bool = False
+    trust_anchor: str | None = None
+    trust_problem: str | None = None
+    revocation_source: str | None = None
+    timestamp_trusted: bool = False
+    validation_time: datetime | None = None
+
+
+@dataclass
+class DocumentTimestampValidation:
+    """Validation result for a PDF /DocTimeStamp entry."""
+
+    field_name: str
+    signing_time: datetime | None
+    valid: bool
+    intact: bool
+    trusted: bool
+    status: SignatureStatus
+    message: str
+    validation_time: datetime
 
 
 @dataclass
@@ -99,3 +123,5 @@ class ValidationResult:
     all_valid: bool
     signatures: list[SignatureInfo]
     error: str | None = None
+    all_trusted: bool = False
+    document_timestamps: list[DocumentTimestampValidation] = field(default_factory=list)

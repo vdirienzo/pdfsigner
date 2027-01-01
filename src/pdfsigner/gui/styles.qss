@@ -1557,7 +1557,39 @@ QFrame#signatureCard[status="error"] {
 
 QFrame#signatureCard[status="unknown"],
 QFrame#signatureCard[status="indeterminate"],
+QFrame#signatureCard[status="intact_untrusted"],
+QFrame#signatureCard[status="expired"],
 QFrame#signatureCard[status="warning"] {
+    border-left: 3px solid $warning;
+}
+
+QFrame#signatureCard[status="revoked"] {
+    border-left: 3px solid $error;
+}
+
+QFrame#documentTimestampCard {
+    background-color: $surface;
+    border: 1px solid $border;
+    border-left: 3px solid $info;
+    border-radius: 10px;
+}
+
+QFrame#documentTimestampCard[status="valid"],
+QFrame#documentTimestampCard[status="signed"] {
+    border-left: 3px solid $success;
+}
+
+QFrame#documentTimestampCard[status="invalid"],
+QFrame#documentTimestampCard[status="error"],
+QFrame#documentTimestampCard[status="revoked"] {
+    border-left: 3px solid $error;
+}
+
+QFrame#documentTimestampCard[status="unknown"],
+QFrame#documentTimestampCard[status="indeterminate"],
+QFrame#documentTimestampCard[status="intact_untrusted"],
+QFrame#documentTimestampCard[status="expired"],
+QFrame#documentTimestampCard[status="warning"] {
     border-left: 3px solid $warning;
 }
 

@@ -20,7 +20,7 @@ from reportlab.platypus import (
     TableStyle,
 )
 
-from pdfsigner.core.validator.pdf_validator import ValidationResult
+from pdfsigner.core.validator.pdf_validator import SignatureStatus, ValidationResult
 
 
 def setup_custom_styles() -> dict:
@@ -52,12 +52,39 @@ def setup_custom_styles() -> dict:
     return styles
 
 
+_STATUS_SEVERITY: dict[SignatureStatus, int] = {
+    SignatureStatus.VALID: 0,
+    SignatureStatus.UNKNOWN: 1,
+    SignatureStatus.INTACT_UNTRUSTED: 1,
+    SignatureStatus.INDETERMINATE: 1,
+    SignatureStatus.REVOKED: 2,
+    SignatureStatus.EXPIRED: 2,
+    SignatureStatus.INVALID: 2,
+}
+
+
 def result_status_label(result: ValidationResult) -> str:
-    """Determine human-readable status label for a validation result."""
+    """Determine human-readable status label for a validation result.
+
+    Multi-signature documents aggregate to the worst severity:
+    REVOKED/EXPIRED/INVALID > INDETERMINATE/INTACT_UNTRUSTED/UNKNOWN > VALID.
+    """
     if result.error:
         return "ERROR"
     if not result.is_signed:
         return "UNSIGNED"
+    statuses = [sig.status for sig in result.signatures]
+    if statuses:
+        worst_status = statuses[0]
+        worst_severity = _STATUS_SEVERITY.get(worst_status, 1)
+        for status in statuses[1:]:
+            severity = _STATUS_SEVERITY.get(status, 1)
+            if severity > worst_severity:
+                worst_status = status
+                worst_severity = severity
+        if worst_severity == 0:
+            return "VALID"
+        return worst_status.value.upper()
     if result.all_valid:
         return "VALID"
     return "INVALID"
@@ -69,8 +96,11 @@ def result_status_color(result: ValidationResult) -> colors.HexColor:
         return colors.HexColor("#fee")
     if not result.is_signed:
         return colors.HexColor("#eee")
-    if result.all_valid:
+    label = result_status_label(result)
+    if label == "VALID":
         return colors.HexColor("#efe")
+    if label in {"REVOKED", "EXPIRED", "INVALID"}:
+        return colors.HexColor("#fee")
     return colors.HexColor("#ffe")
 
 
@@ -85,6 +115,7 @@ def generate_pdf_summary(results: list[ValidationResult], styles: dict) -> list[
     signed_files = sum(1 for r in results if r.is_signed)
     unsigned_files = total_files - signed_files
     all_valid = sum(1 for r in results if r.all_valid and r.is_signed)
+    all_trusted = sum(1 for r in results if r.all_trusted and r.is_signed)
     has_issues = signed_files - all_valid
     errors = sum(1 for r in results if r.error is not None)
 
@@ -94,17 +125,22 @@ def generate_pdf_summary(results: list[ValidationResult], styles: dict) -> list[
         [
             "Signed Files",
             str(signed_files),
-            f"{signed_files / total_files * 100:.1f}%",
+            f"{signed_files / total_files * 100:.1f}%" if total_files else "0%",
         ],
         [
             "Unsigned Files",
             str(unsigned_files),
-            f"{unsigned_files / total_files * 100:.1f}%",
+            f"{unsigned_files / total_files * 100:.1f}%" if total_files else "0%",
         ],
         [
             "All Valid",
             str(all_valid),
             f"{all_valid / total_files * 100:.1f}%" if total_files > 0 else "0%",
+        ],
+        [
+            "All Trusted",
+            str(all_trusted),
+            f"{all_trusted / total_files * 100:.1f}%" if total_files > 0 else "0%",
         ],
         [
             "Has Issues",
@@ -200,6 +236,12 @@ def generate_certificate_details(results: list[ValidationResult], styles: dict) 
             valid_to = (
                 sig.certificate_valid_to.strftime("%Y-%m-%d") if sig.certificate_valid_to else "N/A"
             )
+            validation_time = (
+                sig.validation_time.strftime("%Y-%m-%d %H:%M:%S UTC")
+                if sig.validation_time
+                else "N/A"
+            )
+            timestamp_text = "trusted" if sig.timestamp_trusted else "not trusted"
             cert_text = f"""
             <para fontSize="8">
             <b>Signature {i}:</b><br/>
@@ -208,10 +250,29 @@ def generate_certificate_details(results: list[ValidationResult], styles: dict) 
             &nbsp;&nbsp;Issuer: {sig.certificate_issuer}<br/>
             &nbsp;&nbsp;Valid: {valid_from} to {valid_to}<br/>
             &nbsp;&nbsp;Status: {sig.status.value}<br/>
+            &nbsp;&nbsp;Trusted: {"Yes" if sig.trusted else "No"}<br/>
+            &nbsp;&nbsp;Integrity OK: {"Yes" if sig.integrity_ok else "No"}<br/>
+            &nbsp;&nbsp;Trust anchor: {sig.trust_anchor or "N/A"}<br/>
+            &nbsp;&nbsp;Trust problem: {sig.trust_problem or "N/A"}<br/>
+            &nbsp;&nbsp;Revocation source: {sig.revocation_source or "revocation not checked"}<br/>
+            &nbsp;&nbsp;Timestamp: {timestamp_text}<br/>
+            &nbsp;&nbsp;Validation time: {validation_time}<br/>
             &nbsp;&nbsp;Message: {sig.status_message}
             </para>
             """
             elements.append(Paragraph(cert_text, styles["Normal"]))
+
+        for ts_index, ts in enumerate(result.document_timestamps, start=1):
+            ts_text = f"""
+            <para fontSize="8">
+            <b>Document Timestamp {ts_index}:</b><br/>
+            &nbsp;&nbsp;Field: {ts.field_name}<br/>
+            &nbsp;&nbsp;Status: {ts.status.value}<br/>
+            &nbsp;&nbsp;Trusted: {"Yes" if ts.trusted else "No"}<br/>
+            &nbsp;&nbsp;Message: {ts.message}
+            </para>
+            """
+            elements.append(Paragraph(ts_text, styles["Normal"]))
 
     return elements
 

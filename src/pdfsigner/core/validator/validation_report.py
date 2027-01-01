@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from pdfsigner.core.validator.eidas_validator import ValidationStatus
-from pdfsigner.core.validator.pdf_validator import ValidationResult
+from pdfsigner.core.validator.pdf_validator import SignatureStatus, ValidationResult
 from pdfsigner.core.validator.validation_report_builders import build_signature_report
 from pdfsigner.core.validator.validation_report_types import SubIndication
 
@@ -50,7 +50,8 @@ def _determine_overall_indication(
     if not validation_result.is_signed:
         return ValidationStatus.INDETERMINATE.value, SubIndication.SIGNED_DATA_NOT_FOUND.value
 
-    if validation_result.all_valid:
+    statuses = [sig.status for sig in validation_result.signatures]
+    if statuses and all(status == SignatureStatus.VALID for status in statuses):
         has_revocation_issue = any(
             sig.revocation_status == "revoked" for sig in validation_result.signatures
         )
@@ -58,13 +59,26 @@ def _determine_overall_indication(
             return ValidationStatus.TOTAL_FAILED.value, SubIndication.REVOKED.value
         return ValidationStatus.TOTAL_PASSED.value, None
 
-    # Find first failing sub-indication
+    failed_statuses = {
+        SignatureStatus.REVOKED,
+        SignatureStatus.EXPIRED,
+        SignatureStatus.INVALID,
+    }
+    if any(status in failed_statuses for status in statuses):
+        overall_sub = None
+        for report in signature_reports:
+            if report["main_indication"] == ValidationStatus.TOTAL_FAILED.value:
+                overall_sub = report["sub_indication"]
+                break
+        return ValidationStatus.TOTAL_FAILED.value, overall_sub
+
+    # Untrusted / indeterminate / unsigned-with-issues
     overall_sub = None
     for report in signature_reports:
         if report["main_indication"] != ValidationStatus.TOTAL_PASSED.value:
             overall_sub = report["sub_indication"]
             break
-    return ValidationStatus.TOTAL_FAILED.value, overall_sub
+    return ValidationStatus.INDETERMINATE.value, overall_sub
 
 
 def _determine_highest_quality(signature_reports: list[dict[str, Any]]) -> str:
@@ -160,7 +174,21 @@ def generate_eidas_report(
             "path": str(pdf_path),
             "is_signed": validation_result.is_signed,
             "signature_count": validation_result.signature_count,
+            "all_trusted": validation_result.all_trusted,
         },
+        "document_timestamps": [
+            {
+                "field_name": ts.field_name,
+                "signing_time": ts.signing_time.isoformat() if ts.signing_time else None,
+                "valid": ts.valid,
+                "intact": ts.intact,
+                "trusted": ts.trusted,
+                "status": ts.status.value,
+                "message": ts.message,
+                "validation_time": ts.validation_time.isoformat() if ts.validation_time else None,
+            }
+            for ts in validation_result.document_timestamps
+        ],
         "overall": {
             "main_indication": overall_indication,
             "sub_indication": overall_sub,

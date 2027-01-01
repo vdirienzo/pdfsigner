@@ -268,3 +268,206 @@ msgstr "PDF ist passwortgeschützt"
 
 msgid "TSA connection failed"
 msgstr "TSA-Verbindung fehlgeschlagen"
+
+# Validation trust and signature status UI
+msgid "All signatures are valid and trusted ({})"
+msgstr "Alle Signaturen sind gültig und vertrauenswürdig ({})"
+
+msgid "Allow network revocation checks"
+msgstr "Netzwerk-Revocation-Prüfungen erlauben"
+
+msgid "CA imported: {}"
+msgstr "CA importiert: {}"
+
+msgid "Certificate fingerprint (SHA-256): {}"
+msgstr "Zertifikatsfingerabdruck (SHA-256): {}"
+
+msgid "Certificates (*.pem *.crt *.cer *.der);;All files (*)"
+msgstr "Zertifikate (*.pem *.crt *.cer *.der);;Alle Dateien (*)"
+
+msgid "Custom root CAs and explicitly trusted self-signed certificates"
+msgstr "Eigene Root-CAs und explizit vertrauenswürdige selbstsignierte Zertifikate"
+
+msgid "Document timestamp: {}"
+msgstr "Dokumentzeitstempel: {}"
+
+msgid "Expired"
+msgstr "Abgelaufen"
+
+msgid "Failed to import CA: {}"
+msgstr "CA konnte nicht importiert werden: {}"
+
+msgid "Failed to list trusted certificates: {}"
+msgstr "Vertrauenswürdige Zertifikate konnten nicht aufgelistet werden: {}"
+
+msgid "Failed to remove certificate: {}"
+msgstr "Zertifikat konnte nicht entfernt werden: {}"
+
+msgid "Failed to trust certificate: {}"
+msgstr "Zertifikat konnte nicht als vertrauenswürdig eingestuft werden: {}"
+
+msgid "Fetch OCSP/CRL/AIA information over the network when not present in the PDF"
+msgstr "OCSP-/CRL-/AIA-Informationen über das Netzwerk abrufen, wenn sie nicht im PDF enthalten sind"
+
+msgid "Hard fail"
+msgstr "Streng fehlschlagen"
+
+msgid "How missing revocation information affects validation"
+msgstr "Wie fehlende Widerrufsinformationen die Validierung beeinflussen"
+
+msgid "Import CA Certificate"
+msgstr "CA-Zertifikat importieren"
+
+msgid "Import CA certificate"
+msgstr "CA-Zertifikat importieren"
+
+msgid "Import CA…"
+msgstr "CA importieren…"
+
+msgid "Intact, untrusted signer"
+msgstr "Intakt, nicht vertrauenswürdiger Unterzeichner"
+
+msgid "Load trusted root CAs from the operating system trust store"
+msgstr "Vertrauenswürdige Root-CAs aus dem Truststore des Betriebssystems laden"
+
+msgid "Modified or invalid"
+msgstr "Geändert oder ungültig"
+
+msgid "Network timeout (seconds)"
+msgstr "Netzwerk-Zeitüberschreitung (Sekunden)"
+
+msgid "PIN cache, validation trust, long-term validation and audit"
+msgstr "PIN-Cache, Validierungsvertrauen, Langzeitvalidierung und Audit"
+
+msgid "Remove"
+msgstr "Entfernen"
+
+msgid "Remove trusted certificate"
+msgstr "Vertrauenswürdiges Zertifikat entfernen"
+
+msgid "Require"
+msgstr "Erforderlich"
+
+msgid "Revocation mode"
+msgstr "Widerrufsmodus"
+
+msgid "Revocation source: {}"
+msgstr "Widerrufsquelle: {}"
+
+msgid "Revoked"
+msgstr "Widerrufen"
+
+msgid "Select a certificate to remove"
+msgstr "Wählen Sie ein zu entfernendes Zertifikat aus"
+
+msgid "Self-signed certificate trusted: {}"
+msgstr "Selbstsigniertes Zertifikat als vertrauenswürdig eingestuft: {}"
+
+msgid "Signing time: {}"
+msgstr "Signierzeit: {}"
+
+msgid "Soft fail"
+msgstr "Tolerant fehlschlagen"
+
+msgid "Timeout for network revocation requests (1-60 seconds)"
+msgstr "Zeitüberschreitung für Netzwerk-Widerrufsanfragen (1-60 Sekunden)"
+
+msgid "Timestamp: not trusted"
+msgstr "Zeitstempel: nicht vertrauenswürdig"
+
+msgid "Timestamp: trusted"
+msgstr "Zeitstempel: vertrauenswürdig"
+
+msgid "Trust Self-Signed Certificate"
+msgstr "Selbstsigniertem Zertifikat vertrauen"
+
+msgid "Trust anchor: {}"
+msgstr "Vertrauensanker: {}"
+
+msgid "Trust problem: {}"
+msgstr "Vertrauensproblem: {}"
+
+msgid "Trust self-signed certificate"
+msgstr "Selbstsigniertem Zertifikat vertrauen"
+
+msgid "Trust self-signed…"
+msgstr "Selbstsigniertem vertrauen…"
+
+msgid "Trust store status"
+msgstr "Status des Truststores"
+
+msgid "Trusted CAs and certificates"
+msgstr "Vertrauenswürdige CAs und Zertifikate"
+
+msgid "Trusted certificate not found"
+msgstr "Vertrauenswürdiges Zertifikat nicht gefunden"
+
+msgid "Trusted certificate removed"
+msgstr "Vertrauenswürdiges Zertifikat entfernt"
+
+msgid "Untrusted"
+msgstr "Nicht vertrauenswürdig"
+
+msgid "Use system trust store"
+msgstr "System-Truststore verwenden"
+
+msgid "Valid & trusted"
+msgstr "Gültig und vertrauenswürdig"
+
+msgid "Validation complete: {} signature(s), {} not trusted or invalid"
+msgstr "Validierung abgeschlossen: {} Signatur(en), {} nicht vertrauenswürdig oder ungültig"
+
+msgid "Validation complete: {} untrusted signature(s)"
+msgstr "Validierung abgeschlossen: {} nicht vertrauenswürdige Signatur(en)"
+
+msgid "Validation indeterminate"
+msgstr "Validierung unbestimmt"
+
+msgid "Validation time: {}"
+msgstr "Validierungszeit: {}"
+
+msgid "Validation trust"
+msgstr "Validierungsvertrauen"
+
+msgid "revocation not checked"
+msgstr "Widerruf nicht geprüft"
+
+msgid "untrusted"
+msgstr "nicht vertrauenswürdig"
+
+msgid "{} signature(s) · {}"
+msgstr "{} Signatur(en) · {}"
+
+msgid "{}/{} valid and trusted signatures"
+msgstr "{}/{} gültige und vertrauenswürdige Signaturen"
+
+# Document timestamp and review status UI
+msgid "Needs review"
+msgstr "Prüfung erforderlich"
+
+msgid "Unknown signature status"
+msgstr "Unbekannter Signaturstatus"
+
+msgid "Document timestamps"
+msgstr "Dokumentzeitstempel"
+
+msgid "Valid & trusted timestamp"
+msgstr "Gültiger und vertrauenswürdiger Zeitstempel"
+
+msgid "Intact, untrusted timestamp"
+msgstr "Intakter, nicht vertrauenswürdiger Zeitstempel"
+
+msgid "Timestamp revoked"
+msgstr "Zeitstempel widerrufen"
+
+msgid "Timestamp expired"
+msgstr "Zeitstempel abgelaufen"
+
+msgid "Modified or invalid timestamp"
+msgstr "Geänderter oder ungültiger Zeitstempel"
+
+msgid "Timestamp validation indeterminate"
+msgstr "Zeitstempelvalidierung unbestimmt"
+
+msgid "Unknown timestamp status"
+msgstr "Unbekannter Zeitstempelstatus"

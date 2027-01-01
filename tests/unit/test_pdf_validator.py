@@ -4,8 +4,9 @@ test_pdf_validator.py - Tests for PDFValidator
 Author: Homero Thompson del Lago del Terror
 """
 
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -36,6 +37,12 @@ class TestSignatureStatus:
     def test_indeterminate_status(self):
         """Test INDETERMINATE status value."""
         assert SignatureStatus.INDETERMINATE.value == "indeterminate"
+
+    def test_new_trust_statuses(self):
+        """Test new trust-related status values."""
+        assert SignatureStatus.INTACT_UNTRUSTED.value == "intact_untrusted"
+        assert SignatureStatus.REVOKED.value == "revoked"
+        assert SignatureStatus.EXPIRED.value == "expired"
 
 
 class TestSignatureInfo:
@@ -273,7 +280,7 @@ class TestPDFValidator:
         """Test getting signature fields from PDF without signatures."""
         validator = PDFValidator()
         mock_reader = MagicMock()
-        mock_reader.embedded_signatures = []
+        mock_reader.embedded_regular_signatures = []
 
         fields = validator._get_signature_fields(mock_reader)
 
@@ -289,7 +296,7 @@ class TestPDFValidator:
         mock_sig2 = MagicMock()
         mock_sig2.field_name = "Signature2"
 
-        mock_reader.embedded_signatures = [mock_sig1, mock_sig2]
+        mock_reader.embedded_regular_signatures = [mock_sig1, mock_sig2]
 
         fields = validator._get_signature_fields(mock_reader)
 
@@ -327,9 +334,9 @@ class TestPDFValidatorWithMockedSignatures:
         """Test validation when signature field not in list."""
         validator = PDFValidator()
         mock_reader = MagicMock()
-        mock_reader.embedded_signatures = []
+        mock_reader.embedded_regular_signatures = []
 
-        info = validator._validate_signature(mock_reader, "NonExistent", Path("/tmp/test.pdf"))
+        info = validator._validate_signature(mock_reader, "NonExistent", Path("test.pdf"))
 
         assert info.status == SignatureStatus.UNKNOWN
         assert "not found" in info.status_message.lower()
@@ -547,13 +554,11 @@ class TestGetSignatureFieldsExceptions:
     """Tests for _get_signature_fields exception handling."""
 
     def test_get_signature_fields_raises_exception(self):
-        """Test _get_signature_fields when embedded_signatures raises exception."""
+        """Test _get_signature_fields when embedded_regular_signatures raises."""
         validator = PDFValidator()
 
         mock_reader = MagicMock()
-        mock_reader.embedded_signatures = MagicMock()
-        # Make embedded_signatures raise exception when accessed
-        type(mock_reader).embedded_signatures = property(
+        type(mock_reader).embedded_regular_signatures = property(
             lambda self: (_ for _ in ()).throw(RuntimeError("Cannot access signatures"))
         )
 
@@ -566,9 +571,8 @@ class TestGetSignatureFieldsExceptions:
         validator = PDFValidator()
 
         mock_reader = MagicMock()
-        # Make embedded_signatures iterable but raise during iteration
-        mock_reader.embedded_signatures = MagicMock()
-        mock_reader.embedded_signatures.__iter__ = MagicMock(
+        mock_reader.embedded_regular_signatures = MagicMock()
+        mock_reader.embedded_regular_signatures.__iter__ = MagicMock(
             side_effect=RuntimeError("Iteration failed")
         )
 
@@ -577,8 +581,51 @@ class TestGetSignatureFieldsExceptions:
         assert fields == []
 
 
+def _status(**overrides):
+    """Build a status object with real PdfSignatureStatus semantics."""
+    defaults = {
+        "intact": True,
+        "valid": True,
+        "trusted": True,
+        "trust_problem_indic": None,
+        "revocation_details": None,
+        "docmdp_ok": True,
+        "seed_value_ok": True,
+        "timestamp_validity": None,
+        "content_timestamp_validity": None,
+        "validation_time": datetime(2024, 1, 1, 12, 0, tzinfo=UTC),
+        "signing_cert": MagicMock(),
+        "error_time_horizon": None,
+        "signer_reported_dt": datetime(2024, 1, 1, 11, 59, tzinfo=UTC),
+        "coverage": SimpleNamespace(value=2),
+        "modification_level": None,
+    }
+    defaults.update(overrides)
+    return SimpleNamespace(**defaults)
+
+
+def _mock_signature(
+    field_name: str,
+    cn: str = "Test User",
+    issuer_cn: str = "Test CA",
+    serial: int = 12345,
+):
+    mock_sig = MagicMock()
+    mock_sig.field_name = field_name
+    mock_cert = MagicMock()
+    mock_cert.subject.human_friendly = f"CN={cn},O=Test Org"
+    mock_cert.issuer.human_friendly = f"CN={issuer_cn}"
+    mock_cert.serial_number = serial
+    mock_cert.not_valid_before = datetime(2024, 1, 1)
+    mock_cert.not_valid_after = datetime(2025, 1, 1)
+    mock_cert.extensions = []
+    mock_cert.dump.return_value = b"cert-bytes"
+    mock_sig.signer_cert = mock_cert
+    return mock_sig
+
+
 class TestValidationLoopWithMocks:
-    """Tests for validation loop (lines 105-118) with mocked signatures."""
+    """Tests for validation loop with real status semantics."""
 
     def test_validate_multiple_signatures_all_valid(self, temp_dir: Path):
         """Test validation of PDF with multiple valid signatures."""
@@ -586,62 +633,30 @@ class TestValidationLoopWithMocks:
 
         validator = PDFValidator()
         pdf_path = temp_dir / "multi_signed.pdf"
-
-        # Create mock signatures
-        mock_sig1 = MagicMock()
-        mock_sig1.field_name = "Signature1"
-        mock_cert1 = MagicMock()
-        mock_cert1.subject.human_friendly = "CN=User One"
-        mock_cert1.issuer.human_friendly = "CN=CA One"
-        mock_cert1.serial_number = 1111
-        mock_cert1.not_valid_before = datetime(2024, 1, 1)
-        mock_cert1.not_valid_after = datetime(2025, 1, 1)
-        mock_cert1.extensions = []
-        mock_sig1.signer_cert = mock_cert1
-
-        mock_sig2 = MagicMock()
-        mock_sig2.field_name = "Signature2"
-        mock_cert2 = MagicMock()
-        mock_cert2.subject.human_friendly = "CN=User Two"
-        mock_cert2.issuer.human_friendly = "CN=CA Two"
-        mock_cert2.serial_number = 2222
-        mock_cert2.not_valid_before = datetime(2024, 1, 1)
-        mock_cert2.not_valid_after = datetime(2025, 1, 1)
-        mock_cert2.extensions = []
-        mock_sig2.signer_cert = mock_cert2
-
-        # Mock validation status
-        mock_status1 = MagicMock()
-        mock_status1.valid = True
-        mock_status1.intact = True
-        mock_status1.timestamp_validity = None
-        mock_status1.coverage.value = 2
-        mock_status1.modification_level = None
-
-        mock_status2 = MagicMock()
-        mock_status2.valid = True
-        mock_status2.intact = True
-        mock_status2.timestamp_validity = None
-        mock_status2.coverage.value = 2
-        mock_status2.modification_level = None
+        mock_sig1 = _mock_signature("Signature1", "User One", "CA One", 1111)
+        mock_sig2 = _mock_signature("Signature2", "User Two", "CA Two", 2222)
 
         with (
             patch("builtins.open", mock_open(read_data=b"%PDF-1.4")),
             patch("pdfsigner.core.validator.pdf_validator.PdfFileReader") as mock_reader_class,
+            patch(
+                "pdfsigner.core.validator.pdf_validator.build_validation_context",
+                return_value=MagicMock(),
+            ),
             patch("pdfsigner.core.validator.pdf_validator.validate_pdf_signature") as mock_validate,
         ):
             mock_reader = MagicMock()
-            mock_reader.embedded_signatures = [mock_sig1, mock_sig2]
+            mock_reader.embedded_regular_signatures = [mock_sig1, mock_sig2]
+            mock_reader.embedded_timestamp_signatures = []
             mock_reader_class.return_value = mock_reader
-
-            # Return different status for each call
-            mock_validate.side_effect = [mock_status1, mock_status2]
+            mock_validate.side_effect = [_status(), _status()]
 
             result = validator.validate(pdf_path)
 
             assert result.is_signed is True
             assert result.signature_count == 2
             assert result.all_valid is True
+            assert result.all_trusted is True
             assert len(result.signatures) == 2
             assert result.signatures[0].signer_name == "User One"
             assert result.signatures[1].signer_name == "User Two"
@@ -652,184 +667,125 @@ class TestValidationLoopWithMocks:
 
         validator = PDFValidator()
         pdf_path = temp_dir / "mixed_signed.pdf"
-
-        # Valid signature
-        mock_sig1 = MagicMock()
-        mock_sig1.field_name = "Signature1"
-        mock_cert1 = MagicMock()
-        mock_cert1.subject.human_friendly = "CN=Valid User"
-        mock_cert1.issuer.human_friendly = "CN=CA"
-        mock_cert1.serial_number = 1111
-        mock_cert1.not_valid_before = datetime(2024, 1, 1)
-        mock_cert1.not_valid_after = datetime(2025, 1, 1)
-        mock_cert1.extensions = []
-        mock_sig1.signer_cert = mock_cert1
-
-        # Invalid signature
-        mock_sig2 = MagicMock()
-        mock_sig2.field_name = "Signature2"
-        mock_cert2 = MagicMock()
-        mock_cert2.subject.human_friendly = "CN=Invalid User"
-        mock_cert2.issuer.human_friendly = "CN=CA"
-        mock_cert2.serial_number = 2222
-        mock_cert2.not_valid_before = datetime(2024, 1, 1)
-        mock_cert2.not_valid_after = datetime(2025, 1, 1)
-        mock_cert2.extensions = []
-        mock_sig2.signer_cert = mock_cert2
-
-        mock_status1 = MagicMock()
-        mock_status1.valid = True
-        mock_status1.intact = True
-        mock_status1.timestamp_validity = None
-        mock_status1.coverage.value = 2
-        mock_status1.modification_level = None
-
-        mock_status2 = MagicMock()
-        mock_status2.valid = False
-        mock_status2.intact = False
-        mock_status2.timestamp_validity = None
-        mock_status2.coverage.value = 2
-        mock_status2.modification_level = None
+        mock_sig1 = _mock_signature("Signature1", "Valid User", "CA", 1111)
+        mock_sig2 = _mock_signature("Signature2", "Invalid User", "CA", 2222)
 
         with (
             patch("builtins.open", mock_open(read_data=b"%PDF-1.4")),
             patch("pdfsigner.core.validator.pdf_validator.PdfFileReader") as mock_reader_class,
+            patch(
+                "pdfsigner.core.validator.pdf_validator.build_validation_context",
+                return_value=MagicMock(),
+            ),
             patch("pdfsigner.core.validator.pdf_validator.validate_pdf_signature") as mock_validate,
         ):
             mock_reader = MagicMock()
-            mock_reader.embedded_signatures = [mock_sig1, mock_sig2]
+            mock_reader.embedded_regular_signatures = [mock_sig1, mock_sig2]
+            mock_reader.embedded_timestamp_signatures = []
             mock_reader_class.return_value = mock_reader
-
-            mock_validate.side_effect = [mock_status1, mock_status2]
+            mock_validate.side_effect = [
+                _status(),
+                _status(intact=False, valid=False, trusted=False),
+            ]
 
             result = validator.validate(pdf_path)
 
             assert result.is_signed is True
             assert result.signature_count == 2
-            assert result.all_valid is False  # One invalid signature
+            assert result.all_valid is False
+            assert result.all_trusted is False
             assert result.signatures[0].status == SignatureStatus.VALID
             assert result.signatures[1].status == SignatureStatus.INVALID
 
 
 class TestValidateSignatureWithTimestamp:
-    """Tests for _validate_signature with timestamp information."""
+    """Tests for _validate_signature with trust/timestamp information."""
+
+    def _validate_with_status(self, status, field_name="Signature1"):
+        from unittest.mock import patch
+
+        validator = PDFValidator()
+        mock_reader = MagicMock()
+        mock_sig = _mock_signature(field_name)
+        mock_reader.embedded_regular_signatures = [mock_sig]
+        mock_reader.embedded_timestamp_signatures = []
+        with (
+            patch(
+                "pdfsigner.core.validator.pdf_validator.build_validation_context",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "pdfsigner.core.validator.pdf_validator.validate_pdf_signature",
+                return_value=status,
+            ),
+        ):
+            return validator._validate_signature(mock_reader, field_name, Path("test.pdf"))
 
     def test_validate_signature_with_valid_timestamp(self):
-        """Test signature validation with valid timestamp."""
-        from unittest.mock import patch
+        timestamp = datetime(2024, 6, 15, 10, 30, tzinfo=UTC)
+        status = _status(
+            timestamp_validity=SimpleNamespace(
+                valid=True,
+                intact=True,
+                trusted=True,
+                timestamp=timestamp,
+            )
+        )
+        info = self._validate_with_status(status)
+        assert info.status == SignatureStatus.VALID
+        assert info.trusted is True
+        assert info.timestamp_trusted is True
+        assert info.is_timestamp_valid is True
+        assert info.signing_time == timestamp
+        assert info.validation_time == timestamp
 
-        validator = PDFValidator()
+    def test_validate_signature_with_untrusted_timestamp(self):
+        timestamp = datetime(2024, 6, 15, 10, 30, tzinfo=UTC)
+        reported = datetime(2024, 6, 15, 10, 29, tzinfo=UTC)
+        status = _status(
+            signer_reported_dt=reported,
+            timestamp_validity=SimpleNamespace(
+                valid=True,
+                intact=True,
+                trusted=False,
+                timestamp=timestamp,
+            ),
+        )
+        info = self._validate_with_status(status)
+        assert info.status == SignatureStatus.INDETERMINATE
+        assert info.is_timestamp_valid is False
+        assert info.timestamp_trusted is False
+        assert info.signing_time == reported
+        assert "timestamp" in info.status_message.lower()
 
-        mock_reader = MagicMock()
-        mock_sig = MagicMock()
-        mock_sig.field_name = "Signature1"
+    def test_validate_signature_untrusted_signer_is_intact_untrusted(self):
+        from pyhanko.sign.ades.report import AdESIndeterminate
 
-        mock_cert = MagicMock()
-        mock_cert.subject.human_friendly = "CN=Test User"
-        mock_cert.issuer.human_friendly = "CN=Test CA"
-        mock_cert.serial_number = 12345
-        mock_cert.not_valid_before = datetime(2024, 1, 1)
-        mock_cert.not_valid_after = datetime(2025, 1, 1)
-        mock_cert.extensions = []
-        mock_sig.signer_cert = mock_cert
+        status = _status(
+            trusted=False,
+            trust_problem_indic=AdESIndeterminate.NO_CERTIFICATE_CHAIN_FOUND,
+        )
+        info = self._validate_with_status(status)
+        assert info.status == SignatureStatus.INTACT_UNTRUSTED
+        assert info.trusted is False
+        assert info.integrity_ok is True
+        assert "not trusted" in info.status_message.lower()
+        assert info.trust_problem == "NO_CERTIFICATE_CHAIN_FOUND"
 
-        mock_reader.embedded_signatures = [mock_sig]
-
-        # Mock status with timestamp
-        mock_status = MagicMock()
-        mock_status.valid = True
-        mock_status.intact = True
-        mock_timestamp = MagicMock()
-        mock_timestamp.valid = True
-        mock_timestamp.timestamp = datetime(2024, 6, 15, 10, 30, 0)
-        mock_status.timestamp_validity = mock_timestamp
-        mock_status.coverage.value = 2
-        mock_status.modification_level = None
-
-        with patch(
-            "pdfsigner.core.validator.pdf_validator.validate_pdf_signature",
-            return_value=mock_status,
-        ):
-            info = validator._validate_signature(mock_reader, "Signature1", Path("/tmp/test.pdf"))
-
-            assert info.status == SignatureStatus.VALID
-            assert info.is_timestamp_valid is True
-            assert info.signing_time == datetime(2024, 6, 15, 10, 30, 0)
-
-    def test_validate_signature_with_invalid_timestamp(self):
-        """Test signature validation with invalid timestamp."""
-        from unittest.mock import patch
-
-        validator = PDFValidator()
-
-        mock_reader = MagicMock()
-        mock_sig = MagicMock()
-        mock_sig.field_name = "Signature1"
-
-        mock_cert = MagicMock()
-        mock_cert.subject.human_friendly = "CN=Test User"
-        mock_cert.issuer.human_friendly = "CN=Test CA"
-        mock_cert.serial_number = 12345
-        mock_cert.not_valid_before = datetime(2024, 1, 1)
-        mock_cert.not_valid_after = datetime(2025, 1, 1)
-        mock_cert.extensions = []
-        mock_sig.signer_cert = mock_cert
-
-        mock_reader.embedded_signatures = [mock_sig]
-
-        mock_status = MagicMock()
-        mock_status.valid = True
-        mock_status.intact = True
-        mock_timestamp = MagicMock()
-        mock_timestamp.valid = False
-        mock_timestamp.timestamp = datetime(2024, 6, 15, 10, 30, 0)
-        mock_status.timestamp_validity = mock_timestamp
-        mock_status.coverage.value = 2
-        mock_status.modification_level = None
-
-        with patch(
-            "pdfsigner.core.validator.pdf_validator.validate_pdf_signature",
-            return_value=mock_status,
-        ):
-            info = validator._validate_signature(mock_reader, "Signature1", Path("/tmp/test.pdf"))
-
-            assert info.is_timestamp_valid is False
-            assert info.signing_time == datetime(2024, 6, 15, 10, 30, 0)
-
-    def test_validate_signature_indeterminate_status(self):
-        """Test signature with indeterminate status (intact but not valid)."""
-        from unittest.mock import patch
-
-        validator = PDFValidator()
-
-        mock_reader = MagicMock()
-        mock_sig = MagicMock()
-        mock_sig.field_name = "Signature1"
-
-        mock_cert = MagicMock()
-        mock_cert.subject.human_friendly = "CN=Test User"
-        mock_cert.issuer.human_friendly = "CN=Test CA"
-        mock_cert.serial_number = 12345
-        mock_cert.not_valid_before = datetime(2024, 1, 1)
-        mock_cert.not_valid_after = datetime(2025, 1, 1)
-        mock_cert.extensions = []
-        mock_sig.signer_cert = mock_cert
-
-        mock_reader.embedded_signatures = [mock_sig]
-
-        # Intact but not valid (couldn't verify chain)
-        mock_status = MagicMock()
-        mock_status.valid = False
-        mock_status.intact = True
-        mock_status.timestamp_validity = None
-        mock_status.coverage.value = 2
-        mock_status.modification_level = None
-
-        with patch(
-            "pdfsigner.core.validator.pdf_validator.validate_pdf_signature",
-            return_value=mock_status,
-        ):
-            info = validator._validate_signature(mock_reader, "Signature1", Path("/tmp/test.pdf"))
-
-            assert info.status == SignatureStatus.INDETERMINATE
-            assert "couldn't verify chain" in info.status_message.lower()
+    def test_validate_signature_revoked_certificate(self):
+        reversal = SimpleNamespace(
+            revocation_date=datetime(2024, 3, 1, tzinfo=UTC),
+            revocation_reason=SimpleNamespace(name="key_compromise", native="key_compromise"),
+            ca_revoked=False,
+        )
+        status = _status(
+            trusted=False,
+            revocation_details=reversal,
+            trust_problem_indic=None,
+        )
+        info = self._validate_with_status(status)
+        assert info.status == SignatureStatus.REVOKED
+        assert info.trusted is False
+        assert info.integrity_ok is True
+        assert info.revocation_status == "revoked"
+        assert "revoked" in info.status_message.lower()

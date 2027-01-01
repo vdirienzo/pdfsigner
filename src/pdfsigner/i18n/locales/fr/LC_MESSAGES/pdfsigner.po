@@ -268,3 +268,206 @@ msgstr "Le PDF est protégé par mot de passe"
 
 msgid "TSA connection failed"
 msgstr "Connexion TSA échouée"
+
+# Validation trust and signature status UI
+msgid "All signatures are valid and trusted ({})"
+msgstr "Toutes les signatures sont valides et de confiance ({})"
+
+msgid "Allow network revocation checks"
+msgstr "Autoriser les vérifications de révocation par réseau"
+
+msgid "CA imported: {}"
+msgstr "CA importée : {}"
+
+msgid "Certificate fingerprint (SHA-256): {}"
+msgstr "Empreinte du certificat (SHA-256) : {}"
+
+msgid "Certificates (*.pem *.crt *.cer *.der);;All files (*)"
+msgstr "Certificats (*.pem *.crt *.cer *.der);;Tous les fichiers (*)"
+
+msgid "Custom root CAs and explicitly trusted self-signed certificates"
+msgstr "AC racines personnalisées et certificats auto-signés explicitement approuvés"
+
+msgid "Document timestamp: {}"
+msgstr "Horodatage du document : {}"
+
+msgid "Expired"
+msgstr "Expiré"
+
+msgid "Failed to import CA: {}"
+msgstr "Échec de l'importation de l'AC : {}"
+
+msgid "Failed to list trusted certificates: {}"
+msgstr "Impossible de lister les certificats de confiance : {}"
+
+msgid "Failed to remove certificate: {}"
+msgstr "Impossible de supprimer le certificat : {}"
+
+msgid "Failed to trust certificate: {}"
+msgstr "Impossible de faire confiance au certificat : {}"
+
+msgid "Fetch OCSP/CRL/AIA information over the network when not present in the PDF"
+msgstr "Récupérer les informations OCSP/CRL/AIA sur le réseau si absentes du PDF"
+
+msgid "Hard fail"
+msgstr "Échec strict"
+
+msgid "How missing revocation information affects validation"
+msgstr "Effet de l'absence d'informations de révocation sur la validation"
+
+msgid "Import CA Certificate"
+msgstr "Importer un certificat d'AC"
+
+msgid "Import CA certificate"
+msgstr "Importer un certificat d'AC"
+
+msgid "Import CA…"
+msgstr "Importer une AC…"
+
+msgid "Intact, untrusted signer"
+msgstr "Intègre, signataire non approuvé"
+
+msgid "Load trusted root CAs from the operating system trust store"
+msgstr "Charger les AC racines approuvées depuis le magasin de confiance du système"
+
+msgid "Modified or invalid"
+msgstr "Modifiée ou invalide"
+
+msgid "Network timeout (seconds)"
+msgstr "Délai réseau (secondes)"
+
+msgid "PIN cache, validation trust, long-term validation and audit"
+msgstr "Cache PIN, confiance de validation, validation à long terme et audit"
+
+msgid "Remove"
+msgstr "Supprimer"
+
+msgid "Remove trusted certificate"
+msgstr "Supprimer le certificat approuvé"
+
+msgid "Require"
+msgstr "Obligatoire"
+
+msgid "Revocation mode"
+msgstr "Mode de révocation"
+
+msgid "Revocation source: {}"
+msgstr "Source de révocation : {}"
+
+msgid "Revoked"
+msgstr "Révoqué"
+
+msgid "Select a certificate to remove"
+msgstr "Sélectionnez un certificat à supprimer"
+
+msgid "Self-signed certificate trusted: {}"
+msgstr "Certificat auto-signé approuvé : {}"
+
+msgid "Signing time: {}"
+msgstr "Heure de signature : {}"
+
+msgid "Soft fail"
+msgstr "Échec tolérant"
+
+msgid "Timeout for network revocation requests (1-60 seconds)"
+msgstr "Délai des requêtes de révocation réseau (1-60 secondes)"
+
+msgid "Timestamp: not trusted"
+msgstr "Horodatage : non approuvé"
+
+msgid "Timestamp: trusted"
+msgstr "Horodatage : approuvé"
+
+msgid "Trust Self-Signed Certificate"
+msgstr "Approuver le certificat auto-signé"
+
+msgid "Trust anchor: {}"
+msgstr "Ancre de confiance : {}"
+
+msgid "Trust problem: {}"
+msgstr "Problème de confiance : {}"
+
+msgid "Trust self-signed certificate"
+msgstr "Approuver le certificat auto-signé"
+
+msgid "Trust self-signed…"
+msgstr "Approuver un auto-signé…"
+
+msgid "Trust store status"
+msgstr "État du magasin de confiance"
+
+msgid "Trusted CAs and certificates"
+msgstr "AC et certificats approuvés"
+
+msgid "Trusted certificate not found"
+msgstr "Certificat approuvé introuvable"
+
+msgid "Trusted certificate removed"
+msgstr "Certificat approuvé supprimé"
+
+msgid "Untrusted"
+msgstr "Non approuvé"
+
+msgid "Use system trust store"
+msgstr "Utiliser le magasin de confiance du système"
+
+msgid "Valid & trusted"
+msgstr "Valide et approuvée"
+
+msgid "Validation complete: {} signature(s), {} not trusted or invalid"
+msgstr "Validation terminée : {} signature(s), {} non approuvée(s) ou invalide(s)"
+
+msgid "Validation complete: {} untrusted signature(s)"
+msgstr "Validation terminée : {} signature(s) non approuvée(s)"
+
+msgid "Validation indeterminate"
+msgstr "Validation indéterminée"
+
+msgid "Validation time: {}"
+msgstr "Heure de validation : {}"
+
+msgid "Validation trust"
+msgstr "Confiance de validation"
+
+msgid "revocation not checked"
+msgstr "révocation non vérifiée"
+
+msgid "untrusted"
+msgstr "non approuvé"
+
+msgid "{} signature(s) · {}"
+msgstr "{} signature(s) · {}"
+
+msgid "{}/{} valid and trusted signatures"
+msgstr "{}/{} signatures valides et approuvées"
+
+# Document timestamp and review status UI
+msgid "Needs review"
+msgstr "À vérifier"
+
+msgid "Unknown signature status"
+msgstr "Statut de signature inconnu"
+
+msgid "Document timestamps"
+msgstr "Horodatages du document"
+
+msgid "Valid & trusted timestamp"
+msgstr "Horodatage valide et approuvé"
+
+msgid "Intact, untrusted timestamp"
+msgstr "Intègre, horodatage non approuvé"
+
+msgid "Timestamp revoked"
+msgstr "Horodatage révoqué"
+
+msgid "Timestamp expired"
+msgstr "Horodatage expiré"
+
+msgid "Modified or invalid timestamp"
+msgstr "Horodatage modifié ou invalide"
+
+msgid "Timestamp validation indeterminate"
+msgstr "Validation de l'horodatage indéterminée"
+
+msgid "Unknown timestamp status"
+msgstr "Statut d'horodatage inconnu"

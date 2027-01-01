@@ -267,3 +267,206 @@ msgstr "PDF is password protected"
 
 msgid "TSA connection failed"
 msgstr "TSA connection failed"
+
+# Validation trust and signature status UI
+msgid "All signatures are valid and trusted ({})"
+msgstr "All signatures are valid and trusted ({})"
+
+msgid "Allow network revocation checks"
+msgstr "Allow network revocation checks"
+
+msgid "CA imported: {}"
+msgstr "CA imported: {}"
+
+msgid "Certificate fingerprint (SHA-256): {}"
+msgstr "Certificate fingerprint (SHA-256): {}"
+
+msgid "Certificates (*.pem *.crt *.cer *.der);;All files (*)"
+msgstr "Certificates (*.pem *.crt *.cer *.der);;All files (*)"
+
+msgid "Custom root CAs and explicitly trusted self-signed certificates"
+msgstr "Custom root CAs and explicitly trusted self-signed certificates"
+
+msgid "Document timestamp: {}"
+msgstr "Document timestamp: {}"
+
+msgid "Expired"
+msgstr "Expired"
+
+msgid "Failed to import CA: {}"
+msgstr "Failed to import CA: {}"
+
+msgid "Failed to list trusted certificates: {}"
+msgstr "Failed to list trusted certificates: {}"
+
+msgid "Failed to remove certificate: {}"
+msgstr "Failed to remove certificate: {}"
+
+msgid "Failed to trust certificate: {}"
+msgstr "Failed to trust certificate: {}"
+
+msgid "Fetch OCSP/CRL/AIA information over the network when not present in the PDF"
+msgstr "Fetch OCSP/CRL/AIA information over the network when not present in the PDF"
+
+msgid "Hard fail"
+msgstr "Hard fail"
+
+msgid "How missing revocation information affects validation"
+msgstr "How missing revocation information affects validation"
+
+msgid "Import CA Certificate"
+msgstr "Import CA Certificate"
+
+msgid "Import CA certificate"
+msgstr "Import CA certificate"
+
+msgid "Import CA…"
+msgstr "Import CA…"
+
+msgid "Intact, untrusted signer"
+msgstr "Intact, untrusted signer"
+
+msgid "Load trusted root CAs from the operating system trust store"
+msgstr "Load trusted root CAs from the operating system trust store"
+
+msgid "Modified or invalid"
+msgstr "Modified or invalid"
+
+msgid "Network timeout (seconds)"
+msgstr "Network timeout (seconds)"
+
+msgid "PIN cache, validation trust, long-term validation and audit"
+msgstr "PIN cache, validation trust, long-term validation and audit"
+
+msgid "Remove"
+msgstr "Remove"
+
+msgid "Remove trusted certificate"
+msgstr "Remove trusted certificate"
+
+msgid "Require"
+msgstr "Require"
+
+msgid "Revocation mode"
+msgstr "Revocation mode"
+
+msgid "Revocation source: {}"
+msgstr "Revocation source: {}"
+
+msgid "Revoked"
+msgstr "Revoked"
+
+msgid "Select a certificate to remove"
+msgstr "Select a certificate to remove"
+
+msgid "Self-signed certificate trusted: {}"
+msgstr "Self-signed certificate trusted: {}"
+
+msgid "Signing time: {}"
+msgstr "Signing time: {}"
+
+msgid "Soft fail"
+msgstr "Soft fail"
+
+msgid "Timeout for network revocation requests (1-60 seconds)"
+msgstr "Timeout for network revocation requests (1-60 seconds)"
+
+msgid "Timestamp: not trusted"
+msgstr "Timestamp: not trusted"
+
+msgid "Timestamp: trusted"
+msgstr "Timestamp: trusted"
+
+msgid "Trust Self-Signed Certificate"
+msgstr "Trust Self-Signed Certificate"
+
+msgid "Trust anchor: {}"
+msgstr "Trust anchor: {}"
+
+msgid "Trust problem: {}"
+msgstr "Trust problem: {}"
+
+msgid "Trust self-signed certificate"
+msgstr "Trust self-signed certificate"
+
+msgid "Trust self-signed…"
+msgstr "Trust self-signed…"
+
+msgid "Trust store status"
+msgstr "Trust store status"
+
+msgid "Trusted CAs and certificates"
+msgstr "Trusted CAs and certificates"
+
+msgid "Trusted certificate not found"
+msgstr "Trusted certificate not found"
+
+msgid "Trusted certificate removed"
+msgstr "Trusted certificate removed"
+
+msgid "Untrusted"
+msgstr "Untrusted"
+
+msgid "Use system trust store"
+msgstr "Use system trust store"
+
+msgid "Valid & trusted"
+msgstr "Valid & trusted"
+
+msgid "Validation complete: {} signature(s), {} not trusted or invalid"
+msgstr "Validation complete: {} signature(s), {} not trusted or invalid"
+
+msgid "Validation complete: {} untrusted signature(s)"
+msgstr "Validation complete: {} untrusted signature(s)"
+
+msgid "Validation indeterminate"
+msgstr "Validation indeterminate"
+
+msgid "Validation time: {}"
+msgstr "Validation time: {}"
+
+msgid "Validation trust"
+msgstr "Validation trust"
+
+msgid "revocation not checked"
+msgstr "revocation not checked"
+
+msgid "untrusted"
+msgstr "untrusted"
+
+msgid "{} signature(s) · {}"
+msgstr "{} signature(s) · {}"
+
+msgid "{}/{} valid and trusted signatures"
+msgstr "{}/{} valid and trusted signatures"
+
+# Document timestamp and review status UI
+msgid "Needs review"
+msgstr "Needs review"
+
+msgid "Unknown signature status"
+msgstr "Unknown signature status"
+
+msgid "Document timestamps"
+msgstr "Document timestamps"
+
+msgid "Valid & trusted timestamp"
+msgstr "Valid & trusted timestamp"
+
+msgid "Intact, untrusted timestamp"
+msgstr "Intact, untrusted timestamp"
+
+msgid "Timestamp revoked"
+msgstr "Timestamp revoked"
+
+msgid "Timestamp expired"
+msgstr "Timestamp expired"
+
+msgid "Modified or invalid timestamp"
+msgstr "Modified or invalid timestamp"
+
+msgid "Timestamp validation indeterminate"
+msgstr "Timestamp validation indeterminate"
+
+msgid "Unknown timestamp status"
+msgstr "Unknown timestamp status"

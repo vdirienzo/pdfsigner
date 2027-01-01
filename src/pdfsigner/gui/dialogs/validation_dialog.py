@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 from PySide6.QtCore import Qt
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from pdfsigner.core.validator.validator_types import (
+    DocumentTimestampValidation,
     PAdESLevel,
     SignatureInfo,
     SignatureStatus,
@@ -62,6 +64,100 @@ def _format_argentine_compliance(compliance: Any) -> str:
     return "\n".join(parts)
 
 
+def _status_display(status: SignatureStatus) -> tuple[str, str, str, str]:
+    """Map a signature status to (label, icon, tone, style property)."""
+    mapping = {
+        SignatureStatus.VALID: (_("Valid & trusted"), "check", "success", "valid"),
+        SignatureStatus.INTACT_UNTRUSTED: (
+            _("Intact, untrusted signer"),
+            "alert-triangle",
+            "warning",
+            "warning",
+        ),
+        SignatureStatus.REVOKED: (_("Revoked"), "x", "error", "invalid"),
+        SignatureStatus.EXPIRED: (_("Expired"), "alert-triangle", "warning", "warning"),
+        SignatureStatus.INVALID: (_("Modified or invalid"), "x", "error", "invalid"),
+        SignatureStatus.INDETERMINATE: (
+            _("Validation indeterminate"),
+            "alert-triangle",
+            "warning",
+            "warning",
+        ),
+        SignatureStatus.UNKNOWN: (
+            _("Unknown signature status"),
+            "help",
+            "warning",
+            "unknown",
+        ),
+    }
+    return mapping.get(
+        status,
+        (_("Unknown signature status"), "help", "warning", "unknown"),
+    )
+
+
+def signature_status_label(status: SignatureStatus) -> str:
+    """Return the localized user-facing label for a signature status."""
+    return _status_display(status)[0]
+
+
+def _document_timestamp_status_display(status: SignatureStatus) -> tuple[str, str, str, str]:
+    """Map a document timestamp status to timestamp/TSA-specific wording."""
+    mapping = {
+        SignatureStatus.VALID: (
+            _("Valid & trusted timestamp"),
+            "check",
+            "success",
+            "valid",
+        ),
+        SignatureStatus.INTACT_UNTRUSTED: (
+            _("Intact, untrusted timestamp"),
+            "alert-triangle",
+            "warning",
+            "warning",
+        ),
+        SignatureStatus.REVOKED: (_("Timestamp revoked"), "x", "error", "invalid"),
+        SignatureStatus.EXPIRED: (
+            _("Timestamp expired"),
+            "alert-triangle",
+            "warning",
+            "warning",
+        ),
+        SignatureStatus.INVALID: (
+            _("Modified or invalid timestamp"),
+            "x",
+            "error",
+            "invalid",
+        ),
+        SignatureStatus.INDETERMINATE: (
+            _("Timestamp validation indeterminate"),
+            "alert-triangle",
+            "warning",
+            "warning",
+        ),
+        SignatureStatus.UNKNOWN: (
+            _("Unknown timestamp status"),
+            "help",
+            "warning",
+            "unknown",
+        ),
+    }
+    return mapping.get(
+        status,
+        (_("Unknown timestamp status"), "help", "warning", "unknown"),
+    )
+
+
+def document_timestamp_status_label(status: SignatureStatus) -> str:
+    """Return the localized user-facing label for a document timestamp status."""
+    return _document_timestamp_status_display(status)[0]
+
+
+def _format_sha256_fingerprint(data: bytes) -> str:
+    digest = hashlib.sha256(data).hexdigest().upper()
+    return ":".join(digest[index : index + 2] for index in range(0, len(digest), 2))
+
+
 def _argentine_is_favourable(compliance: Any) -> bool | None:
     legal = getattr(compliance, "has_legal_validity", None)
     if legal is not None:
@@ -93,6 +189,7 @@ class ValidationDialog(QDialog):
         self.export_button: QPushButton | None = None
         self.close_button: QPushButton | None = None
         self.signature_cards: list[QFrame] = []
+        self.document_timestamp_cards: list[QFrame] = []
         self.view_certificate_buttons: list[QPushButton] = []
         self.summary_icon: IconLabel | None = None
         self.summary_label: QLabel | None = None
@@ -138,7 +235,7 @@ class ValidationDialog(QDialog):
         elif result.error:
             self._show_error(self._content_layout, result)
         elif not result.is_signed:
-            self._show_not_signed(self._content_layout)
+            self._show_not_signed(self._content_layout, result)
         else:
             self._show_signatures(self._content_layout, result)
 
@@ -255,7 +352,11 @@ class ValidationDialog(QDialog):
         content.addWidget(card)
         content.addStretch(1)
 
-    def _show_not_signed(self, content: QVBoxLayout) -> None:
+    def _show_not_signed(
+        self,
+        content: QVBoxLayout,
+        result: ValidationResult | None = None,
+    ) -> None:
         self.state = "unsigned"
         content.addStretch(1)
 
@@ -290,6 +391,24 @@ class ValidationDialog(QDialog):
         card_layout.addWidget(hint)
 
         content.addWidget(card)
+
+        document_timestamps = list(result.document_timestamps) if result is not None else []
+        if document_timestamps:
+            heading = QLabel(_("Document timestamps"), self)
+            heading.setObjectName("sectionTitle")
+            heading.setWordWrap(True)
+            content.addWidget(heading)
+            container = QWidget(self)
+            container_layout = QVBoxLayout(container)
+            container_layout.setContentsMargins(0, 0, 0, 0)
+            container_layout.setSpacing(10)
+            for ts_info in document_timestamps:
+                ts_card = self._create_document_timestamp_card(ts_info)
+                self.document_timestamp_cards.append(ts_card)
+                container_layout.addWidget(ts_card)
+            self.cards_container = container
+            content.addWidget(container)
+
         content.addStretch(1)
 
     def _show_signatures(
@@ -299,20 +418,39 @@ class ValidationDialog(QDialog):
     ) -> None:
         self.state = "signatures"
 
-        if result.all_valid:
+        signatures = result.signatures
+        all_statuses_valid = (
+            all(sig.status == SignatureStatus.VALID for sig in signatures) if signatures else False
+        )
+        success = bool(result.all_trusted) and (all_statuses_valid or not signatures)
+        if success:
             icon_name = "check"
             icon_tone = "success"
-            status_text = _("All signatures are valid ({})").format(result.signature_count)
+            status_text = _("All signatures are valid and trusted ({})").format(
+                result.signature_count
+            )
             status_property = "valid"
             chip_text = _("Valid")
             chip_status = "signed"
         else:
             icon_name = "alert-triangle"
             icon_tone = "warning"
-            valid_count = sum(1 for sig in result.signatures if sig.status == SignatureStatus.VALID)
-            status_text = _("{}/{} valid signatures").format(valid_count, result.signature_count)
+            trusted_count = sum(1 for sig in signatures if sig.status == SignatureStatus.VALID)
+            status_text = _("{}/{} valid and trusted signatures").format(
+                trusted_count, result.signature_count
+            )
             status_property = "warning"
-            chip_text = _("Needs review")
+            if (
+                signatures
+                and all(
+                    sig.status in (SignatureStatus.VALID, SignatureStatus.INTACT_UNTRUSTED)
+                    for sig in signatures
+                )
+                and any(sig.status == SignatureStatus.INTACT_UNTRUSTED for sig in signatures)
+            ):
+                chip_text = _("Untrusted")
+            else:
+                chip_text = _("Needs review")
             chip_status = "warning"
 
         banner = QFrame(self)
@@ -368,6 +506,10 @@ class ValidationDialog(QDialog):
             card = self._create_signature_card(sig)
             self.signature_cards.append(card)
             container_layout.addWidget(card)
+        for ts_info in result.document_timestamps:
+            ts_card = self._create_document_timestamp_card(ts_info)
+            self.document_timestamp_cards.append(ts_card)
+            container_layout.addWidget(ts_card)
         container_layout.addStretch(1)
 
         scroll.setWidget(container)
@@ -396,16 +538,8 @@ class ValidationDialog(QDialog):
         header = QHBoxLayout()
         header.setSpacing(10)
 
-        if sig.status == SignatureStatus.VALID:
-            icon_name, icon_tone, status_prop = "check", "success", "valid"
-            icon_accessible = _("Valid signature")
-        elif sig.status == SignatureStatus.INVALID:
-            icon_name, icon_tone, status_prop = "x", "error", "invalid"
-            icon_accessible = _("Invalid signature")
-        else:
-            icon_name = "help" if sig.status == SignatureStatus.UNKNOWN else "alert-triangle"
-            icon_tone, status_prop = "warning", "unknown"
-            icon_accessible = _("Unknown signature status")
+        label_text, icon_name, icon_tone, status_prop = _status_display(sig.status)
+        icon_accessible = label_text
 
         status_icon = IconLabel(
             icon_name,
@@ -440,21 +574,62 @@ class ValidationDialog(QDialog):
         details_layout.setContentsMargins(36, 0, 0, 0)
         details_layout.setSpacing(4)
 
-        status_label = QLabel(sig.status_message or "", card)
-        status_label.setWordWrap(True)
-        status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        status_label.setProperty("status", status_prop)
-        if sig.status == SignatureStatus.INVALID:
-            status_label.setObjectName("errorText")
-        elif sig.status in (SignatureStatus.UNKNOWN, SignatureStatus.INDETERMINATE):
-            status_label.setObjectName("caption")
-        details_layout.addWidget(status_label)
+        headline_label = QLabel(label_text, card)
+        headline_label.setObjectName("signatureStatusHeadline")
+        headline_label.setProperty("status", status_prop)
+        headline_label.setWordWrap(True)
+        bold_headline = headline_label.font()
+        bold_headline.setBold(True)
+        headline_label.setFont(bold_headline)
+        details_layout.addWidget(headline_label)
+
+        if sig.status_message:
+            status_label = QLabel(sig.status_message, card)
+            status_label.setWordWrap(True)
+            status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            status_label.setProperty("status", status_prop)
+            if sig.status in (SignatureStatus.INVALID, SignatureStatus.REVOKED):
+                status_label.setObjectName("errorText")
+            elif sig.status != SignatureStatus.VALID:
+                status_label.setObjectName("caption")
+            details_layout.addWidget(status_label)
 
         issuer_label = QLabel(_("Issuer: {}").format(sig.certificate_issuer or _("Unknown")), card)
         issuer_label.setObjectName("muted")
         issuer_label.setWordWrap(True)
         issuer_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         details_layout.addWidget(issuer_label)
+
+        if sig.trust_anchor:
+            anchor_label = QLabel(
+                _("Trust anchor: {}").format(sig.trust_anchor),
+                card,
+            )
+            anchor_label.setObjectName("trustAnchor")
+            anchor_label.setWordWrap(True)
+            anchor_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            details_layout.addWidget(anchor_label)
+
+        if sig.trust_problem:
+            problem_label = QLabel(
+                _("Trust problem: {}").format(sig.trust_problem),
+                card,
+            )
+            problem_label.setObjectName("trustProblem")
+            problem_label.setWordWrap(True)
+            problem_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            details_layout.addWidget(problem_label)
+
+        if sig.certificate_bytes:
+            fingerprint = _format_sha256_fingerprint(sig.certificate_bytes)
+            fingerprint_label = QLabel(
+                _("Certificate fingerprint (SHA-256): {}").format(fingerprint),
+                card,
+            )
+            fingerprint_label.setObjectName("certificateFingerprint")
+            fingerprint_label.setWordWrap(True)
+            fingerprint_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            details_layout.addWidget(fingerprint_label)
 
         coverage = (
             _("Covers entire document")
@@ -516,6 +691,37 @@ class ValidationDialog(QDialog):
             revocation_row.addWidget(revocation_label, 1)
             details_layout.addLayout(revocation_row)
 
+        revocation_source = sig.revocation_source or _("revocation not checked")
+        source_label = QLabel(
+            _("Revocation source: {}").format(revocation_source),
+            card,
+        )
+        source_label.setObjectName("revocationSource")
+        source_label.setProperty("revocationSource", sig.revocation_source or "not_checked")
+        source_label.setWordWrap(True)
+        source_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        details_layout.addWidget(source_label)
+
+        timestamp_text = (
+            _("Timestamp: trusted") if sig.timestamp_trusted else _("Timestamp: not trusted")
+        )
+        timestamp_label = QLabel(timestamp_text, card)
+        timestamp_label.setObjectName("timestampStatus")
+        timestamp_label.setProperty(
+            "timestampStatus", "trusted" if sig.timestamp_trusted else "untrusted"
+        )
+        timestamp_label.setWordWrap(True)
+        details_layout.addWidget(timestamp_label)
+
+        if sig.validation_time is not None:
+            validation_time_label = QLabel(
+                _("Validation time: {}").format(sig.validation_time.strftime("%d/%m/%Y %H:%M")),
+                card,
+            )
+            validation_time_label.setObjectName("validationTime")
+            validation_time_label.setWordWrap(True)
+            details_layout.addWidget(validation_time_label)
+
         if sig.eidas_level:
             eidas_label = QLabel(_("eIDAS Level: {}").format(sig.eidas_level), card)
             eidas_label.setObjectName("muted")
@@ -563,6 +769,80 @@ class ValidationDialog(QDialog):
             button_row.addStretch(1)
             main_layout.addLayout(button_row)
 
+        return card
+
+    def _create_document_timestamp_card(self, ts_info: DocumentTimestampValidation) -> QFrame:
+        card = QFrame(self)
+        card.setObjectName("documentTimestampCard")
+        card.setFrameShape(QFrame.Shape.NoFrame)
+        status_value = getattr(ts_info.status, "value", "unknown")
+        card.setProperty("status", status_value)
+        repolish(card)
+
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(6)
+
+        label_text, icon_name, icon_tone, status_prop = _document_timestamp_status_display(
+            ts_info.status
+        )
+        header = QHBoxLayout()
+        header.setSpacing(10)
+        status_icon = IconLabel(
+            icon_name,
+            icon_tone,
+            16,
+            card,
+            accessible_name=label_text,
+        )
+        status_icon.setObjectName("signatureStatusIcon")
+        status_icon.setProperty("status", status_prop)
+        status_icon.setFixedSize(28, 28)
+        repolish(status_icon)
+        header.addWidget(status_icon, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        title = QLabel(
+            _("Document timestamp: {}").format(ts_info.field_name),
+            card,
+        )
+        title.setObjectName("sectionTitle")
+        title.setWordWrap(True)
+        header.addWidget(title, 1)
+        layout.addLayout(header)
+
+        details = QVBoxLayout()
+        details.setContentsMargins(36, 0, 0, 0)
+        details.setSpacing(4)
+        headline = QLabel(label_text, card)
+        headline.setObjectName("signatureStatusHeadline")
+        headline.setProperty("status", status_prop)
+        headline.setWordWrap(True)
+        details.addWidget(headline)
+        message = QLabel(ts_info.message, card)
+        message.setWordWrap(True)
+        message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        details.addWidget(message)
+        trusted_label = QLabel(
+            _("Timestamp: trusted") if ts_info.trusted else _("Timestamp: not trusted"),
+            card,
+        )
+        trusted_label.setObjectName("timestampStatus")
+        trusted_label.setProperty("timestampStatus", "trusted" if ts_info.trusted else "untrusted")
+        details.addWidget(trusted_label)
+        if ts_info.signing_time is not None:
+            details.addWidget(
+                QLabel(
+                    _("Signing time: {}").format(ts_info.signing_time.strftime("%d/%m/%Y %H:%M")),
+                    card,
+                )
+            )
+        details.addWidget(
+            QLabel(
+                _("Validation time: {}").format(ts_info.validation_time.strftime("%d/%m/%Y %H:%M")),
+                card,
+            )
+        )
+        layout.addLayout(details)
         return card
 
     # ------------------------------------------------------------------

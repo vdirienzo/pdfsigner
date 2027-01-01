@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from cryptography.hazmat.primitives import hashes
 from loguru import logger
 from PIL import Image
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
@@ -46,6 +47,7 @@ from PySide6.QtWidgets import (
 )
 
 from pdfsigner.config.settings import Settings, get_settings, reload_settings
+from pdfsigner.core.certificate.trust_store import TrustStore
 from pdfsigner.core.remote.qtsp_presets import QTSP_PRESETS
 from pdfsigner.core.security.template_validator import validate_template_file
 from pdfsigner.core.signature import (
@@ -78,6 +80,7 @@ EU_EEA_TERRITORIES: dict[str, str] = {
     "IS": "Iceland (EEA)", "LI": "Liechtenstein (EEA)", "NO": "Norway (EEA)",
 }
 # fmt: on
+
 
 # TSA choices: (label, URL). None marks the "Custom URL" entry.
 def tsa_preset_options() -> list[tuple[str, str | None]]:
@@ -116,6 +119,15 @@ def qr_position_options() -> list[tuple[str, str]]:
     return [
         (_("Left side"), "left"),
         (_("Right side"), "right"),
+    ]
+
+
+def revocation_mode_options() -> list[tuple[str, str]]:
+    """Return validation revocation mode choices translated for the active language."""
+    return [
+        (_("Soft fail"), "soft-fail"),
+        (_("Hard fail"), "hard-fail"),
+        (_("Require"), "require"),
     ]
 
 
@@ -247,9 +259,20 @@ def _load_initial_settings(config_path: Path | None) -> Settings:
         try:
             data = tomllib.loads(config_path.read_text(encoding="utf-8"))
             values = _default_settings_values()
-            values.update(
-                {key: value for key, value in data.items() if key in Settings.model_fields}
-            )
+            file_values = {
+                key: value for key, value in data.items() if key in Settings.model_fields
+            }
+            values.update(file_values)
+            if file_values.get("revocation_check_enabled"):
+                if "validation_allow_network" not in file_values:
+                    values["validation_allow_network"] = True
+                if "validation_revocation_mode" not in file_values:
+                    values["validation_revocation_mode"] = "hard-fail"
+                if "validation_network_timeout" not in file_values:
+                    values["validation_network_timeout"] = file_values.get(
+                        "revocation_check_timeout",
+                        values.get("validation_network_timeout", 10),
+                    )
             return Settings(**values)
         except Exception as exc:
             logger.debug(f"Could not load settings from {config_path}: {exc}")
@@ -269,6 +292,10 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self._config_path = Path(config_path) if config_path is not None else None
         self.settings = _load_initial_settings(self._config_path)
+        custom_ca_dir = str(getattr(self.settings, "validation_custom_ca_dir", "") or "").strip()
+        self._trust_store = TrustStore(
+            custom_ca_dir=Path(custom_ca_dir).expanduser() if custom_ca_dir else None
+        )
         self._template_editor: TemplateEditorDialog | None = None
         self._template_choices: list[str] = []
         self._template_sources: dict[str, str] = {}
@@ -1031,7 +1058,9 @@ class SettingsDialog(QDialog):
     def _build_security_page(self) -> QWidget:
         page = QWidget()
         layout = self._page_layout(
-            page, _("Security"), _("PIN cache, revocation, long-term validation and audit")
+            page,
+            _("Security"),
+            _("PIN cache, validation trust, long-term validation and audit"),
         )
         settings = self.settings
 
@@ -1056,40 +1085,118 @@ class SettingsDialog(QDialog):
         )
         layout.addWidget(pin_group)
 
-        revocation_group, revocation_form = self._form_group(
-            _("Certificate Revocation"), "revocationGroup"
+        trust_group, trust_form = self._form_group(_("Validation trust"), "validationTrustGroup")
+        self.validation_use_system_trust_check = QCheckBox(_("Use system trust store"))
+        self.validation_use_system_trust_check.setObjectName("validationUseSystemTrustCheck")
+        self.validation_use_system_trust_check.setChecked(
+            bool(getattr(settings, "validation_use_system_trust_store", True))
         )
-        self.revocation_enabled_check = QCheckBox(_("Enable revocation checking"))
-        self.revocation_enabled_check.setObjectName("revocationEnabledCheck")
-        self.revocation_enabled_check.setChecked(settings.revocation_check_enabled)
-        self._add_check(revocation_form, self.revocation_enabled_check)
-        self.revocation_timeout_spin = self._make_spin(
-            5,
+        self._add_check(
+            trust_form,
+            self.validation_use_system_trust_check,
+            _("Load trusted root CAs from the operating system trust store"),
+        )
+        self.validation_allow_network_check = QCheckBox(_("Allow network revocation checks"))
+        self.validation_allow_network_check.setObjectName("validationAllowNetworkCheck")
+        self.validation_allow_network_check.setChecked(
+            bool(getattr(settings, "validation_allow_network", False))
+        )
+        self._add_check(
+            trust_form,
+            self.validation_allow_network_check,
+            _("Fetch OCSP/CRL/AIA information over the network when not present in the PDF"),
+        )
+        self.validation_revocation_mode_combo = self._make_combo(
+            revocation_mode_options(),
+            getattr(settings, "validation_revocation_mode", "soft-fail"),
+        )
+        self.validation_revocation_mode_combo.setObjectName("validationRevocationModeCombo")
+        self._add_row(
+            trust_form,
+            _("Revocation mode"),
+            self.validation_revocation_mode_combo,
+            _("How missing revocation information affects validation"),
+        )
+        self.validation_network_timeout_spin = self._make_spin(
+            1,
             60,
-            settings.revocation_check_timeout,
+            int(getattr(settings, "validation_network_timeout", 10)),
             suffix=" s",
-            object_name="revocationTimeoutSpin",
-        )
-        self._add_row(revocation_form, _("Timeout (seconds)"), self.revocation_timeout_spin)
-        self.revocation_cache_ttl_spin = self._make_spin(
-            300,
-            86400,
-            settings.revocation_cache_ttl,
-            step=60,
-            suffix=" s",
-            object_name="revocationCacheTtlSpin",
+            object_name="validationNetworkTimeoutSpin",
         )
         self._add_row(
-            revocation_form,
-            _("Cache TTL (seconds)"),
-            self.revocation_cache_ttl_spin,
-            _("Cache duration (300-86400 seconds)"),
+            trust_form,
+            _("Network timeout (seconds)"),
+            self.validation_network_timeout_spin,
+            _("Timeout for network revocation requests (1-60 seconds)"),
         )
-        self.revocation_prefer_ocsp_check = QCheckBox(_("Prefer OCSP over CRL"))
-        self.revocation_prefer_ocsp_check.setObjectName("revocationPreferOcspCheck")
-        self.revocation_prefer_ocsp_check.setChecked(settings.revocation_prefer_ocsp)
-        self._add_check(revocation_form, self.revocation_prefer_ocsp_check)
-        layout.addWidget(revocation_group)
+
+        trust_list_container = QWidget(trust_group)
+        trust_list_layout = QVBoxLayout(trust_list_container)
+        trust_list_layout.setContentsMargins(0, 0, 0, 0)
+        trust_list_layout.setSpacing(6)
+        self.trust_roots_list = QListWidget(trust_list_container)
+        self.trust_roots_list.setObjectName("trustRootsList")
+        self.trust_roots_list.setAccessibleName(_("Trusted CAs and certificates"))
+        self.trust_roots_list.setMinimumHeight(96)
+        self.trust_roots_list.setToolTip(
+            _("Custom root CAs and explicitly trusted self-signed certificates")
+        )
+        trust_list_layout.addWidget(self.trust_roots_list)
+
+        trust_buttons = QHBoxLayout()
+        trust_buttons.setContentsMargins(0, 0, 0, 0)
+        trust_buttons.setSpacing(6)
+        self.import_ca_button = QPushButton(_("Import CA…"), trust_list_container)
+        self.import_ca_button.setObjectName("importCaButton")
+        self.import_ca_button.setAutoDefault(False)
+        self.import_ca_button.setAccessibleName(_("Import CA certificate"))
+        icons.apply_icon(self.import_ca_button, "folder-open", tone="ink", size=16)
+        self.import_ca_button.clicked.connect(self._on_import_ca)
+        trust_buttons.addWidget(self.import_ca_button)
+        self.trust_self_signed_button = QPushButton(_("Trust self-signed…"), trust_list_container)
+        self.trust_self_signed_button.setObjectName("trustSelfSignedButton")
+        self.trust_self_signed_button.setAutoDefault(False)
+        self.trust_self_signed_button.setAccessibleName(_("Trust self-signed certificate"))
+        icons.apply_icon(self.trust_self_signed_button, "shield", tone="ink", size=16)
+        self.trust_self_signed_button.clicked.connect(self._on_trust_self_signed)
+        trust_buttons.addWidget(self.trust_self_signed_button)
+        self.remove_ca_button = QPushButton(_("Remove"), trust_list_container)
+        self.remove_ca_button.setObjectName("removeCaButton")
+        self.remove_ca_button.setAutoDefault(False)
+        self.remove_ca_button.setAccessibleName(_("Remove trusted certificate"))
+        icons.apply_icon(self.remove_ca_button, "trash", tone="ink", size=16)
+        self.remove_ca_button.setEnabled(False)
+        self.remove_ca_button.clicked.connect(self._on_remove_ca)
+        trust_buttons.addWidget(self.remove_ca_button)
+        trust_buttons.addStretch(1)
+        trust_list_layout.addLayout(trust_buttons)
+
+        self.trust_list_status_label = QLabel("", trust_list_container)
+        self.trust_list_status_label.setObjectName("caption")
+        self.trust_list_status_label.setWordWrap(True)
+        self.trust_list_status_label.setAccessibleName(_("Trust store status"))
+        self.trust_list_status_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        trust_list_layout.addWidget(self.trust_list_status_label)
+
+        self._add_row(
+            trust_form,
+            _("Trusted CAs and certificates"),
+            trust_list_container,
+            _("Custom root CAs and explicitly trusted self-signed certificates"),
+        )
+        self._refresh_trust_roots()
+        layout.addWidget(trust_group)
+
+        # Compatibility aliases for descriptive widget names.
+        self.validation_use_system_trust_store_check = self.validation_use_system_trust_check
+        self.trust_store = self._trust_store
+        self.trust_store_list = self.trust_roots_list
+        self.validation_trust_list = self.trust_roots_list
+        self.trusted_cas_list = self.trust_roots_list
+        self.trust_store_status_label = self.trust_list_status_label
 
         ltv_group, ltv_form = self._form_group(_("Long Term Validation"), "ltvGroup")
         self.ltv_enabled_check = QCheckBox(_("Enable LTV (PAdES B-LT)"))
@@ -1477,11 +1584,12 @@ class SettingsDialog(QDialog):
         self.theme_combo.currentIndexChanged.connect(self._on_theme_changed)
         self.search_edit.textChanged.connect(self._apply_search)
         self.reset_button.clicked.connect(self._reset_current_page)
+        self.trust_roots_list.itemSelectionChanged.connect(self._update_trust_actions)
 
         for master in (
             self.recent_files_check,
             self.pin_cache_check,
-            self.revocation_enabled_check,
+            self.validation_allow_network_check,
             self.ltv_enabled_check,
             self.archive_ts_enabled_check,
             self.audit_enabled_check,
@@ -1642,6 +1750,99 @@ class SettingsDialog(QDialog):
         self.template_status_label.setText(message)
         self.template_status_label.setObjectName("errorText" if error else "caption")
         repolish(self.template_status_label)
+
+    # ------------------------------------------------------------------
+    # Validation trust store handlers
+    # ------------------------------------------------------------------
+    def _set_trust_status(self, message: str, *, error: bool = False) -> None:
+        self.trust_list_status_label.setText(message)
+        self.trust_list_status_label.setObjectName("errorText" if error else "caption")
+        repolish(self.trust_list_status_label)
+
+    def _refresh_trust_roots(self) -> None:
+        self.trust_roots_list.clear()
+        try:
+            certs = self._trust_store.list_custom_cas()
+        except Exception as exc:
+            logger.error(f"Failed to list custom trust roots: {exc}")
+            self._set_trust_status(
+                _("Failed to list trusted certificates: {}").format(exc), error=True
+            )
+            self._update_trust_actions()
+            return
+        for cert in certs:
+            subject = cert.subject.rfc4514_string()
+            item = QListWidgetItem(subject)
+            fingerprint = cert.fingerprint(hashes.SHA256()).hex()
+            item.setData(Qt.ItemDataRole.UserRole, fingerprint)
+            item.setToolTip(fingerprint)
+            self.trust_roots_list.addItem(item)
+        self._update_trust_actions()
+
+    def _update_trust_actions(self) -> None:
+        self.remove_ca_button.setEnabled(bool(self.trust_roots_list.selectedItems()))
+
+    def _selected_trust_fingerprint(self) -> str | None:
+        items = self.trust_roots_list.selectedItems()
+        if not items:
+            return None
+        value = items[0].data(Qt.ItemDataRole.UserRole)
+        return str(value) if value else None
+
+    def _on_import_ca(self) -> None:
+        file_path, _selected_filter = QFileDialog.getOpenFileName(
+            self,
+            _("Import CA Certificate"),
+            "",
+            _("Certificates (*.pem *.crt *.cer *.der);;All files (*)"),
+        )
+        if not file_path:
+            return
+        try:
+            cert = self._trust_store.add_custom_ca(file_path)
+        except Exception as exc:
+            logger.error(f"Failed to import CA certificate: {exc}")
+            self._set_trust_status(_("Failed to import CA: {}").format(exc), error=True)
+            return
+        self._refresh_trust_roots()
+        self._set_trust_status(_("CA imported: {}").format(cert.subject.rfc4514_string()))
+
+    def _on_trust_self_signed(self) -> None:
+        file_path, _selected_filter = QFileDialog.getOpenFileName(
+            self,
+            _("Trust Self-Signed Certificate"),
+            "",
+            _("Certificates (*.pem *.crt *.cer *.der);;All files (*)"),
+        )
+        if not file_path:
+            return
+        try:
+            cert = self._trust_store.add_trusted_certificate(file_path)
+        except Exception as exc:
+            logger.error(f"Failed to trust self-signed certificate: {exc}")
+            self._set_trust_status(_("Failed to trust certificate: {}").format(exc), error=True)
+            return
+        self._refresh_trust_roots()
+        self._set_trust_status(
+            _("Self-signed certificate trusted: {}").format(cert.subject.rfc4514_string())
+        )
+
+    def _on_remove_ca(self) -> None:
+        fingerprint = self._selected_trust_fingerprint()
+        if not fingerprint:
+            self._set_trust_status(_("Select a certificate to remove"), error=True)
+            return
+        try:
+            removed = self._trust_store.remove_custom_ca(fingerprint)
+        except Exception as exc:
+            logger.error(f"Failed to remove trusted certificate: {exc}")
+            self._set_trust_status(_("Failed to remove certificate: {}").format(exc), error=True)
+            return
+        self._refresh_trust_roots()
+        if removed:
+            self._set_trust_status(_("Trusted certificate removed"))
+        else:
+            self._set_trust_status(_("Trusted certificate not found"), error=True)
 
     def _on_template_saved(self, name: str) -> None:
         self._refresh_templates(select_name=name)
@@ -1877,10 +2078,10 @@ class SettingsDialog(QDialog):
             "default_signature_contact": self.signature_contact_edit,
             "pin_cache_enabled": self.pin_cache_check,
             "pin_cache_timeout_seconds": self.pin_cache_timeout_spin,
-            "revocation_check_enabled": self.revocation_enabled_check,
-            "revocation_check_timeout": self.revocation_timeout_spin,
-            "revocation_cache_ttl": self.revocation_cache_ttl_spin,
-            "revocation_prefer_ocsp": self.revocation_prefer_ocsp_check,
+            "validation_use_system_trust_store": self.validation_use_system_trust_check,
+            "validation_allow_network": self.validation_allow_network_check,
+            "validation_revocation_mode": self.validation_revocation_mode_combo,
+            "validation_network_timeout": self.validation_network_timeout_spin,
             "ltv_enabled": self.ltv_enabled_check,
             "ltv_fail_open": self.ltv_fail_open_check,
             "ltv_ocsp_timeout": self.ltv_ocsp_timeout_spin,
@@ -1953,10 +2154,10 @@ class SettingsDialog(QDialog):
             (
                 "pin_cache_enabled",
                 "pin_cache_timeout_seconds",
-                "revocation_check_enabled",
-                "revocation_check_timeout",
-                "revocation_cache_ttl",
-                "revocation_prefer_ocsp",
+                "validation_use_system_trust_store",
+                "validation_allow_network",
+                "validation_revocation_mode",
+                "validation_network_timeout",
                 "ltv_enabled",
                 "ltv_fail_open",
                 "ltv_ocsp_timeout",
@@ -2030,13 +2231,10 @@ class SettingsDialog(QDialog):
         self._set_control_enabled(self.recent_files_limit_spin, self.recent_files_check.isChecked())
         self._set_control_enabled(self.pin_cache_timeout_spin, self.pin_cache_check.isChecked())
 
-        revocation_on = self.revocation_enabled_check.isChecked()
-        for control in (
-            self.revocation_timeout_spin,
-            self.revocation_cache_ttl_spin,
-            self.revocation_prefer_ocsp_check,
-        ):
-            self._set_control_enabled(control, revocation_on)
+        self._set_control_enabled(
+            self.validation_network_timeout_spin,
+            self.validation_allow_network_check.isChecked(),
+        )
 
         ltv_on = self.ltv_enabled_check.isChecked()
         for control in (
@@ -2273,10 +2471,14 @@ class SettingsDialog(QDialog):
             "recent_files_enabled": self.recent_files_check.isChecked(),
             "recent_files_limit": int(self.recent_files_limit_spin.value()),
             "system_notifications_enabled": self.notifications_check.isChecked(),
-            "revocation_check_enabled": self.revocation_enabled_check.isChecked(),
-            "revocation_check_timeout": int(self.revocation_timeout_spin.value()),
-            "revocation_cache_ttl": int(self.revocation_cache_ttl_spin.value()),
-            "revocation_prefer_ocsp": self.revocation_prefer_ocsp_check.isChecked(),
+            "validation_use_system_trust_store": (
+                self.validation_use_system_trust_check.isChecked()
+            ),
+            "validation_allow_network": self.validation_allow_network_check.isChecked(),
+            "validation_revocation_mode": self._combo_value(
+                self.validation_revocation_mode_combo, "soft-fail"
+            ),
+            "validation_network_timeout": int(self.validation_network_timeout_spin.value()),
             "ltv_enabled": self.ltv_enabled_check.isChecked(),
             "ltv_fail_open": self.ltv_fail_open_check.isChecked(),
             "ltv_ocsp_timeout": int(self.ltv_ocsp_timeout_spin.value()),

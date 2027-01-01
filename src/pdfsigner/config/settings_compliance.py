@@ -8,6 +8,8 @@ and Argentina compliance fields.
 Author: Homero Thompson del Lago del Terror
 """
 
+from typing import Literal
+
 from pydantic import Field
 
 from pdfsigner.core.platform import get_reports_dir
@@ -15,6 +17,30 @@ from pdfsigner.core.platform import get_reports_dir
 
 class ComplianceFieldsMixin:
     """GDPR, compliance reporting, revocation, LTV, and Argentina fields."""
+
+    # --- Validation trust & offline revocation ---
+    validation_use_system_trust_store: bool = Field(
+        default=True,
+        description="Use the operating system trust store roots during validation",
+    )
+    validation_allow_network: bool = Field(
+        default=False,
+        description="Allow network fetching of OCSP/CRL/AIA during validation",
+    )
+    validation_revocation_mode: Literal["soft-fail", "hard-fail", "require"] = Field(
+        default="soft-fail",
+        description="Revocation checking mode during validation",
+    )
+    validation_network_timeout: int = Field(
+        default=10,
+        ge=1,
+        le=60,
+        description="Timeout for network revocation fetching in seconds (1-60)",
+    )
+    validation_custom_ca_dir: str = Field(
+        default="",
+        description="Directory with persisted custom trust roots (empty = app config default)",
+    )
 
     # --- Revocation Checking ---
     revocation_check_enabled: bool = Field(

@@ -268,3 +268,206 @@ msgstr "O PDF está protegido por senha"
 
 msgid "TSA connection failed"
 msgstr "Conexão TSA falhou"
+
+# Validation trust and signature status UI
+msgid "All signatures are valid and trusted ({})"
+msgstr "Todas as assinaturas são válidas e confiáveis ({})"
+
+msgid "Allow network revocation checks"
+msgstr "Permitir verificações de revogação pela rede"
+
+msgid "CA imported: {}"
+msgstr "CA importada: {}"
+
+msgid "Certificate fingerprint (SHA-256): {}"
+msgstr "Impressão digital do certificado (SHA-256): {}"
+
+msgid "Certificates (*.pem *.crt *.cer *.der);;All files (*)"
+msgstr "Certificados (*.pem *.crt *.cer *.der);;Todos os arquivos (*)"
+
+msgid "Custom root CAs and explicitly trusted self-signed certificates"
+msgstr "ACs raiz personalizadas e certificados autoassinados explicitamente confiáveis"
+
+msgid "Document timestamp: {}"
+msgstr "Carimbo de tempo do documento: {}"
+
+msgid "Expired"
+msgstr "Expirado"
+
+msgid "Failed to import CA: {}"
+msgstr "Falha ao importar a CA: {}"
+
+msgid "Failed to list trusted certificates: {}"
+msgstr "Falha ao listar certificados confiáveis: {}"
+
+msgid "Failed to remove certificate: {}"
+msgstr "Falha ao remover o certificado: {}"
+
+msgid "Failed to trust certificate: {}"
+msgstr "Falha ao confiar no certificado: {}"
+
+msgid "Fetch OCSP/CRL/AIA information over the network when not present in the PDF"
+msgstr "Buscar informações OCSP/CRL/AIA pela rede quando ausentes no PDF"
+
+msgid "Hard fail"
+msgstr "Falha estrita"
+
+msgid "How missing revocation information affects validation"
+msgstr "Como a ausência de informações de revogação afeta a validação"
+
+msgid "Import CA Certificate"
+msgstr "Importar certificado de CA"
+
+msgid "Import CA certificate"
+msgstr "Importar certificado de CA"
+
+msgid "Import CA…"
+msgstr "Importar CA…"
+
+msgid "Intact, untrusted signer"
+msgstr "Íntegra, signatário não confiável"
+
+msgid "Load trusted root CAs from the operating system trust store"
+msgstr "Carregar ACs raiz confiáveis do repositório de confiança do sistema operacional"
+
+msgid "Modified or invalid"
+msgstr "Modificada ou inválida"
+
+msgid "Network timeout (seconds)"
+msgstr "Tempo limite de rede (segundos)"
+
+msgid "PIN cache, validation trust, long-term validation and audit"
+msgstr "Cache de PIN, confiança de validação, validação de longo prazo e auditoria"
+
+msgid "Remove"
+msgstr "Remover"
+
+msgid "Remove trusted certificate"
+msgstr "Remover certificado confiável"
+
+msgid "Require"
+msgstr "Obrigatório"
+
+msgid "Revocation mode"
+msgstr "Modo de revogação"
+
+msgid "Revocation source: {}"
+msgstr "Origem da revogação: {}"
+
+msgid "Revoked"
+msgstr "Revogado"
+
+msgid "Select a certificate to remove"
+msgstr "Selecione um certificado para remover"
+
+msgid "Self-signed certificate trusted: {}"
+msgstr "Certificado autoassinado confiável: {}"
+
+msgid "Signing time: {}"
+msgstr "Hora de assinatura: {}"
+
+msgid "Soft fail"
+msgstr "Falha tolerante"
+
+msgid "Timeout for network revocation requests (1-60 seconds)"
+msgstr "Tempo limite para solicitações de revogação pela rede (1-60 segundos)"
+
+msgid "Timestamp: not trusted"
+msgstr "Carimbo de tempo: não confiável"
+
+msgid "Timestamp: trusted"
+msgstr "Carimbo de tempo: confiável"
+
+msgid "Trust Self-Signed Certificate"
+msgstr "Confiar em certificado autoassinado"
+
+msgid "Trust anchor: {}"
+msgstr "Âncora de confiança: {}"
+
+msgid "Trust problem: {}"
+msgstr "Problema de confiança: {}"
+
+msgid "Trust self-signed certificate"
+msgstr "Confiar em certificado autoassinado"
+
+msgid "Trust self-signed…"
+msgstr "Confiar em autoassinado…"
+
+msgid "Trust store status"
+msgstr "Status do repositório de confiança"
+
+msgid "Trusted CAs and certificates"
+msgstr "CAs e certificados confiáveis"
+
+msgid "Trusted certificate not found"
+msgstr "Certificado confiável não encontrado"
+
+msgid "Trusted certificate removed"
+msgstr "Certificado confiável removido"
+
+msgid "Untrusted"
+msgstr "Não confiável"
+
+msgid "Use system trust store"
+msgstr "Usar repositório de confiança do sistema"
+
+msgid "Valid & trusted"
+msgstr "Válida e confiável"
+
+msgid "Validation complete: {} signature(s), {} not trusted or invalid"
+msgstr "Validação concluída: {} assinatura(s), {} não confiável(is) ou inválida(s)"
+
+msgid "Validation complete: {} untrusted signature(s)"
+msgstr "Validação concluída: {} assinatura(s) não confiável(is)"
+
+msgid "Validation indeterminate"
+msgstr "Validação indeterminada"
+
+msgid "Validation time: {}"
+msgstr "Hora de validação: {}"
+
+msgid "Validation trust"
+msgstr "Confiança de validação"
+
+msgid "revocation not checked"
+msgstr "revogação não verificada"
+
+msgid "untrusted"
+msgstr "não confiável"
+
+msgid "{} signature(s) · {}"
+msgstr "{} assinatura(s) · {}"
+
+msgid "{}/{} valid and trusted signatures"
+msgstr "{}/{} assinaturas válidas e confiáveis"
+
+# Document timestamp and review status UI
+msgid "Needs review"
+msgstr "Revisão necessária"
+
+msgid "Unknown signature status"
+msgstr "Status de assinatura desconhecido"
+
+msgid "Document timestamps"
+msgstr "Carimbos de tempo do documento"
+
+msgid "Valid & trusted timestamp"
+msgstr "Carimbo de tempo válido e confiável"
+
+msgid "Intact, untrusted timestamp"
+msgstr "Íntegro, carimbo de tempo não confiável"
+
+msgid "Timestamp revoked"
+msgstr "Carimbo de tempo revogado"
+
+msgid "Timestamp expired"
+msgstr "Carimbo de tempo expirado"
+
+msgid "Modified or invalid timestamp"
+msgstr "Carimbo de tempo modificado ou inválido"
+
+msgid "Timestamp validation indeterminate"
+msgstr "Validação do carimbo de tempo indeterminada"
+
+msgid "Unknown timestamp status"
+msgstr "Status do carimbo de tempo desconhecido"

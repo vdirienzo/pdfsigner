@@ -49,6 +49,10 @@ async def client():
     """
     transport = ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+        response = await ac.get("/health")
+        csrf_token = response.cookies.get("csrf_token")
+        if csrf_token:
+            ac.headers["X-CSRF-Token"] = csrf_token
         yield ac
 
 
@@ -178,7 +182,7 @@ async def test_auth_token_success(client):
     assert response.status_code == status.HTTP_200_OK
     data = response.json()
     assert "access_token" in data
-    assert data["token_type"] == "bearer"
+    assert data["token_type"] == "bearer"  # noqa: S105
     assert "expires_in" in data
 
 
@@ -204,7 +208,7 @@ async def test_auth_refresh_token(client, auth_headers):
     assert response.status_code == status.HTTP_200_OK
     data = response.json()
     assert "access_token" in data
-    assert data["token_type"] == "bearer"
+    assert data["token_type"] == "bearer"  # noqa: S105
 
 
 async def test_auth_get_user_info(client, auth_headers):
@@ -347,6 +351,112 @@ async def test_validate_batch_too_many_files(client, auth_headers, sample_pdf):
 
     # Assert
     assert response.status_code == status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+
+
+def _make_signed_pdf(tmp_path: Path) -> bytes:
+    """Create a real signed PDF with a self-signed certificate (offline)."""
+    from datetime import UTC, datetime
+
+    import fitz
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+    from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
+    from pyhanko.sign import signers
+    from pyhanko.sign.fields import SigFieldSpec
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "API Test Signer")])
+    now = datetime.now(UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=30))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    key_path = tmp_path / "key.pem"
+    cert_path = tmp_path / "cert.pem"
+    key_path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    signer = signers.SimpleSigner.load(
+        key_file=str(key_path), cert_file=str(cert_path), key_passphrase=None
+    )
+    source = tmp_path / "source.pdf"
+    doc = fitz.open()
+    try:
+        doc.new_page(width=300, height=400)
+        doc.save(str(source))
+    finally:
+        doc.close()
+    with open(source, "rb") as inf:
+        writer = IncrementalPdfFileWriter(inf)
+        signed = signers.sign_pdf(
+            writer,
+            signers.PdfSignatureMetadata(field_name="Signature1"),
+            signer=signer,
+            new_field_spec=SigFieldSpec(sig_field_name="Signature1"),
+        )
+        return bytes(signed.getbuffer())
+
+
+async def test_validate_signed_pdf_real_no_mocks(client, auth_headers, tmp_path):
+    """Real validation in the async API must work outside the event loop."""
+    import asyncio
+
+    signed_pdf = await asyncio.to_thread(_make_signed_pdf, tmp_path)
+    files = {"file": ("signed.pdf", signed_pdf, "application/pdf")}
+
+    response = await client.post("/api/v1/validate/", files=files, headers=auth_headers)
+
+    assert response.status_code == status.HTTP_200_OK
+    data = response.json()
+    assert data["filename"] == "signed.pdf"
+    assert data["is_signed"] is True
+    assert data["signature_count"] == 1
+    assert data["is_valid"] is False
+    assert data["all_trusted"] is False
+    assert data["document_timestamps"] == []
+    assert len(data["signatures"]) == 1
+    signature = data["signatures"][0]
+    assert signature["status"] == "intact_untrusted"
+    assert signature["trusted"] is False
+    assert signature["integrity_ok"] is True
+    assert signature["is_valid"] is False
+    assert signature["trust_anchor"] is None
+    assert signature["trust_problem"] is not None
+    assert signature["revocation_source"] is None
+    assert signature["timestamp_trusted"] is False
+    assert signature["validation_time"] is not None
+
+
+async def test_validate_unsigned_pdf_reports_not_trusted(client, auth_headers, tmp_path):
+    import fitz
+
+    source = tmp_path / "unsigned.pdf"
+    doc = fitz.open()
+    try:
+        doc.new_page(width=300, height=400)
+        doc.save(str(source))
+    finally:
+        doc.close()
+    files = {"file": ("unsigned.pdf", source.read_bytes(), "application/pdf")}
+    response = await client.post("/api/v1/validate/", files=files, headers=auth_headers)
+    assert response.status_code == status.HTTP_200_OK
+    data = response.json()
+    assert data["is_valid"] is True
+    assert data["all_trusted"] is False
 
 
 # --- Sign Tests ---

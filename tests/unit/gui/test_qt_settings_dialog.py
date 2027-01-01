@@ -55,10 +55,10 @@ REQUIRED_UPDATE_KEYS = {
     "recent_files_enabled",
     "recent_files_limit",
     "system_notifications_enabled",
-    "revocation_check_enabled",
-    "revocation_check_timeout",
-    "revocation_cache_ttl",
-    "revocation_prefer_ocsp",
+    "validation_use_system_trust_store",
+    "validation_allow_network",
+    "validation_revocation_mode",
+    "validation_network_timeout",
     "ltv_enabled",
     "ltv_fail_open",
     "ltv_ocsp_timeout",
@@ -258,8 +258,8 @@ class TestSettingsCollectUpdates:
                 "pin_cache_enabled",
                 "recent_files_enabled",
                 "system_notifications_enabled",
-                "revocation_check_enabled",
-                "revocation_prefer_ocsp",
+                "validation_use_system_trust_store",
+                "validation_allow_network",
                 "ltv_enabled",
                 "ltv_fail_open",
                 "ltv_prefer_ocsp",
@@ -279,8 +279,7 @@ class TestSettingsCollectUpdates:
                 "signature_height_mm",
                 "pin_cache_timeout_seconds",
                 "recent_files_limit",
-                "revocation_check_timeout",
-                "revocation_cache_ttl",
+                "validation_network_timeout",
                 "ltv_ocsp_timeout",
                 "ltv_crl_timeout",
                 "audit_retention_days",
@@ -322,8 +321,11 @@ class TestSettingsCollectUpdates:
             dialog.output_suffix_edit.setText("_ok")
             dialog.pin_cache_check.setChecked(True)
             dialog.pin_cache_timeout_spin.setValue(600)
-            dialog.revocation_timeout_spin.setValue(20)
-            dialog.revocation_cache_ttl_spin.setValue(600)
+            dialog.validation_allow_network_check.setChecked(True)
+            dialog.validation_revocation_mode_combo.setCurrentIndex(
+                dialog.validation_revocation_mode_combo.findData("hard-fail")
+            )
+            dialog.validation_network_timeout_spin.setValue(20)
             dialog.ltv_ocsp_timeout_spin.setValue(15)
             dialog.ltv_crl_timeout_spin.setValue(45)
             dialog.audit_retention_spin.setValue(365)
@@ -384,8 +386,9 @@ class TestSettingsCollectUpdates:
             assert updates["output_suffix"] == "_ok"
             assert updates["pin_cache_enabled"] is True
             assert updates["pin_cache_timeout_seconds"] == 600
-            assert updates["revocation_check_timeout"] == 20
-            assert updates["revocation_cache_ttl"] == 600
+            assert updates["validation_allow_network"] is True
+            assert updates["validation_revocation_mode"] == "hard-fail"
+            assert updates["validation_network_timeout"] == 20
             assert updates["ltv_ocsp_timeout"] == 15
             assert updates["ltv_crl_timeout"] == 45
             assert updates["audit_retention_days"] == 365
@@ -949,7 +952,7 @@ class TestSettingsSearchAndCards:
             assert dialog.stack.currentIndex() == 2
             assert dialog.nav_list.item(2).isHidden() is False
             assert dialog.nav_list.item(0).isHidden() is True
-            assert dialog.revocation_timeout_spin.isVisible()
+            assert dialog.validation_revocation_mode_combo.isVisible()
             assert not dialog.pin_cache_check.isVisible()
 
             dialog.search_edit.setText("signature template")
@@ -1076,18 +1079,13 @@ class TestSettingsDependencies:
             dialog.pin_cache_check.setChecked(True)
             assert dialog.pin_cache_timeout_spin.isEnabled() is True
 
-            dialog.revocation_enabled_check.setChecked(False)
-            revocation_controls = (
-                dialog.revocation_timeout_spin,
-                dialog.revocation_cache_ttl_spin,
-                dialog.revocation_prefer_ocsp_check,
-            )
-            assert all(not control.isEnabled() for control in revocation_controls)
+            dialog.validation_allow_network_check.setChecked(False)
+            assert dialog.validation_network_timeout_spin.isEnabled() is False
             # Disabled controls still keep and collect their values.
-            dialog.revocation_timeout_spin.setValue(25)
-            assert dialog.collect_updates()["revocation_check_timeout"] == 25
-            dialog.revocation_enabled_check.setChecked(True)
-            assert all(control.isEnabled() for control in revocation_controls)
+            dialog.validation_network_timeout_spin.setValue(25)
+            assert dialog.collect_updates()["validation_network_timeout"] == 25
+            dialog.validation_allow_network_check.setChecked(True)
+            assert dialog.validation_network_timeout_spin.isEnabled() is True
 
             dialog.ltv_enabled_check.setChecked(False)
             ltv_controls = (
@@ -1337,9 +1335,7 @@ class TestSettingsDirtyResetAndTheme:
         finally:
             dialog.deleteLater()
 
-    def test_restore_defaults_on_default_page_leaves_clean(
-        self, qapp, monkeypatch, tmp_path
-    ):
+    def test_restore_defaults_on_default_page_leaves_clean(self, qapp, monkeypatch, tmp_path):
         dialog = _make_dialog(monkeypatch, tmp_path)
         try:
             dialog.nav_list.setCurrentRow(1)
@@ -1351,12 +1347,8 @@ class TestSettingsDirtyResetAndTheme:
         finally:
             dialog.deleteLater()
 
-    def test_manual_revert_of_theme_preview_clears_dirty(
-        self, qapp, monkeypatch, tmp_path
-    ):
-        dialog = _make_dialog(
-            monkeypatch, tmp_path, settings=_isolated_settings(theme="light")
-        )
+    def test_manual_revert_of_theme_preview_clears_dirty(self, qapp, monkeypatch, tmp_path):
+        dialog = _make_dialog(monkeypatch, tmp_path, settings=_isolated_settings(theme="light"))
         calls: list[str] = []
         monkeypatch.setattr(sd, "apply_theme", lambda app, theme: calls.append(theme))
         try:
@@ -1372,12 +1364,8 @@ class TestSettingsDirtyResetAndTheme:
         finally:
             dialog.deleteLater()
 
-    def test_theme_preview_refreshes_search_and_nav_icons(
-        self, qapp, monkeypatch, tmp_path
-    ):
-        dialog = _make_dialog(
-            monkeypatch, tmp_path, settings=_isolated_settings(theme="light")
-        )
+    def test_theme_preview_refreshes_search_and_nav_icons(self, qapp, monkeypatch, tmp_path):
+        dialog = _make_dialog(monkeypatch, tmp_path, settings=_isolated_settings(theme="light"))
         calls: list[str] = []
         real_icon = sd.icons.icon
 
@@ -1463,5 +1451,210 @@ class TestSettingsDirtyResetAndTheme:
         try:
             dialog.theme_combo.setCurrentIndex(dialog.theme_combo.findData("dark"))
             assert calls == ["dark"]
+        finally:
+            dialog.deleteLater()
+
+
+def _write_test_cert(path: Path, *, cn: str, ca: bool) -> Path:
+    from datetime import UTC, datetime, timedelta
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name(
+        [
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "PDFSigner Tests"),
+            x509.NameAttribute(NameOID.COMMON_NAME, cn),
+        ]
+    )
+    now = datetime.now(UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=30))
+        .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=not ca,
+                content_commitment=not ca,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=ca,
+                crl_sign=ca,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    return path
+
+
+class TestValidationTrustSettings:
+    def test_no_legacy_revocation_group_and_defaults(self, qapp, monkeypatch, tmp_path):
+        dialog = _make_dialog(monkeypatch, tmp_path)
+        try:
+            assert dialog.findChild(QGroupBox, "revocationGroup") is None
+            assert dialog.findChild(QGroupBox, "validationTrustGroup") is not None
+            assert hasattr(dialog, "revocation_enabled_check") is False
+            assert dialog.validation_use_system_trust_check.isChecked() is True
+            assert dialog.validation_allow_network_check.isChecked() is False
+            assert dialog.validation_revocation_mode_combo.currentData() == "soft-fail"
+            assert dialog.validation_network_timeout_spin.value() == 10
+            assert dialog.validation_network_timeout_spin.isEnabled() is False
+            updates = dialog.collect_updates()
+            assert updates["validation_use_system_trust_store"] is True
+            assert updates["validation_allow_network"] is False
+            assert updates["validation_revocation_mode"] == "soft-fail"
+            assert updates["validation_network_timeout"] == 10
+        finally:
+            dialog.deleteLater()
+
+    def test_import_and_remove_ca(self, qapp, monkeypatch, tmp_path):
+        dialog = _make_dialog(monkeypatch, tmp_path)
+        try:
+            ca_path = _write_test_cert(tmp_path / "test-ca.pem", cn="Imported Root CA", ca=True)
+            monkeypatch.setattr(
+                sd.QFileDialog,
+                "getOpenFileName",
+                lambda *args, **kwargs: (str(ca_path), "Certificates"),
+            )
+            dialog.import_ca_button.click()
+            assert dialog.trust_roots_list.count() == 1
+            item = dialog.trust_roots_list.item(0)
+            assert "Imported Root CA" in item.text()
+            assert "imported" in dialog.trust_list_status_label.text().lower()
+            assert dialog.remove_ca_button.isEnabled() is False
+
+            dialog.trust_roots_list.setCurrentRow(0)
+            assert dialog.remove_ca_button.isEnabled() is True
+            dialog.remove_ca_button.click()
+            assert dialog.trust_roots_list.count() == 0
+            assert "removed" in dialog.trust_list_status_label.text().lower()
+            assert dialog.remove_ca_button.isEnabled() is False
+            assert list((tmp_path / "config" / "trusted_cas").glob("*.pem")) == []
+        finally:
+            dialog.deleteLater()
+
+    def test_trust_self_signed_certificate_and_invalid_file_error(
+        self, qapp, monkeypatch, tmp_path
+    ):
+        dialog = _make_dialog(monkeypatch, tmp_path)
+        try:
+            leaf_path = _write_test_cert(
+                tmp_path / "self-signed.pem", cn="Self Signed Leaf", ca=False
+            )
+            monkeypatch.setattr(
+                sd.QFileDialog,
+                "getOpenFileName",
+                lambda *args, **kwargs: (str(leaf_path), "Certificates"),
+            )
+            dialog.trust_self_signed_button.click()
+            assert dialog.trust_roots_list.count() == 1
+            assert "Self Signed Leaf" in dialog.trust_roots_list.item(0).text()
+            assert "trusted" in dialog.trust_list_status_label.text().lower()
+
+            # A non-self-signed certificate is rejected by add_trusted_certificate.
+            ca_path = _write_test_cert(tmp_path / "ca.pem", cn="Some CA", ca=True)
+            monkeypatch.setattr(
+                sd.QFileDialog,
+                "getOpenFileName",
+                lambda *args, **kwargs: (str(ca_path), "Certificates"),
+            )
+            # CA cert is self-signed too, so use malformed file for error path.
+            bad_path = tmp_path / "bad.pem"
+            bad_path.write_text("not a certificate", encoding="utf-8")
+            monkeypatch.setattr(
+                sd.QFileDialog,
+                "getOpenFileName",
+                lambda *args, **kwargs: (str(bad_path), "Certificates"),
+            )
+            before = dialog.trust_roots_list.count()
+            dialog.import_ca_button.click()
+            assert dialog.trust_roots_list.count() == before
+            assert "failed" in dialog.trust_list_status_label.text().lower()
+            assert dialog.trust_list_status_label.objectName() == "errorText"
+
+            dialog.trust_self_signed_button.click()
+            assert dialog.trust_roots_list.count() == before
+            assert "failed" in dialog.trust_list_status_label.text().lower()
+        finally:
+            dialog.deleteLater()
+
+    def test_trust_store_list_loads_from_settings_custom_dir(self, qapp, monkeypatch, tmp_path):
+        from pdfsigner.core.certificate.trust_store import TrustStore
+
+        trust_dir = tmp_path / "custom-trust"
+        store = TrustStore(custom_ca_dir=trust_dir)
+        ca_path = _write_test_cert(tmp_path / "preloaded-ca.pem", cn="Preloaded CA", ca=True)
+        store.add_custom_ca(ca_path)
+        settings = _isolated_settings(validation_custom_ca_dir=str(trust_dir))
+        dialog = _make_dialog(monkeypatch, tmp_path, settings=settings)
+        try:
+            assert dialog.trust_roots_list.count() == 1
+            assert "Preloaded CA" in dialog.trust_roots_list.item(0).text()
+        finally:
+            dialog.deleteLater()
+
+    def test_legacy_revocation_migration_visible_in_dialog(self, qapp, monkeypatch, tmp_path):
+        config_path = tmp_path / "config.toml"
+        config_path.write_text(
+            "revocation_check_enabled = true\nrevocation_check_timeout = 25\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(sd, "apply_theme", lambda app, theme: None)
+        dialog = SettingsDialog(config_path=config_path)
+        try:
+            assert dialog.validation_allow_network_check.isChecked() is True
+            assert dialog.validation_revocation_mode_combo.currentData() == "hard-fail"
+            assert dialog.validation_network_timeout_spin.value() == 25
+            assert dialog.findChild(QGroupBox, "revocationGroup") is None
+        finally:
+            dialog.deleteLater()
+
+    def test_validation_widgets_dirty_tracking_and_persistence(self, qapp, monkeypatch, tmp_path):
+        config_path = tmp_path / "config.toml"
+        dialog = _make_dialog(monkeypatch, tmp_path)
+        try:
+            assert dialog._is_dirty() is False
+            dialog.validation_use_system_trust_check.setChecked(False)
+            assert dialog._is_dirty() is True
+            dialog.validation_use_system_trust_check.setChecked(True)
+            assert dialog._is_dirty() is False
+            dialog.validation_allow_network_check.setChecked(True)
+            assert dialog._is_dirty() is True
+            assert dialog.validation_network_timeout_spin.isEnabled() is True
+            dialog.validation_revocation_mode_combo.setCurrentIndex(
+                dialog.validation_revocation_mode_combo.findData("require")
+            )
+            dialog.validation_network_timeout_spin.setValue(15)
+            monkeypatch.setattr(sd, "reload_settings", lambda: _isolated_settings())
+            explicit = _make_dialog(monkeypatch, tmp_path, settings=_isolated_settings())
+            explicit._config_path = config_path
+            explicit.validation_use_system_trust_check.setChecked(False)
+            explicit.validation_allow_network_check.setChecked(True)
+            explicit.validation_revocation_mode_combo.setCurrentIndex(
+                explicit.validation_revocation_mode_combo.findData("require")
+            )
+            explicit.validation_network_timeout_spin.setValue(15)
+            try:
+                assert explicit.save() is True
+            finally:
+                explicit.deleteLater()
+            parsed = tomllib.loads(config_path.read_text(encoding="utf-8"))
+            assert parsed["validation_use_system_trust_store"] is False
+            assert parsed["validation_allow_network"] is True
+            assert parsed["validation_revocation_mode"] == "require"
+            assert parsed["validation_network_timeout"] == 15
         finally:
             dialog.deleteLater()

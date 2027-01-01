@@ -23,9 +23,9 @@ class SignatureInfo(BaseModel):
         signing_time: Claimed signing time from signature
         reason: Reason for signing (if provided)
         location: Location where signing occurred (if provided)
-        is_valid: Whether the signature is cryptographically valid
+        is_valid: Whether the signature is cryptographically valid and trusted
         validation_errors: List of validation errors/warnings
-        has_timestamp: Whether signature includes a timestamp token
+        has_timestamp: Whether signature includes a trusted timestamp token
         timestamp_time: Time from TSA timestamp (if present)
         pades_level: PAdES conformance level (B-B, B-T, B-LT, B-LTA)
     """
@@ -40,6 +40,27 @@ class SignatureInfo(BaseModel):
     has_timestamp: bool = False
     timestamp_time: datetime | None = None
     pades_level: str = Field(default="B-B", max_length=64)
+    status: str = Field(default="unknown", max_length=32)
+    trusted: bool = False
+    integrity_ok: bool = False
+    trust_anchor: str | None = Field(None, max_length=512)
+    trust_problem: str | None = Field(None, max_length=128)
+    revocation_source: str | None = Field(None, max_length=64)
+    timestamp_trusted: bool = False
+    validation_time: datetime | None = None
+
+
+class DocumentTimestampValidation(BaseModel):
+    """Validation information for a PDF /DocTimeStamp entry."""
+
+    field_name: str = Field(..., max_length=255)
+    signing_time: datetime | None = None
+    valid: bool = False
+    intact: bool = False
+    trusted: bool = False
+    status: str = Field(default="unknown", max_length=32)
+    message: str = Field(default="", max_length=512)
+    validation_time: datetime | None = None
 
 
 class LTVInfo(BaseModel):
@@ -77,8 +98,10 @@ class ValidateResponse(BaseModel):
     filename: str = Field(..., max_length=255)
     is_signed: bool
     is_valid: bool
+    all_trusted: bool = False
     signature_count: int
     signatures: list[SignatureInfo] = Field(default_factory=list)
+    document_timestamps: list[DocumentTimestampValidation] = Field(default_factory=list)
     ltv_info: LTVInfo | None = None
     pades_level: str = Field(default="unknown", max_length=64)
     errors: list[str] = Field(default_factory=list)

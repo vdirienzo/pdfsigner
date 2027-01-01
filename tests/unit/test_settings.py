@@ -151,7 +151,7 @@ class TestSettings:
         settings = Settings(
             nss_db_path=nss_dir,
             tsa_username="user",
-            tsa_password="pass",
+            tsa_password="pass",  # noqa: S106
         )
         assert settings.tsa_username == "user"
         assert settings.tsa_password.get_secret_value() == "pass"
@@ -273,3 +273,100 @@ class TestReloadSettings:
         # After reload, get_settings() should return the reloaded instance
         settings3 = get_settings()
         assert id(settings3) == new_id
+
+
+class TestValidationSettings:
+    """Tests for offline validation trust settings and legacy migration."""
+
+    @staticmethod
+    def _isolated(tmp_path, **kwargs):
+        from pathlib import Path
+
+        return Settings(
+            nss_db_path=Path(tmp_path) / ".nss",
+            **kwargs,
+        )
+
+    def test_defaults(self, temp_dir: Path):
+        settings = self._isolated(temp_dir)
+        assert settings.validation_use_system_trust_store is True
+        assert settings.validation_allow_network is False
+        assert settings.validation_revocation_mode == "soft-fail"
+        assert settings.validation_network_timeout == 10
+        assert settings.validation_custom_ca_dir == ""
+
+    def test_legacy_revocation_enabled_migrates_to_hard_fail_offline_network(self, temp_dir: Path):
+        settings = self._isolated(
+            temp_dir,
+            revocation_check_enabled=True,
+            revocation_check_timeout=25,
+        )
+        assert settings.validation_allow_network is True
+        assert settings.validation_revocation_mode == "hard-fail"
+        assert settings.validation_network_timeout == 25
+
+    def test_legacy_revocation_disabled_keeps_new_defaults(self, temp_dir: Path):
+        settings = self._isolated(temp_dir, revocation_check_enabled=False)
+        assert settings.validation_allow_network is False
+        assert settings.validation_revocation_mode == "soft-fail"
+
+    def test_explicit_new_fields_win_over_legacy(self, temp_dir: Path):
+        settings = self._isolated(
+            temp_dir,
+            revocation_check_enabled=True,
+            revocation_check_timeout=25,
+            validation_allow_network=False,
+            validation_revocation_mode="require",
+            validation_network_timeout=7,
+        )
+        assert settings.validation_allow_network is False
+        assert settings.validation_revocation_mode == "require"
+        assert settings.validation_network_timeout == 7
+
+    def test_invalid_revocation_mode_rejected(self, temp_dir: Path):
+        import pytest
+
+        with pytest.raises(ValueError):
+            self._isolated(temp_dir, validation_revocation_mode="invalid")
+
+    def test_network_timeout_bounds(self, temp_dir: Path):
+        import pytest
+
+        with pytest.raises(ValueError):
+            self._isolated(temp_dir, validation_network_timeout=0)
+        with pytest.raises(ValueError):
+            self._isolated(temp_dir, validation_network_timeout=61)
+
+    def test_custom_ca_dir_validation(self, temp_dir: Path):
+        import pytest
+
+        ca_dir = temp_dir / "cas"
+        ca_dir.mkdir()
+        settings = self._isolated(temp_dir, validation_custom_ca_dir=str(ca_dir))
+        assert settings.validation_custom_ca_dir == str(ca_dir)
+
+        not_dir = temp_dir / "file.txt"
+        not_dir.write_text("x", encoding="utf-8")
+        with pytest.raises(ValueError):
+            self._isolated(temp_dir, validation_custom_ca_dir=str(not_dir))
+
+    def test_new_fields_load_from_toml_config(self, temp_dir: Path, monkeypatch):
+        config_dir = temp_dir / "config"
+        config_dir.mkdir()
+        config_file = config_dir / "config.toml"
+        custom_dir = temp_dir / "custom-cas"
+        config_file.write_text(
+            "validation_use_system_trust_store = false\n"
+            "validation_allow_network = true\n"
+            'validation_revocation_mode = "require"\n'
+            "validation_network_timeout = 22\n"
+            f'validation_custom_ca_dir = "{custom_dir}"\n',
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("PDFSIGNER_CONFIG_PATH", str(config_file))
+        settings = Settings(nss_db_path=temp_dir / ".nss")
+        assert settings.validation_use_system_trust_store is False
+        assert settings.validation_allow_network is True
+        assert settings.validation_revocation_mode == "require"
+        assert settings.validation_network_timeout == 22
+        assert settings.validation_custom_ca_dir == str(custom_dir)

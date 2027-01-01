@@ -421,6 +421,9 @@ def _signature_info(**overrides) -> SignatureInfo:
         "covers_whole_document": True,
         "is_modification_allowed": False,
         "page_number": 1,
+        "trusted": True,
+        "integrity_ok": True,
+        "timestamp_trusted": True,
     }
     defaults.update(overrides)
     return SignatureInfo(**defaults)
@@ -448,6 +451,7 @@ def test_validation_dialog_states_accessible(qapp):
         is_signed=True,
         signature_count=1,
         all_valid=True,
+        all_trusted=True,
         signatures=[_signature_info(certificate_bytes=b"dummy-certificate-bytes")],
         error=None,
     )

@@ -161,10 +161,6 @@ def sign_pdf_real(input_path: Path, output_path: Path, signer, visible: bool = F
     """
     with open(input_path, "rb") as inf:
         reader = PdfFileReader(inf)
-        writer = IncrementalPdfFileWriter(inf)
-
-        # Create signature field
-        field_spec = SigFieldSpec(sig_field_name="Signature1", box=(10, 10, 100, 50))
 
         # Sign
         signers.sign_pdf(
@@ -231,7 +227,6 @@ def signed_pdf_basic(temp_dir: Path, test_signer) -> Path:
 
     # Sign with real pyHanko signature
     with open(pdf_path, "rb") as inf:
-        reader = PdfFileReader(inf)
         writer = IncrementalPdfFileWriter(inf)
 
         # Create signature field
@@ -269,7 +264,6 @@ def signed_pdf_with_timestamp(temp_dir: Path, test_signer) -> Path:
 
     # Sign with real pyHanko signature
     with open(pdf_path, "rb") as inf:
-        reader = PdfFileReader(inf)
         writer = IncrementalPdfFileWriter(inf)
         sig_field_spec = SigFieldSpec(sig_field_name="Signature1")
 
@@ -307,7 +301,6 @@ def signed_multipage_pdf(multipage_pdf: Path, temp_dir: Path, test_signer) -> Pa
 
     # Sign with real pyHanko signature
     with open(multipage_pdf, "rb") as inf:
-        reader = PdfFileReader(inf)
         writer = IncrementalPdfFileWriter(inf)
         sig_field_spec = SigFieldSpec(sig_field_name="Signature1")
 
@@ -349,7 +342,6 @@ def signed_batch_pdfs(batch_pdfs: list[Path], temp_dir: Path, test_signer) -> li
 
         # Sign with real pyHanko signature
         with open(pdf_path, "rb") as inf:
-            reader = PdfFileReader(inf)
             writer = IncrementalPdfFileWriter(inf)
             sig_field_spec = SigFieldSpec(sig_field_name="Signature1")
 
@@ -397,8 +389,7 @@ def tampered_pdf(signed_pdf_basic: Path, temp_dir: Path) -> Path:
             # Save with incremental=False to break signature
             doc.save(tampered_path, incremental=False)
             doc.close()
-    except Exception:
-        # If modification fails, just use the original
+    except Exception:  # noqa: S110 - fall back to the original PDF
         pass
 
     return tampered_path
@@ -421,6 +412,7 @@ class TestBasicValidation:
         assert result.is_signed is False
         assert result.signature_count == 0
         assert result.all_valid is True  # No signatures = no invalid signatures
+        assert result.all_trusted is False
         assert len(result.signatures) == 0
         assert result.error is None
 
@@ -434,11 +426,15 @@ class TestBasicValidation:
         assert result.signature_count >= 1
         assert len(result.signatures) >= 1
 
-        # Check first signature
+        # Check first signature: self-signed certificates are intact but untrusted
         sig = result.signatures[0]
-        assert sig.status in [SignatureStatus.VALID, SignatureStatus.INDETERMINATE]
+        assert sig.status == SignatureStatus.INTACT_UNTRUSTED
+        assert sig.trusted is False
+        assert sig.integrity_ok is True
         assert sig.signer_name != "Unknown"
         assert sig.field_name != ""
+        assert result.all_valid is False
+        assert result.all_trusted is False
 
     def test_validate_multipage_pdf_signed(
         self, validator: PDFValidator, signed_multipage_pdf: Path
@@ -617,7 +613,6 @@ class TestMultipleSignatures:
         double_signed = temp_dir / "double_signed.pdf"
 
         with open(signed_pdf_basic, "rb") as inf:
-            reader = PdfFileReader(inf)
             writer = IncrementalPdfFileWriter(inf)
             sig_field_spec = SigFieldSpec(sig_field_name="Signature2")
 
@@ -645,7 +640,6 @@ class TestMultipleSignatures:
         double_signed = temp_dir / "double_signed_chain.pdf"
 
         with open(signed_pdf_basic, "rb") as inf:
-            reader = PdfFileReader(inf)
             writer = IncrementalPdfFileWriter(inf)
             sig_field_spec = SigFieldSpec(sig_field_name="Signature2")
 
@@ -976,7 +970,6 @@ class TestValidationEdgeCases:
 
         # Sign with real pyHanko signature (invisible by default)
         with open(pdf_path, "rb") as inf:
-            reader = PdfFileReader(inf)
             writer = IncrementalPdfFileWriter(inf)
             sig_field_spec = SigFieldSpec(sig_field_name="Signature1")
 

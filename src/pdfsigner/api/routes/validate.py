@@ -7,6 +7,7 @@ Provides endpoints for:
 - eIDAS qualification validation
 """
 
+import asyncio
 import tempfile
 from pathlib import Path
 
@@ -123,7 +124,7 @@ async def validate_document(
         temp_path = await save_upload_to_temp(file)
 
         logger.info(f"User '{current_user.username}' validating: {file.filename}")
-        response = service.validate_single(temp_path)
+        response = await asyncio.to_thread(service.validate_single, temp_path)
         response.filename = file.filename or "unknown.pdf"
 
         return response
@@ -180,7 +181,7 @@ async def validate_batch(
                 logger.warning(f"Skipping invalid file '{upload_file.filename}': {e.detail}")
                 continue
 
-        batch_response = service.validate_batch(temp_paths)
+        batch_response = await asyncio.to_thread(service.validate_batch, temp_paths)
 
         for i, upload_file in enumerate(files):
             if i < len(batch_response.results):
@@ -212,7 +213,7 @@ async def validate_eidas(
 
         logger.info(f"User '{current_user.username}' eIDAS validating: {file.filename}")
 
-        report = service.validate_eidas(temp_path)
+        report = await asyncio.to_thread(service.validate_eidas, temp_path)
         report["document"]["filename"] = file.filename or "unknown.pdf"
 
         return report
