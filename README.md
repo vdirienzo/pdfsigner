@@ -474,6 +474,7 @@ QT_QPA_PLATFORM=offscreen uv run python scripts/capture_gui_screens.py --out /tm
 | AppImage FUSE error | `./PDFSigner-*.AppImage --appimage-extract && ./squashfs-root/AppRun` |
 | Flatpak build cannot find runtime/SDK | Install `flatpak-builder` and `org.gnome.Platform//50` + `org.gnome.Sdk//50`, or let `scripts/flatpak/build-flatpak.sh` install them with `flatpak install --user flathub ...` |
 | Flatpak token not found | Ensure the token's PKCS#11 driver is installed on the host and the app has `--device=all`; check NSS path in Preferences |
+| App shows "Simulation mode (dry-run)" | Check `dry_run = true` in `~/.config/pdfsigner/config.toml` (Windows: `%APPDATA%\pdfsigner\config.toml`) and unset `PDFSIGNER_DRY_RUN`; published packages do not bundle a dry-run config |
 | Windows SmartScreen warning | Unsigned build: **More info → Run anyway**; sign binaries with `signtool.exe` for distribution |
 | Windows NSS setup fails | Install NSS tools (Mozilla/NSS or nss-win) and set `PDFSIGNER_CERTUTIL_PATH` if needed; do not use `C:\Windows\System32\certutil.exe` |
 | Windows CLI prints nothing | Use `PDFSignerCLI.exe` or `pdfsigner.cmd`; `PDFSigner.exe` is the windowed GUI |
