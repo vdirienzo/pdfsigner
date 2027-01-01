@@ -11,10 +11,12 @@ Field groups are defined in settings_defaults.py (mixins).
 Validators are defined in settings_validators.py.
 """
 
+from __future__ import annotations
+
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 from pdfsigner.config.settings_defaults import (
@@ -36,6 +38,9 @@ from pdfsigner.config.settings_validators import (
 )
 from pdfsigner.config.settings_validators import (
     validate_signature_template as _validate_signature_template,
+)
+from pdfsigner.config.settings_validators import (
+    validate_validation_custom_ca_dir as _validate_validation_custom_ca_dir,
 )
 from pdfsigner.core.platform import get_log_dir, resolve_nss_db_path
 
@@ -269,6 +274,24 @@ class Settings(
     @classmethod
     def validate_signature_template(cls, v: str) -> str:
         return _validate_signature_template(v)
+
+    @field_validator("validation_custom_ca_dir")
+    @classmethod
+    def validate_validation_custom_ca_dir(cls, v: str) -> str:
+        return _validate_validation_custom_ca_dir(v)
+
+    @model_validator(mode="after")
+    def migrate_legacy_revocation_settings(self) -> Settings:
+        """Map legacy revocation_check_enabled to the explicit validation fields."""
+        if self.revocation_check_enabled:
+            fields_set = self.model_fields_set
+            if "validation_allow_network" not in fields_set:
+                self.validation_allow_network = True
+            if "validation_revocation_mode" not in fields_set:
+                self.validation_revocation_mode = "hard-fail"
+            if "validation_network_timeout" not in fields_set:
+                self.validation_network_timeout = self.revocation_check_timeout
+        return self
 
 
 # Configuration singleton

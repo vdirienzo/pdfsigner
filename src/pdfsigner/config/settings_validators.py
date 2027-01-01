@@ -38,6 +38,19 @@ def validate_output_suffix(v: str) -> str:
         raise ValueError(str(e)) from e
 
 
+def validate_validation_custom_ca_dir(v: str) -> str:
+    """Validate optional custom trust-root directory setting."""
+    value = v.strip()
+    if not value:
+        return ""
+    if "\x00" in value:
+        raise ValueError("Validation custom CA directory contains invalid characters")
+    path = Path(value).expanduser()
+    if path.exists() and not path.is_dir():
+        raise ValueError(f"Validation custom CA path is not a directory: {path}")
+    return str(path)
+
+
 def validate_signature_template(v: str) -> str:
     """Validate signature template name to prevent path traversal."""
     if not v:
