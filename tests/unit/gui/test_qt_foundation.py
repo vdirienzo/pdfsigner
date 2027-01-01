@@ -911,8 +911,10 @@ class TestSignFilesReal:
             "reason",
             "location",
             "contact_info",
+            "passwords",
             "overwrite",
         }
+        assert kwargs["passwords"] == {}
         assert kwargs["pdf_files"] == files
         assert kwargs["appearance"] is appearance
         assert kwargs["cert_id"] == b"cert-01"

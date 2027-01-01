@@ -301,6 +301,7 @@ class TestDryRunSigningFlow:
         assert _wait_until(
             qapp,
             lambda: not window._signing_active
+            and not window._preflight_active
             and not any(t.isRunning() for t in list(window._threads)),
         )
         output = sample_pdf.parent / "sample_signed.pdf"
@@ -328,6 +329,7 @@ class TestDryRunSigningFlow:
         assert _wait_until(
             qapp,
             lambda: not window._signing_active
+            and not window._preflight_active
             and not any(t.isRunning() for t in list(window._threads)),
             timeout=10.0,
         )
@@ -390,6 +392,7 @@ class TestDryRunSigningFlow:
         assert _wait_until(
             qapp,
             lambda: not window._signing_active
+            and not window._preflight_active
             and not any(t.isRunning() for t in list(window._threads)),
         )
         request = captured["request"]
@@ -418,6 +421,7 @@ class TestDryRunSigningFlow:
         assert _wait_until(
             qapp,
             lambda: not window._signing_active
+            and not window._preflight_active
             and not any(t.isRunning() for t in list(window._threads)),
         )
         assert window.file_list.get_status(sample_pdf) == "error"
@@ -438,6 +442,7 @@ class TestValidationFlow:
         assert _wait_until(
             qapp,
             lambda: not window._validation_active
+            and not window._preflight_active
             and not any(t.isRunning() for t in list(window._threads)),
         )
         assert window.file_list.get_status(sample_pdf) == "pending"

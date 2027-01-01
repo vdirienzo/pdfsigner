@@ -769,3 +769,65 @@ msgstr "Enviar la contraseña ingresada"
 
 msgid "Token error"
 msgstr "Error de token"
+
+# PDF password preflight and encrypted preview
+
+msgid "Checking PDF files…"
+msgstr "Comprobando archivos PDF…"
+
+msgid "Could not inspect PDF files"
+msgstr "No se pudieron inspeccionar los archivos PDF"
+
+msgid "Enter the owner password for {}:"
+msgstr "Ingresa la contraseña de propietario de {}:"
+
+msgid "Incorrect PDF password for {}."
+msgstr "Contraseña incorrecta para el PDF {}."
+
+msgid "Incorrect password for encrypted PDF: {}"
+msgstr "Contraseña incorrecta para el PDF cifrado: {}"
+
+msgid "Incorrect password. Try again."
+msgstr "Contraseña incorrecta. Inténtalo de nuevo."
+
+msgid "Owner Password Required"
+msgstr "Se requiere contraseña de propietario"
+
+msgid "Owner password"
+msgstr "Contraseña de propietario"
+
+msgid "PDF Password Required"
+msgstr "Se requiere contraseña del PDF"
+
+msgid "PDF password"
+msgstr "Contraseña del PDF"
+
+msgid "Password required"
+msgstr "Se requiere contraseña"
+
+msgid "The PDF password is incorrect. Choose a named position to continue."
+msgstr "La contraseña del PDF es incorrecta. Elige una posición con nombre para continuar."
+
+msgid "The PDF password is incorrect. Other options can still be changed."
+msgstr "La contraseña del PDF es incorrecta. Las demás opciones se pueden seguir cambiando."
+
+msgid "The password for {} does not allow signing."
+msgstr "La contraseña de {} no permite firmar."
+
+msgid "The password for {} does not allow signing. Enter the owner password:"
+msgstr "La contraseña de {} no permite firmar. Ingresa la contraseña de propietario:"
+
+msgid "This PDF is encrypted and requires a password. Choose a named position to continue."
+msgstr "Este PDF está cifrado y requiere una contraseña. Elige una posición con nombre para continuar."
+
+msgid "This PDF is encrypted and requires a password. Other options can still be changed."
+msgstr "Este PDF está cifrado y requiere una contraseña. Las demás opciones se pueden seguir cambiando."
+
+msgid "This password does not allow signing. Enter the owner password."
+msgstr "Esta contraseña no permite firmar. Ingresa la contraseña de propietario."
+
+msgid "{} opens without a password but does not allow signing."
+msgstr "{} se abre sin contraseña pero no permite firmar."
+
+msgid "{} opens without a password but does not allow signing. Enter the owner password:"
+msgstr "{} se abre sin contraseña pero no permite firmar. Ingresa la contraseña de propietario:"

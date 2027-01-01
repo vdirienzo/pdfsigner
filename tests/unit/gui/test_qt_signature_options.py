@@ -428,6 +428,7 @@ class TestSignatureOptionsDialog:
         assert kwargs["file_count"] == 2
         assert kwargs["on_apply"] == dialog._on_preview_applied
         assert kwargs["on_cancel"] == dialog._on_preview_cancelled
+        assert kwargs["password"] is None
         assert dialog.position_combo.currentData() == "custom"
 
         kwargs["on_cancel"]()
@@ -461,6 +462,19 @@ class TestSignatureOptionsDialog:
         reopened.kwargs["on_cancel"]()
         assert dialog.position_combo.currentData() == "custom"
         assert dialog.position_summary_label.text() == summary
+
+    def test_encrypted_preview_password_is_forwarded_to_position_dialog(
+        self, qapp, tmp_path, preview_dialog_cls
+    ):
+        encrypted = _write_encrypted_pdf(tmp_path / "encrypted.pdf")
+        dialog = self._make_dialog(
+            default_appearance=SignatureAppearance(visible=True),
+            preview_files=[encrypted],
+            pdf_passwords={encrypted: "user-secret"},
+        )
+        dialog.position_combo.setCurrentIndex(dialog.position_combo.findData("custom"))
+        assert len(preview_dialog_cls) == 1
+        assert preview_dialog_cls[0].kwargs["password"] == "user-secret"  # noqa: S105
 
     def test_preview_button_uses_resolved_custom_page_spec(self, qapp, preview_dialog_cls):
         default = SignatureAppearance(
@@ -767,9 +781,65 @@ class TestSignaturePreviewPanel:
             panel.refresh_now()
             assert panel.state == "error"
             assert "encrypted" in panel.status_label.text().lower()
+            assert "password" in panel.status_label.text().lower()
             assert "Preview unavailable" in panel.placeholder_label.text()
         finally:
             panel.deleteLater()
+
+    def test_encrypted_pdf_with_password_renders_preview(self, qapp, tmp_path):
+        encrypted = _write_encrypted_pdf(tmp_path / "encrypted.pdf")
+        panel = SignaturePreviewPanel()
+        try:
+            panel.set_files([encrypted], passwords={encrypted: "user-secret"})
+            panel.set_preview("default", "last", True)
+            panel.refresh_now()
+            assert panel.state == "ready"
+            assert panel.page_index == 0
+            assert not panel.preview_label.pixmap().isNull()
+            assert "Page 1 of 1" in panel.status_label.text()
+        finally:
+            panel.deleteLater()
+
+    def test_encrypted_pdf_wrong_password_shows_incorrect_message(self, qapp, tmp_path):
+        encrypted = _write_encrypted_pdf(tmp_path / "encrypted.pdf")
+        panel = SignaturePreviewPanel()
+        try:
+            panel.set_files([encrypted], passwords={encrypted: "wrong-password"})
+            panel.set_preview("default", "last", True)
+            panel.refresh_now()
+            assert panel.state == "error"
+            message = panel.status_label.text().lower()
+            assert "incorrect" in message
+            assert "password" in message
+            assert "Encrypted PDF" not in panel.status_label.text()
+
+            panel.set_pdf_passwords({encrypted: "user-secret"})
+            panel.refresh_now()
+            assert panel.state == "ready"
+        finally:
+            panel.deleteLater()
+
+    def test_preview_password_copies_clear_on_files_change_close_and_destroy(self, qapp, tmp_path):
+        plain = _write_pdf(tmp_path / "plain.pdf")
+        encrypted = _write_encrypted_pdf(tmp_path / "encrypted.pdf")
+        panel = SignaturePreviewPanel(pdf_passwords={encrypted: "user-secret"})
+        try:
+            assert panel.pdf_passwords == {encrypted.resolve(): "user-secret"}
+            panel.set_files([plain], passwords={encrypted: "user-secret"})
+            assert panel.pdf_passwords
+            panel.set_files([plain])
+            assert panel.pdf_passwords == {}
+            panel.set_files([encrypted], passwords={encrypted: "user-secret"})
+            assert panel.pdf_passwords
+            panel.close()
+            assert panel.pdf_passwords == {}
+            panel.set_pdf_passwords({encrypted: "user-secret"})
+            panel.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            qapp.processEvents()
+            assert panel._pdf_passwords == {}
+        finally:
+            pass
 
     def test_unexpected_render_failure_does_not_crash(self, qapp, tmp_path, monkeypatch):
         pdf = _write_pdf(tmp_path / "doc.pdf", pages=1)
@@ -1087,6 +1157,44 @@ class TestSignatureOptionsDialogPreviewIntegration:
     def _make_dialog(self, **kwargs) -> SignatureOptionsDialog:
         kwargs.setdefault("settings", _settings())
         return SignatureOptionsDialog(**kwargs)
+
+    def test_dialog_previews_encrypted_pdf_with_cached_password(self, qapp, tmp_path):
+        encrypted = _write_encrypted_pdf(tmp_path / "encrypted.pdf")
+        dialog = self._make_dialog(
+            preview_files=[encrypted],
+            pdf_passwords={encrypted: "user-secret"},
+        )
+        try:
+            dialog.preview_panel.refresh_now()
+            assert dialog.preview_panel.state == "ready"
+            assert dialog.preview_panel.page_index == 0
+            assert dialog._password_for_path(encrypted) == "user-secret"
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+            qapp.processEvents()
+
+    def test_dialog_clears_password_copies_on_reject_and_close(self, qapp, tmp_path):
+        encrypted = _write_encrypted_pdf(tmp_path / "encrypted.pdf")
+        dialog = self._make_dialog(
+            preview_files=[encrypted],
+            pdf_passwords={encrypted: "user-secret"},
+        )
+        try:
+            assert dialog.pdf_passwords == {encrypted.resolve(): "user-secret"}
+            assert dialog.preview_panel.pdf_passwords
+            dialog.reject()
+            assert dialog._pdf_passwords == {}
+            assert dialog.preview_panel.pdf_passwords == {}
+
+            dialog._pdf_passwords[encrypted.resolve()] = "user-secret"
+            dialog.preview_panel.set_pdf_passwords({encrypted: "user-secret"})
+            dialog.close()
+            assert dialog._pdf_passwords == {}
+            assert dialog.preview_panel.pdf_passwords == {}
+        finally:
+            dialog.deleteLater()
+            qapp.processEvents()
 
     def test_live_preview_panel_and_two_column_layout(self, qapp, tmp_path):
         pdf = _write_pdf(tmp_path / "doc.pdf", pages=2)

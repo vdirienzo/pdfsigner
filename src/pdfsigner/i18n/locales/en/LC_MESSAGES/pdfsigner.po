@@ -620,3 +620,65 @@ msgstr "Submit the entered password"
 
 msgid "Token error"
 msgstr "Token error"
+
+# PDF password preflight and encrypted preview
+
+msgid "Checking PDF files…"
+msgstr "Checking PDF files…"
+
+msgid "Could not inspect PDF files"
+msgstr "Could not inspect PDF files"
+
+msgid "Enter the owner password for {}:"
+msgstr "Enter the owner password for {}:"
+
+msgid "Incorrect PDF password for {}."
+msgstr "Incorrect PDF password for {}."
+
+msgid "Incorrect password for encrypted PDF: {}"
+msgstr "Incorrect password for encrypted PDF: {}"
+
+msgid "Incorrect password. Try again."
+msgstr "Incorrect password. Try again."
+
+msgid "Owner Password Required"
+msgstr "Owner Password Required"
+
+msgid "Owner password"
+msgstr "Owner password"
+
+msgid "PDF Password Required"
+msgstr "PDF Password Required"
+
+msgid "PDF password"
+msgstr "PDF password"
+
+msgid "Password required"
+msgstr "Password required"
+
+msgid "The PDF password is incorrect. Choose a named position to continue."
+msgstr "The PDF password is incorrect. Choose a named position to continue."
+
+msgid "The PDF password is incorrect. Other options can still be changed."
+msgstr "The PDF password is incorrect. Other options can still be changed."
+
+msgid "The password for {} does not allow signing."
+msgstr "The password for {} does not allow signing."
+
+msgid "The password for {} does not allow signing. Enter the owner password:"
+msgstr "The password for {} does not allow signing. Enter the owner password:"
+
+msgid "This PDF is encrypted and requires a password. Choose a named position to continue."
+msgstr "This PDF is encrypted and requires a password. Choose a named position to continue."
+
+msgid "This PDF is encrypted and requires a password. Other options can still be changed."
+msgstr "This PDF is encrypted and requires a password. Other options can still be changed."
+
+msgid "This password does not allow signing. Enter the owner password."
+msgstr "This password does not allow signing. Enter the owner password."
+
+msgid "{} opens without a password but does not allow signing."
+msgstr "{} opens without a password but does not allow signing."
+
+msgid "{} opens without a password but does not allow signing. Enter the owner password:"
+msgstr "{} opens without a password but does not allow signing. Enter the owner password:"

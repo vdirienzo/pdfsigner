@@ -58,9 +58,13 @@ from pdfsigner.gui.dialogs.validation_dialog import (
 )
 from pdfsigner.gui.models import (
     CertificateChoice,
+    PdfInspection,
+    PdfPasswordMap,
     ProgressInfo,
+    SignFileResult,
     SignOutcome,
     SignRequest,
+    normalize_pdf_path,
 )
 from pdfsigner.gui.recent_files import get_recent_files_store
 from pdfsigner.gui.services import find_output_conflicts
@@ -71,6 +75,7 @@ from pdfsigner.gui.widgets.job_panel import JobPanel
 from pdfsigner.gui.widgets.ui_kit import Toast, apply_shadow, brand_pixmap
 from pdfsigner.gui.workers import (
     ListCertificatesWorker,
+    PdfInspectWorker,
     SignWorker,
     ValidateWorker,
     start_worker,
@@ -101,6 +106,16 @@ class MainWindow(QMainWindow):
         self._pending_sign: tuple[SignatureOptionsResult, str | None] | None = None
         self._pending_p12_sign: tuple[SignatureOptionsResult, CertificateChoice, bool] | None = None
         self._sign_source = "token"
+
+        self._pdf_passwords: dict[Path, str] = PdfPasswordMap()
+        self._preflight_active = False
+        self._preflight_worker: PdfInspectWorker | None = None
+        self._preflight_results: dict[Path, PdfInspection] = {}
+        self._preflight_queue: list[Path] = []
+        self._preflight_attempted: set[Path] = set()
+        self._preflight_owner_files: set[Path] = set()
+        self._preflight_failed: dict[Path, str] = {}
+        self._active_preflight_failed: dict[Path, str] = {}
 
         self._validation_active = False
         self._validation_cache: dict[Path, ValidationResult] = {}
@@ -587,6 +602,9 @@ class MainWindow(QMainWindow):
             return
         if self._pending_sign is not None or self._session_pin is not None:
             self._clear_pending_sign()
+        self._clear_pdf_password_state()
+        self._preflight_active = False
+        self._preflight_worker = None
         self.file_list.clear()
         self._validation_cache.clear()
         self._scan_queue.clear()
@@ -629,7 +647,7 @@ class MainWindow(QMainWindow):
 
     def _update_action_states(self) -> None:
         count = self.file_list.get_file_count()
-        busy = self._signing_active
+        busy = self._signing_active or self._preflight_active
         has_files = count > 0
         self.open_action.setEnabled(not busy)
         self.clear_action.setEnabled(has_files and not busy)
@@ -858,7 +876,7 @@ class MainWindow(QMainWindow):
         options, pending_pin = pending
         cert = self._select_pending_certificate(certs)
         if cert is None:
-            self._session_pin = None
+            self._clear_pending_sign()
             self.statusBar().showMessage(_("Signing cancelled"), 3000)
             self.show_toast(_("Signing cancelled"), tone="warning")
             return
@@ -903,10 +921,21 @@ class MainWindow(QMainWindow):
             title = _("Certificate error") if p12_path is not None else _("Token error")
             self._show_error(title, message)
 
+    def _clear_pdf_password_state(self) -> None:
+        """Forget every in-memory PDF password and preflight failure."""
+        self._pdf_passwords.clear()
+        self._preflight_results.clear()
+        self._preflight_queue.clear()
+        self._preflight_attempted.clear()
+        self._preflight_owner_files.clear()
+        self._preflight_failed.clear()
+        self._active_preflight_failed.clear()
+
     def _clear_pending_sign(self) -> None:
         self._pending_sign = None
         self._pending_p12_sign = None
         self._session_pin = None
+        self._clear_pdf_password_state()
 
     def _request_signing_pin(self) -> str | None:
         if self.settings.pin_cache_enabled:
@@ -924,7 +953,7 @@ class MainWindow(QMainWindow):
     # -------------------------------------------------------------- sign
 
     def sign_files(self) -> None:
-        if self._signing_active:
+        if self._signing_active or self._preflight_active:
             return
         if self._cert_loading:
             self.statusBar().showMessage(_("Certificates are still loading…"), 3000)
@@ -933,16 +962,161 @@ class MainWindow(QMainWindow):
         if not files:
             self.statusBar().showMessage(_("No PDF files to sign"), 3000)
             return
+        self._preflight_active = True
+        self._preflight_results = {}
+        self._preflight_queue = []
+        self._preflight_attempted = set()
+        self._preflight_owner_files = set()
+        self._preflight_failed = {}
+        self._active_preflight_failed = {}
+        self._update_action_states()
+        self.statusBar().showMessage(_("Checking PDF files…"))
+        self._start_pdf_inspection(list(files))
+
+    def _start_pdf_inspection(self, files: list[Path]) -> None:
+        worker = PdfInspectWorker(files, dict(self._pdf_passwords))
+        self._preflight_worker = worker
+        worker.finished.connect(self._on_pdf_inspection_finished)
+        worker.failed.connect(self._on_pdf_inspection_failed)
+        start_worker(worker, self, self._threads)
+
+    def _prompt_pdf_password(
+        self,
+        path: Path,
+        *,
+        error: str | None = None,
+        owner: bool = False,
+        had_password: bool = True,
+        wrong_owner: bool = False,
+    ) -> str | None:
+        if owner:
+            title = _("Owner Password Required")
+            if not had_password:
+                message = _(
+                    "{} opens without a password but does not allow signing. "
+                    "Enter the owner password:"
+                ).format(path.name)
+            elif wrong_owner:
+                message = _("Enter the owner password for {}:").format(path.name)
+            else:
+                message = _(
+                    "The password for {} does not allow signing. Enter the owner password:"
+                ).format(path.name)
+            placeholder = _("Owner password")
+        else:
+            title = _("PDF Password Required")
+            message = _("Enter the password for {}:").format(path.name)
+            placeholder = _("PDF password")
+        return PasswordDialog.ask_password(
+            self,
+            title=title,
+            message=message,
+            placeholder=placeholder,
+            error=error,
+        )
+
+    def _on_pdf_inspection_finished(self, inspections: object) -> None:
+        if not self._preflight_active:
+            return
+        self._preflight_worker = None
+        valid = [item for item in inspections or [] if isinstance(item, PdfInspection)]
+        for inspection in valid:
+            canonical = normalize_pdf_path(inspection.path)
+            self._preflight_results[canonical] = inspection
+        if not self._preflight_queue:
+            for inspection in valid:
+                if inspection.needs_password_prompt:
+                    self._preflight_queue.append(normalize_pdf_path(inspection.path))
+        self._advance_pdf_preflight()
+
+    def _on_pdf_inspection_failed(self, message: str) -> None:
+        if not self._preflight_active:
+            return
+        self._preflight_active = False
+        self._preflight_worker = None
+        self._clear_pdf_password_state()
+        self._update_action_states()
+        self.statusBar().showMessage(_("Could not inspect PDF files"), 4000)
+        self.show_toast(_("Could not inspect PDF files"), tone="error")
+        logger.warning(f"PDF preflight failed: {message}")
+
+    def _advance_pdf_preflight(self) -> None:
+        if not self._preflight_active:
+            return
+        while self._preflight_queue:
+            canonical = self._preflight_queue[0]
+            inspection = self._preflight_results.get(canonical)
+            if inspection is None:
+                self._preflight_queue.pop(0)
+                continue
+            if not inspection.needs_password_prompt:
+                self._preflight_queue.pop(0)
+                continue
+            owner_context = (
+                inspection.state == "owner_required" or canonical in self._preflight_owner_files
+            )
+            if inspection.state == "owner_required":
+                self._preflight_owner_files.add(canonical)
+            error: str | None = None
+            if canonical in self._preflight_attempted:
+                if inspection.state == "owner_required":
+                    error = _("This password does not allow signing. Enter the owner password.")
+                elif inspection.state == "password_incorrect":
+                    error = _("Incorrect password. Try again.")
+            password = self._prompt_pdf_password(
+                inspection.path,
+                error=error,
+                owner=owner_context,
+                had_password=canonical in self._preflight_attempted,
+                wrong_owner=(
+                    owner_context
+                    and inspection.state == "password_incorrect"
+                    and canonical in self._preflight_owner_files
+                ),
+            )
+            if password is None:
+                self._preflight_failed[canonical] = _("Password required")
+                self._preflight_queue.pop(0)
+                continue
+            self._pdf_passwords[canonical] = password
+            self._preflight_attempted.add(canonical)
+            # Re-inspect off the GUI thread with the newly entered password.
+            self._start_pdf_inspection([inspection.path])
+            return
+        self._finish_pdf_preflight()
+
+    def _finish_pdf_preflight(self) -> None:
+        self._preflight_active = False
+        self._preflight_worker = None
+        self._preflight_results.clear()
+        self._preflight_queue.clear()
+        self._preflight_attempted.clear()
+        self._preflight_owner_files.clear()
+        self._update_action_states()
+        if not self._signing_active:
+            self._open_signature_options()
+
+    def _open_signature_options(self) -> None:
+        files = self.file_list.get_files()
+        if not files:
+            self._clear_pending_sign()
+            self._update_action_states()
+            return
 
         dialog = SignatureOptionsDialog(
             self,
             preview_files=files,
             settings=self.settings,
+            pdf_passwords=dict(self._pdf_passwords),
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
+            self._clear_pending_sign()
+            self._update_action_states()
             return
         options = dialog.get_result()
         if options is None:
+            self._clear_pending_sign()
+            self._update_action_states()
             return
 
         selected_cert = self.cert_selector.selected_certificate()
@@ -956,6 +1130,7 @@ class MainWindow(QMainWindow):
                 message=_("Enter the token PIN to read the available certificates:"),
             )
             if pin is None:
+                self._clear_pending_sign()
                 return
             self._session_pin = pin
             self._pending_sign = (options, pin)
@@ -965,6 +1140,7 @@ class MainWindow(QMainWindow):
         if selected_cert.source == "pkcs12":
             password = self._ask_p12_signing_password(selected_cert)
             if password is None:
+                self._clear_pending_sign()
                 self.statusBar().showMessage(_("Signing cancelled"), 3000)
                 self.show_toast(_("Signing cancelled"), tone="warning")
                 return
@@ -973,6 +1149,7 @@ class MainWindow(QMainWindow):
 
         pin = self._request_signing_pin()
         if pin is None:
+            self._clear_pending_sign()
             return
         self._start_signing(options, selected_cert, pin)
 
@@ -1030,9 +1207,30 @@ class MainWindow(QMainWindow):
         p12_password: str = "",
         resolved_overwrite: bool | None = None,
     ) -> None:
-        files = self.file_list.get_files()
-        if not files:
+        all_files = self.file_list.get_files()
+        if not all_files:
             self._clear_pending_sign()
+            return
+        preflight_failed: dict[Path, str] = {}
+        signable_files: list[Path] = []
+        for path in all_files:
+            canonical = normalize_pdf_path(path)
+            if canonical in self._preflight_failed:
+                preflight_failed[path] = self._preflight_failed[canonical]
+            else:
+                signable_files.append(path)
+        if not signable_files:
+            self._active_sign_files = list(all_files)
+            self._active_preflight_failed = dict(preflight_failed)
+            self._on_sign_finished(
+                SignOutcome(
+                    total=len(all_files),
+                    successful=0,
+                    failed=0,
+                    results=[],
+                    dry_run=bool(self.settings.dry_run),
+                )
+            )
             return
         is_p12 = cert.source == "pkcs12"
         if resolved_overwrite is not None:
@@ -1043,7 +1241,7 @@ class MainWindow(QMainWindow):
                 suffix = getattr(self.settings, "output_suffix", "_signed")
                 if not isinstance(suffix, str) or not suffix:
                     suffix = "_signed"
-                conflicts = find_output_conflicts(files, suffix=suffix)
+                conflicts = find_output_conflicts(signable_files, suffix=suffix)
                 if conflicts:
                     # The signer takes a single batch-wide overwrite flag, so the
                     # dialog informs the user that its choice covers every conflict.
@@ -1056,7 +1254,7 @@ class MainWindow(QMainWindow):
                     overwrite = choice is ConflictChoice.REPLACE
         metadata = options.metadata
         request = SignRequest(
-            files=files,
+            files=signable_files,
             pin="" if is_p12 else pin,
             dry_run=bool(self.settings.dry_run),
             appearance=options.appearance,
@@ -1070,17 +1268,19 @@ class MainWindow(QMainWindow):
             certificate_source=cert.source,
             p12_path=cert.p12_path if is_p12 else None,
             p12_password=p12_password if is_p12 else "",
+            pdf_passwords=dict(self._pdf_passwords),
         )
         self._signing_active = True
-        self._active_sign_files = files
+        self._active_sign_files = list(all_files)
+        self._active_preflight_failed = dict(preflight_failed)
         self._sign_pin = None if is_p12 else pin
         self._sign_source = "pkcs12" if is_p12 else "token"
         self._pending_p12_sign = (options, cert, overwrite) if is_p12 else None
         self._session_pin = None
         self._update_action_states()
-        self.job_panel.start(_("Signing {} file(s)").format(len(files)), len(files))
-        self.status_label.setText(_("Signing {} file(s)…").format(len(files)))
-        self.statusBar().showMessage(_("Signing {} file(s)…").format(len(files)))
+        self.job_panel.start(_("Signing {} file(s)").format(len(all_files)), len(all_files))
+        self.status_label.setText(_("Signing {} file(s)…").format(len(all_files)))
+        self.statusBar().showMessage(_("Signing {} file(s)…").format(len(all_files)))
 
         worker = SignWorker(request)
         self._sign_worker = worker
@@ -1110,6 +1310,8 @@ class MainWindow(QMainWindow):
 
     def _on_cancel_signing(self) -> None:
         self._session_pin = None
+        self._pdf_passwords.clear()
+        self._preflight_failed.clear()
         if self._sign_worker is not None:
             self._sign_worker.cancel()
             self.job_panel.set_progress(
@@ -1123,6 +1325,26 @@ class MainWindow(QMainWindow):
         if not isinstance(outcome, SignOutcome):
             return
         files = list(self._active_sign_files)
+        preflight_failed = dict(self._active_preflight_failed)
+        if preflight_failed:
+            merged_results = list(outcome.results)
+            for path, error in preflight_failed.items():
+                merged_results.append(
+                    SignFileResult(
+                        success=False,
+                        input_path=path,
+                        output_path=None,
+                        error=error,
+                    )
+                )
+            outcome = SignOutcome(
+                total=len(files) if files else outcome.total,
+                successful=outcome.successful,
+                failed=outcome.failed + len(preflight_failed),
+                results=merged_results,
+                dry_run=outcome.dry_run,
+                cancelled=outcome.cancelled,
+            )
         source = self._sign_source
         self._signing_active = False
         self._sign_worker = None
@@ -1637,5 +1859,8 @@ class MainWindow(QMainWindow):
                 )
                 event.ignore()
                 return
+        self._preflight_active = False
+        self._preflight_worker = None
         self._clear_pending_sign()
+        self._clear_pdf_password_state()
         super().closeEvent(event)

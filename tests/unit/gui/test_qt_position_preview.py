@@ -37,6 +37,8 @@ from pdfsigner.gui.widgets.pdf_placement_view import (
 pytestmark = pytest.mark.gui
 
 MM_TO_PT = 72.0 / 25.4
+USER_SECRET = "user-secret"  # noqa: S105
+WRONG_SECRET = "wrong-password"  # noqa: S105
 
 
 def _wait_until(qapp, predicate, timeout: float = 5.0) -> None:
@@ -121,6 +123,23 @@ def corrupt_pdf(tmp_path: Path) -> Path:
     return path
 
 
+@pytest.fixture
+def encrypted_pdf(tmp_path: Path) -> Path:
+    path = tmp_path / "encrypted.pdf"
+    doc = fitz.open()
+    try:
+        doc.new_page(width=400.0, height=500.0)
+        doc.save(
+            path,
+            encryption=fitz.PDF_ENCRYPT_AES_256,
+            owner_pw="owner-secret",
+            user_pw=USER_SECRET,
+        )
+    finally:
+        doc.close()
+    return path
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -187,12 +206,22 @@ class TestHelpers:
     def test_format_preview_error_all_kinds(self):
         messages = {
             kind: format_preview_error(PdfPreviewError(kind))
-            for kind in ("encrypted", "corrupt", "unreadable", "out_of_range", "other")
+            for kind in (
+                "encrypted",
+                "password_incorrect",
+                "corrupt",
+                "unreadable",
+                "out_of_range",
+                "other",
+            )
         }
         assert all(messages.values())
         assert len(set(messages.values())) == len(messages)
         assert "page" in messages["out_of_range"].lower()
         assert "encrypted" in messages["encrypted"].lower()
+        assert "password" in messages["encrypted"].lower()
+        assert "incorrect" in messages["password_incorrect"].lower()
+        assert "password" in messages["password_incorrect"].lower()
         assert "corrupt" in messages["corrupt"].lower()
 
     def test_render_template_qimage_builtin(self):
@@ -790,9 +819,13 @@ class TestPositionPreviewDialogAsync:
         assert cancelled == [True]
 
     def test_worker_render_error_clears_stale_page(self, qapp, monkeypatch):
-        monkeypatch.setattr(dialog_mod, "determine_preview_page", lambda path, spec: (0, 2))
+        monkeypatch.setattr(
+            dialog_mod,
+            "determine_preview_page",
+            lambda path, spec, password=None: (0, 2),
+        )
 
-        def fake_render(_path, page_index, max_width_px, max_height_px):
+        def fake_render(_path, page_index, max_width_px, max_height_px, password=None):
             if page_index == 1:
                 raise PdfPreviewError("corrupt")
             return _rendered_page(0)
@@ -831,7 +864,11 @@ class TestPositionPreviewDialogAsync:
             qapp.processEvents()
 
     def test_async_template_preview_is_applied(self, qapp, monkeypatch):
-        monkeypatch.setattr(dialog_mod, "determine_preview_page", lambda path, spec: (0, 1))
+        monkeypatch.setattr(
+            dialog_mod,
+            "determine_preview_page",
+            lambda path, spec, password=None: (0, 1),
+        )
         monkeypatch.setattr(dialog_mod, "render_pdf_page", lambda *a, **k: _rendered_page(0))
         template_image = QImage(8, 4, QImage.Format.Format_RGB32)
         template_image.fill(QColor(10, 20, 30))
@@ -907,6 +944,56 @@ class TestPositionPreviewDialogAsync:
         assert dialog._apply_template_image(None) is True
         assert dialog.placement_view._template_image is None
         assert dialog._closed is False
+
+    def test_encrypted_pdf_renders_with_password_and_reports_wrong_password(
+        self, qapp, encrypted_pdf
+    ):
+        dialog = PositionPreviewDialog(
+            parent=None,
+            pdf_path=encrypted_pdf,
+            page_spec="last",
+            template_name="",
+            width_mm=50.0,
+            height_mm=20.0,
+            password=USER_SECRET,
+        )
+        try:
+            dialog.show()
+            _wait_until(
+                qapp,
+                lambda: dialog._state == "ready" and not dialog._tasks,
+            )
+            assert dialog.placement_view._page_image is not None
+            assert dialog.error_label.isHidden()
+        finally:
+            dialog.close()
+            qapp.processEvents()
+        assert dialog._password is None
+
+        wrong = PositionPreviewDialog(
+            parent=None,
+            pdf_path=encrypted_pdf,
+            page_spec="last",
+            template_name="",
+            width_mm=50.0,
+            height_mm=20.0,
+            password=WRONG_SECRET,
+        )
+        try:
+            wrong.show()
+            _wait_until(
+                qapp,
+                lambda: wrong._state == "error" and not wrong._tasks,
+            )
+            assert wrong.error_label.text() == format_preview_error(
+                PdfPreviewError("password_incorrect")
+            )
+            assert "incorrect" in wrong.error_label.text().lower()
+            assert not wrong.apply_button.isEnabled()
+        finally:
+            wrong.close()
+            qapp.processEvents()
+        assert wrong._password is None
 
     def test_pdf_preview_module_render_error_type(self):
         assert issubclass(PdfPreviewError, Exception)

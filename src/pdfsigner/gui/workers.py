@@ -15,9 +15,10 @@ from loguru import logger
 from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
 
 from pdfsigner.exceptions import CertificatePasswordError
-from pdfsigner.gui.models import SignOutcome, SignRequest
+from pdfsigner.gui.models import SignOutcome, SignRequest, normalize_pdf_passwords
 from pdfsigner.gui.services import (
     friendly_error_message,
+    inspect_pdfs,
     load_certificates,
     sign_files,
     validate_files,
@@ -97,6 +98,35 @@ class ListCertificatesWorker(QObject):
             self.failed.emit(friendly_error_message(exc))
             return
         self.finished.emit(certificates)
+
+
+class PdfInspectWorker(QObject):
+    """Inspect selected PDFs for encryption/password requirements off the GUI thread."""
+
+    finished = Signal(object)  # list[PdfInspection]
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        files: list[Path],
+        passwords: dict[Path, str] | None = None,
+    ) -> None:
+        super().__init__()
+        self._files = [Path(path) for path in files]
+        self._passwords = normalize_pdf_passwords(passwords)
+
+    @Slot()
+    def run(self) -> None:
+        try:
+            try:
+                inspections = inspect_pdfs(self._files, self._passwords)
+            finally:
+                self._passwords.clear()
+        except Exception as exc:  # noqa: BLE001 - worker boundary
+            logger.warning(f"PDF inspection failed: {exc}")
+            self.failed.emit(friendly_error_message(exc))
+            return
+        self.finished.emit(inspections)
 
 
 class SignWorker(QObject):
