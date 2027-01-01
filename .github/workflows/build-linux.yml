@@ -19,7 +19,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates curl git \
+            binutils ca-certificates curl git \
             libatk-bridge2.0-0 libatspi2.0-0 libcairo-gobject2 \
             libdbus-1-3 libdrm2 libegl1 libepoxy0 libfontconfig1 libfreetype6 \
             libgbm1 libgdk-pixbuf-2.0-0 libgl1 libglvnd0 libglx0 libgtk-3-0 \
