@@ -536,3 +536,88 @@ msgstr "Warnungen: {} (+{} weitere)"
 
 msgid "Signing cancelled"
 msgstr "Signieren abgebrochen"
+
+# PKCS#12 certificate import & password dialogs
+msgid "Choose a PKCS#12 certificate file and enter its password to sign without a token"
+msgstr "Wählen Sie eine PKCS#12-Zertifikatsdatei und geben Sie ihr Passwort ein, um ohne Token zu signieren"
+
+msgid "Certificate error"
+msgstr "Zertifikatfehler"
+
+msgid "Confirm password"
+msgstr "Passwort bestätigen"
+
+msgid "Enter the password for {}:"
+msgstr "Geben Sie das Passwort für {} ein:"
+
+msgid "Error message"
+msgstr "Fehlermeldung"
+
+msgid "Hide the password characters"
+msgstr "Passwortzeichen ausblenden"
+
+msgid "Import .p12…"
+msgstr ".p12 importieren…"
+
+msgid "Import PKCS#12 Certificate"
+msgstr "PKCS#12-Zertifikat importieren"
+
+msgid "Import PKCS#12 certificate"
+msgstr "PKCS#12-Zertifikat importieren"
+
+msgid "Import a PKCS#12 (.p12/.pfx) certificate file"
+msgstr "Eine PKCS#12-Zertifikatsdatei (.p12/.pfx) importieren"
+
+msgid "Loading certificates from the token"
+msgstr "Zertifikate vom Token werden geladen"
+
+msgid "OK"
+msgstr "OK"
+
+msgid "PKCS#12 Password"
+msgstr "PKCS#12-Passwort"
+
+msgid "PKCS#12 certificates (*.p12 *.pfx)"
+msgstr "PKCS#12-Zertifikate (*.p12 *.pfx)"
+
+msgid "PKCS#12 import cancelled"
+msgstr "PKCS#12-Import abgebrochen"
+
+msgid "PKCS#12 import is unavailable in simulation mode."
+msgstr "Der PKCS#12-Import ist im Simulationsmodus nicht verfügbar."
+
+msgid "PKCS#12 password"
+msgstr "PKCS#12-Passwort"
+
+msgid "Password"
+msgstr "Passwort"
+
+msgid "Reading PKCS#12 certificate…"
+msgstr "PKCS#12-Zertifikat wird gelesen…"
+
+msgid "Reading certificates from token…"
+msgstr "Zertifikate werden vom Token gelesen…"
+
+msgid "Reveal the password characters"
+msgstr "Passwortzeichen einblenden"
+
+msgid "Secure password entry"
+msgstr "Sichere Passworteingabe"
+
+msgid "Show password"
+msgstr "Passwort anzeigen"
+
+msgid "Signing error"
+msgstr "Signaturfehler"
+
+msgid "Source: PKCS#12 file ({})"
+msgstr "Quelle: PKCS#12-Datei ({})"
+
+msgid "Source: USB token"
+msgstr "Quelle: USB-Token"
+
+msgid "Submit the entered password"
+msgstr "Eingegebenes Passwort absenden"
+
+msgid "Token error"
+msgstr "Tokenfehler"

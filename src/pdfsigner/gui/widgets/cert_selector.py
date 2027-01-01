@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from html import escape
+from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
@@ -54,6 +55,18 @@ def _format_combo_item(certificate: CertificateChoice) -> str:
     return f"{certificate.display_name} · {expiry}"
 
 
+def _format_certificate_origin(certificate: CertificateChoice) -> str:
+    """Human-readable certificate source (USB token or PKCS#12 file)."""
+    if certificate.source == "pkcs12":
+        filename = (
+            certificate.p12_path.name
+            if certificate.p12_path is not None
+            else certificate.display_name
+        )
+        return _("Source: PKCS#12 file ({})").format(filename)
+    return _("Source: USB token")
+
+
 def _format_combo_tooltip(certificate: CertificateChoice) -> str:
     """Full certificate summary shown in the combo and item tooltips."""
     issuer = certificate.issuer or certificate.issuer_name
@@ -72,6 +85,7 @@ def _format_combo_tooltip(certificate: CertificateChoice) -> str:
             _("Serial: {}").format(certificate.serial_number),
             _("Valid until: {}").format(valid_until),
             expiry,
+            _format_certificate_origin(certificate),
         )
     )
 
@@ -87,7 +101,7 @@ def _format_details(certificate: CertificateChoice) -> str:
         if certificate.is_expiring_soon:
             expiry = _("{} (expiring soon)").format(expiry)
     serial_html = (
-        f'<span style="font-family: \'{theme.FONT_MONO_FAMILY}\';">'
+        f"<span style=\"font-family: '{theme.FONT_MONO_FAMILY}';\">"
         f"{escape(certificate.serial_number)}</span>"
     )
     lines = (
@@ -96,6 +110,7 @@ def _format_details(certificate: CertificateChoice) -> str:
         _("Serial: {}").format(serial_html),
         escape(_("Valid until: {}").format(valid_until)),
         escape(expiry),
+        escape(_format_certificate_origin(certificate)),
     )
     return "<br>".join(lines)
 
@@ -115,16 +130,19 @@ class CertificateSelectorWidget(QWidget):
         selection_changed: emitted with the selected ``CertificateChoice`` or
             ``None`` when no certificate is selected.
         refresh_requested: emitted when the user presses Refresh.
+        import_requested: emitted when the user presses Import .p12….
     """
 
     selection_changed = Signal(object)
     refresh_requested = Signal()
+    import_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setAccessibleName(_("Certificate selector"))
         self.setAccessibleDescription(_("Choose the token certificate used to sign PDF documents."))
         self._loading = False
+        self._import_enabled = True
         self._empty_message = _("No certificate loaded")
         self._empty_is_error = False
 
@@ -177,6 +195,26 @@ class CertificateSelectorWidget(QWidget):
         root.addWidget(self.combo)
         self.certificate_combo = self.combo
 
+        actions_row = QHBoxLayout()
+        actions_row.setContentsMargins(0, 0, 0, 0)
+        actions_row.setSpacing(6)
+        self.import_button = QPushButton(_("Import .p12…"), self)
+        self.import_button.setObjectName("ghostButton")
+        self.import_button.setToolTip(_("Import a PKCS#12 (.p12/.pfx) certificate file"))
+        self.import_button.setAccessibleName(_("Import PKCS#12 certificate"))
+        self.import_button.setAccessibleDescription(
+            _("Choose a PKCS#12 certificate file and enter its password to sign without a token")
+        )
+        icons.apply_icon(self.import_button, "key", tone="ink", size=15)
+        self.import_button.setSizePolicy(
+            QSizePolicy.Policy.Fixed,
+            QSizePolicy.Policy.Fixed,
+        )
+        self.import_button.clicked.connect(self._on_import_clicked)
+        actions_row.addWidget(self.import_button)
+        actions_row.addStretch(1)
+        root.addLayout(actions_row)
+
         self.warning_label = QLabel(_("Expiring soon"), self)
         self.warning_label.setObjectName("statusBadge")
         self.warning_label.setProperty("status", "warning")
@@ -220,17 +258,40 @@ class CertificateSelectorWidget(QWidget):
                 return True
         return False
 
+    def select_by_key(self, key: tuple[str, Path | None, bytes]) -> bool:
+        """Select the certificate matching ``(source, p12_path, pkcs11_id)``."""
+        for index in range(self.combo.count()):
+            data = self.combo.itemData(index)
+            if isinstance(data, CertificateChoice) and data.selection_key == key:
+                if self.combo.currentIndex() != index:
+                    self.combo.setCurrentIndex(index)
+                return True
+        return False
+
+    def set_import_enabled(self, enabled: bool) -> None:
+        """Enable or disable PKCS#12 import (disabled in dry-run mode)."""
+        self._import_enabled = bool(enabled)
+        if self._import_enabled:
+            self.import_button.setToolTip(_("Import a PKCS#12 (.p12/.pfx) certificate file"))
+        else:
+            self.import_button.setToolTip(_("PKCS#12 import is unavailable in simulation mode."))
+        self._update_import_button()
+
+    def _update_import_button(self) -> None:
+        self.import_button.setEnabled(self._import_enabled and not self._loading)
+
     def set_certificates(
         self,
         certificates: list[CertificateChoice],
     ) -> None:
-        """Populate the combo, preserving the current pkcs11 id if present."""
+        """Populate the combo, preserving the current selection key if present."""
         items = list(certificates)
         previous = self.selected_certificate()
-        previous_id = previous.pkcs11_id if previous is not None else None
+        previous_key = previous.selection_key if previous is not None else None
 
         self._loading = False
         self.refresh_button.setEnabled(True)
+        self._update_import_button()
         self._empty_message = _("No certificate loaded")
         self._empty_is_error = False
 
@@ -250,10 +311,13 @@ class CertificateSelectorWidget(QWidget):
                 )
             if items:
                 target = 0
-                if previous_id is not None:
+                if previous_key is not None:
                     for index in range(self.combo.count()):
                         data = self.combo.itemData(index)
-                        if isinstance(data, CertificateChoice) and data.pkcs11_id == previous_id:
+                        if (
+                            isinstance(data, CertificateChoice)
+                            and data.selection_key == previous_key
+                        ):
                             target = index
                             break
                 self.combo.setCurrentIndex(target)
@@ -277,24 +341,29 @@ class CertificateSelectorWidget(QWidget):
             selected = None
         self.selection_changed.emit(selected)
 
-    def set_loading(self, loading: bool) -> None:
+    def set_loading(self, loading: bool, *, message: str | None = None) -> None:
         """Disable controls and announce loading without discarding items."""
         self._loading = loading
         if loading:
             self.combo.setEnabled(False)
             self.combo.setToolTip("")
             self.refresh_button.setEnabled(False)
+            self._update_import_button()
             self.status_icon.set_icon("clock", tone="info", size=18)
-            self.details_label.setText(escape(_("Reading certificates from token…")))
+            loading_text = message or _("Reading certificates from token…")
+            self.details_label.setText(escape(loading_text))
             self.details_label.setObjectName("caption")
             self.details_label.setProperty("error", False)
             self.details_label.setProperty("warning", False)
-            self.details_label.setAccessibleDescription(_("Loading certificates from the token"))
+            self.details_label.setAccessibleDescription(
+                message or _("Loading certificates from the token")
+            )
             _repolish(self.details_label)
             self.warning_label.hide()
             return
 
         self.refresh_button.setEnabled(True)
+        self._update_import_button()
         certificate = self.selected_certificate()
         if certificate is not None:
             self.combo.setEnabled(True)
@@ -322,6 +391,7 @@ class CertificateSelectorWidget(QWidget):
             self.combo.blockSignals(False)
         self.combo.setEnabled(False)
         self.refresh_button.setEnabled(True)
+        self._update_import_button()
         self._show_empty(message, is_error)
         if had_selection:
             self.selection_changed.emit(None)
@@ -329,6 +399,10 @@ class CertificateSelectorWidget(QWidget):
     @Slot()
     def _on_refresh_clicked(self, _checked: bool = False) -> None:
         self.refresh_requested.emit()
+
+    @Slot()
+    def _on_import_clicked(self, _checked: bool = False) -> None:
+        self.import_requested.emit()
 
     @Slot(int)
     def _on_current_index_changed(self, _index: int) -> None:

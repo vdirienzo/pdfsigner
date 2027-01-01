@@ -535,3 +535,88 @@ msgstr "Warnings: {} (+{} more)"
 
 msgid "Signing cancelled"
 msgstr "Signing cancelled"
+
+# PKCS#12 certificate import & password dialogs
+msgid "Choose a PKCS#12 certificate file and enter its password to sign without a token"
+msgstr "Choose a PKCS#12 certificate file and enter its password to sign without a token"
+
+msgid "Certificate error"
+msgstr "Certificate error"
+
+msgid "Confirm password"
+msgstr "Confirm password"
+
+msgid "Enter the password for {}:"
+msgstr "Enter the password for {}:"
+
+msgid "Error message"
+msgstr "Error message"
+
+msgid "Hide the password characters"
+msgstr "Hide the password characters"
+
+msgid "Import .p12…"
+msgstr "Import .p12…"
+
+msgid "Import PKCS#12 Certificate"
+msgstr "Import PKCS#12 Certificate"
+
+msgid "Import PKCS#12 certificate"
+msgstr "Import PKCS#12 certificate"
+
+msgid "Import a PKCS#12 (.p12/.pfx) certificate file"
+msgstr "Import a PKCS#12 (.p12/.pfx) certificate file"
+
+msgid "Loading certificates from the token"
+msgstr "Loading certificates from the token"
+
+msgid "OK"
+msgstr "OK"
+
+msgid "PKCS#12 Password"
+msgstr "PKCS#12 Password"
+
+msgid "PKCS#12 certificates (*.p12 *.pfx)"
+msgstr "PKCS#12 certificates (*.p12 *.pfx)"
+
+msgid "PKCS#12 import cancelled"
+msgstr "PKCS#12 import cancelled"
+
+msgid "PKCS#12 import is unavailable in simulation mode."
+msgstr "PKCS#12 import is unavailable in simulation mode."
+
+msgid "PKCS#12 password"
+msgstr "PKCS#12 password"
+
+msgid "Password"
+msgstr "Password"
+
+msgid "Reading PKCS#12 certificate…"
+msgstr "Reading PKCS#12 certificate…"
+
+msgid "Reading certificates from token…"
+msgstr "Reading certificates from token…"
+
+msgid "Reveal the password characters"
+msgstr "Reveal the password characters"
+
+msgid "Secure password entry"
+msgstr "Secure password entry"
+
+msgid "Show password"
+msgstr "Show password"
+
+msgid "Signing error"
+msgstr "Signing error"
+
+msgid "Source: PKCS#12 file ({})"
+msgstr "Source: PKCS#12 file ({})"
+
+msgid "Source: USB token"
+msgstr "Source: USB token"
+
+msgid "Submit the entered password"
+msgstr "Submit the entered password"
+
+msgid "Token error"
+msgstr "Token error"

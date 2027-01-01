@@ -14,6 +14,7 @@ from typing import Any, Protocol
 from loguru import logger
 from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
 
+from pdfsigner.exceptions import CertificatePasswordError
 from pdfsigner.gui.models import SignOutcome, SignRequest
 from pdfsigner.gui.services import (
     friendly_error_message,
@@ -51,10 +52,11 @@ class WorkerLike(Protocol):
 
 
 class ListCertificatesWorker(QObject):
-    """Read certificates from the token in a background thread."""
+    """Read certificates from a token or PKCS#12 file in a background thread."""
 
     finished = Signal(object)  # list[CertificateChoice]
     failed = Signal(str)
+    password_rejected = Signal(str)
 
     def __init__(
         self,
@@ -62,11 +64,15 @@ class ListCertificatesWorker(QObject):
         dry_run: bool,
         pin: str | None = None,
         nss_db_path: Path | None = None,
+        p12_path: Path | None = None,
+        p12_password: str | None = None,
     ) -> None:
         super().__init__()
         self._dry_run = dry_run
         self._pin = pin
         self._nss_db_path = nss_db_path
+        self._p12_path = Path(p12_path) if p12_path is not None else None
+        self._p12_password = p12_password
 
     @Slot()
     def run(self) -> None:
@@ -76,9 +82,16 @@ class ListCertificatesWorker(QObject):
                     dry_run=self._dry_run,
                     pin=self._pin,
                     nss_db_path=self._nss_db_path,
+                    p12_path=self._p12_path,
+                    p12_password=self._p12_password,
                 )
             finally:
                 self._pin = None
+                self._p12_password = None
+        except CertificatePasswordError as exc:
+            logger.warning("Certificate password rejected")
+            self.password_rejected.emit(friendly_error_message(exc))
+            return
         except Exception as exc:  # noqa: BLE001 - worker boundary
             logger.warning(f"Certificate loading failed: {exc}")
             self.failed.emit(friendly_error_message(exc))
@@ -92,10 +105,22 @@ class SignWorker(QObject):
     progress = Signal(object)  # ProgressInfo
     finished = Signal(object)  # SignOutcome
     failed = Signal(str)
+    password_rejected = Signal(str)
 
-    def __init__(self, request: SignRequest) -> None:
+    def __init__(
+        self,
+        request: SignRequest,
+        p12_path: Path | None = None,
+        p12_password: str | None = None,
+    ) -> None:
         super().__init__()
         self._request = request
+        if p12_path is not None:
+            request.p12_path = Path(p12_path)
+        if p12_password is not None:
+            request.p12_password = p12_password
+        self._p12_path = request.p12_path
+        self._p12_password: str | None = request.p12_password
         self._cancel_event = threading.Event()
 
     def cancel(self) -> None:
@@ -113,6 +138,13 @@ class SignWorker(QObject):
                 )
             finally:
                 self._request.pin = ""
+                self._request.p12_password = ""
+                self._request.pdf_passwords.clear()
+                self._p12_password = None
+        except CertificatePasswordError as exc:
+            logger.warning("Signing password rejected")
+            self.password_rejected.emit(friendly_error_message(exc))
+            return
         except Exception as exc:  # noqa: BLE001 - worker boundary
             logger.warning(f"Signing failed: {exc}")
             self.failed.emit(friendly_error_message(exc))
@@ -160,6 +192,10 @@ def start_worker(worker: WorkerLike, parent: QObject, registry: set[QThread]) ->
     worker.failed.connect(thread.quit)
     worker.finished.connect(worker.deleteLater)
     worker.failed.connect(worker.deleteLater)
+    password_rejected = getattr(worker, "password_rejected", None)
+    if password_rejected is not None:
+        password_rejected.connect(thread.quit)
+        password_rejected.connect(worker.deleteLater)
     thread.finished.connect(thread.deleteLater)
     registry.add(thread)
 

@@ -1263,6 +1263,8 @@ class TestWorkers:
             "dry_run": False,
             "pin": "1234",
             "nss_db_path": nss_path,
+            "p12_path": None,
+            "p12_password": None,
         }
         assert finished.count() == 1
         assert finished.at(0)[0] == expected

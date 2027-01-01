@@ -536,3 +536,88 @@ msgstr "Avisos: {} (+{} mais)"
 
 msgid "Signing cancelled"
 msgstr "Assinatura cancelada"
+
+# PKCS#12 certificate import & password dialogs
+msgid "Choose a PKCS#12 certificate file and enter its password to sign without a token"
+msgstr "Escolha um arquivo de certificado PKCS#12 e digite sua senha para assinar sem token"
+
+msgid "Certificate error"
+msgstr "Erro de certificado"
+
+msgid "Confirm password"
+msgstr "Confirmar senha"
+
+msgid "Enter the password for {}:"
+msgstr "Digite a senha para {}:"
+
+msgid "Error message"
+msgstr "Mensagem de erro"
+
+msgid "Hide the password characters"
+msgstr "Ocultar os caracteres da senha"
+
+msgid "Import .p12…"
+msgstr "Importar .p12…"
+
+msgid "Import PKCS#12 Certificate"
+msgstr "Importar certificado PKCS#12"
+
+msgid "Import PKCS#12 certificate"
+msgstr "Importar certificado PKCS#12"
+
+msgid "Import a PKCS#12 (.p12/.pfx) certificate file"
+msgstr "Importar um arquivo de certificado PKCS#12 (.p12/.pfx)"
+
+msgid "Loading certificates from the token"
+msgstr "Carregando certificados do token"
+
+msgid "OK"
+msgstr "OK"
+
+msgid "PKCS#12 Password"
+msgstr "Senha PKCS#12"
+
+msgid "PKCS#12 certificates (*.p12 *.pfx)"
+msgstr "Certificados PKCS#12 (*.p12 *.pfx)"
+
+msgid "PKCS#12 import cancelled"
+msgstr "Importação PKCS#12 cancelada"
+
+msgid "PKCS#12 import is unavailable in simulation mode."
+msgstr "A importação PKCS#12 não está disponível no modo de simulação."
+
+msgid "PKCS#12 password"
+msgstr "Senha PKCS#12"
+
+msgid "Password"
+msgstr "Senha"
+
+msgid "Reading PKCS#12 certificate…"
+msgstr "Lendo certificado PKCS#12…"
+
+msgid "Reading certificates from token…"
+msgstr "Lendo certificados do token…"
+
+msgid "Reveal the password characters"
+msgstr "Mostrar os caracteres da senha"
+
+msgid "Secure password entry"
+msgstr "Entrada segura de senha"
+
+msgid "Show password"
+msgstr "Mostrar senha"
+
+msgid "Signing error"
+msgstr "Erro de assinatura"
+
+msgid "Source: PKCS#12 file ({})"
+msgstr "Origem: arquivo PKCS#12 ({})"
+
+msgid "Source: USB token"
+msgstr "Origem: token USB"
+
+msgid "Submit the entered password"
+msgstr "Enviar a senha digitada"
+
+msgid "Token error"
+msgstr "Erro de token"
