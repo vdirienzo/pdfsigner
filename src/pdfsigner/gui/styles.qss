@@ -1557,8 +1557,21 @@ QFrame#signatureCard[status="error"] {
 
 QFrame#signatureCard[status="unknown"],
 QFrame#signatureCard[status="indeterminate"],
+QFrame#signatureCard[status="intact_untrusted"],
+QFrame#signatureCard[status="expired"],
 QFrame#signatureCard[status="warning"] {
     border-left: 3px solid $warning;
+}
+
+QFrame#signatureCard[status="revoked"] {
+    border-left: 3px solid $error;
+}
+
+QFrame#documentTimestampCard {
+    background-color: $surface;
+    border: 1px solid $border;
+    border-left: 3px solid $info;
+    border-radius: 10px;
 }
 
 QFrame#signatureCard[status="pending"],

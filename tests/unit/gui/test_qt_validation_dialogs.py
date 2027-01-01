@@ -256,7 +256,7 @@ def test_validation_dialog_signed_valid_renders_all_details(qapp, cert_der, monk
 
     assert dialog.state == "signatures"
     assert dialog.summary_label is not None
-    assert dialog.summary_label.text() == "All signatures are valid (1)"
+    assert dialog.summary_label.text() == "All signatures are valid and trusted (1)"
     assert isinstance(dialog.summary_icon, IconLabel)
     assert dialog.summary_icon.accessibleName() != ""
     assert dialog.summary_icon.styleSheet() == ""
@@ -361,7 +361,7 @@ def test_validation_dialog_mixed_statuses_and_card_icons(qapp):
 
     dialog = ValidationDialog(result=result)
 
-    assert dialog.summary_label.text() == "1/4 valid signatures"
+    assert dialog.summary_label.text() == "1/4 valid and trusted signatures"
     assert dialog.export_button is not None
     assert len(dialog.signature_cards) == 4
 
@@ -372,7 +372,7 @@ def test_validation_dialog_mixed_statuses_and_card_icons(qapp):
         "valid",
         "invalid",
         "unknown",
-        "unknown",
+        "warning",
     ]
     assert all(icon.accessibleName() != "" for icon in icons)
     assert all(not icon.pixmap().isNull() for icon in icons)
@@ -622,3 +622,160 @@ def test_validation_dialog_modules_have_no_inline_colors_or_glyphs():
         assert re.search(r"#[0-9A-Fa-f]{6}\b", source) is None, f"{name} has hex colors"
         for glyph in ("❌", "📄", "✓", "⚠", "✗", "→", "○"):
             assert glyph not in source, f"{name} contains glyph {glyph!r}"
+
+
+def test_validation_dialog_untrusted_signature_details_and_warning_banner(qapp):
+    from datetime import UTC
+
+    signature = make_signature(
+        signer_name="Untrusted Signer",
+        status=SignatureStatus.INTACT_UNTRUSTED,
+        status_message="Signature is intact but signer certificate is not trusted",
+        trusted=False,
+        integrity_ok=True,
+        trust_anchor=None,
+        trust_problem="NO_CERTIFICATE_CHAIN_FOUND",
+        revocation_source=None,
+        timestamp_trusted=False,
+        is_timestamp_valid=False,
+        validation_time=datetime(2026, 1, 1, 12, 30, tzinfo=UTC),
+    )
+    result = make_result(
+        signatures=[signature],
+        signature_count=1,
+        all_valid=False,
+        all_trusted=False,
+    )
+
+    dialog = ValidationDialog(result=result)
+
+    assert dialog.state == "signatures"
+    assert dialog.summary_label is not None
+    text = dialog.summary_label.text()
+    assert "All signatures are valid" not in text
+    assert "0/1 valid and trusted signatures" == text
+    assert dialog.summary_chip is not None
+    assert dialog.summary_chip.text() == "Untrusted"
+    assert dialog.summary_chip.property("status") == "warning"
+    assert dialog.summary_card is not None
+    assert dialog.summary_card.property("status") == "warning"
+
+    card = dialog.signature_cards[0]
+    texts = "\n".join(label.text() for label in card.findChildren(QLabel))
+    assert "Intact, untrusted signer" in texts
+    assert "not trusted" in texts
+    assert "Trust problem: NO_CERTIFICATE_CHAIN_FOUND" in texts
+    assert "Revocation source: revocation not checked" in texts
+    assert "Timestamp: not trusted" in texts
+    assert "Validation time: 01/01/2026 12:30" in texts
+    headline = card.findChild(QLabel, "signatureStatusHeadline")
+    assert headline is not None
+    assert headline.text() == "Intact, untrusted signer"
+
+    icon = card.findChild(QLabel, "signatureStatusIcon")
+    assert isinstance(icon, IconLabel)
+    assert icon.property("status") == "warning"
+    assert card.property("status") == "intact_untrusted"
+
+
+@pytest.mark.parametrize(
+    ("status", "headline", "icon_status"),
+    [
+        (SignatureStatus.REVOKED, "Revoked", "invalid"),
+        (SignatureStatus.EXPIRED, "Expired", "warning"),
+        (SignatureStatus.INVALID, "Modified or invalid", "invalid"),
+        (SignatureStatus.INDETERMINATE, "Validation indeterminate", "warning"),
+        (SignatureStatus.VALID, "Valid & trusted", "valid"),
+    ],
+)
+def test_validation_dialog_status_mapping(qapp, status, headline, icon_status):
+    signature = make_signature(
+        status=status,
+        status_message=f"Message for {status.value}",
+        trusted=status == SignatureStatus.VALID,
+        integrity_ok=status not in (SignatureStatus.INVALID,),
+        timestamp_trusted=status == SignatureStatus.VALID,
+        is_timestamp_valid=status == SignatureStatus.VALID,
+    )
+    result = make_result(
+        signatures=[signature],
+        signature_count=1,
+        all_valid=status == SignatureStatus.VALID,
+        all_trusted=status == SignatureStatus.VALID,
+    )
+    dialog = ValidationDialog(result=result)
+    card = dialog.signature_cards[0]
+    headline_label = card.findChild(QLabel, "signatureStatusHeadline")
+    assert headline_label is not None
+    assert headline_label.text() == headline
+    icon = card.findChild(QLabel, "signatureStatusIcon")
+    assert isinstance(icon, IconLabel)
+    assert icon.property("status") == icon_status
+    assert card.property("status") == status.value
+
+
+def test_validation_dialog_shows_anchor_fingerprint_and_trusted_timestamp(qapp, cert_der):
+    from datetime import UTC
+
+    signature = make_signature(
+        certificate_bytes=cert_der,
+        status=SignatureStatus.VALID,
+        trusted=True,
+        integrity_ok=True,
+        trust_anchor="CN=Test Root CA",
+        trust_problem=None,
+        revocation_source="DSS CRL",
+        timestamp_trusted=True,
+        is_timestamp_valid=True,
+        validation_time=datetime(2026, 2, 3, 9, 15, tzinfo=UTC),
+    )
+    result = make_result(
+        signatures=[signature],
+        signature_count=1,
+        all_valid=True,
+        all_trusted=True,
+    )
+    dialog = ValidationDialog(result=result)
+    texts = "\n".join(label.text() for label in dialog.signature_cards[0].findChildren(QLabel))
+    assert "Trust anchor: CN=Test Root CA" in texts
+    assert "Certificate fingerprint (SHA-256):" in texts
+    assert "Revocation source: DSS CRL" in texts
+    assert "Timestamp: trusted" in texts
+    assert "Validation time: 03/02/2026 09:15" in texts
+    assert dialog.summary_label.text() == "All signatures are valid and trusted (1)"
+    assert dialog.summary_chip.text() == "Valid"
+
+
+def test_validation_dialog_renders_document_timestamps(qapp):
+    from datetime import UTC
+
+    from pdfsigner.core.validator.validator_types import DocumentTimestampValidation
+
+    doc_ts = DocumentTimestampValidation(
+        field_name="Timestamp1",
+        signing_time=datetime(2026, 1, 2, 10, 0, tzinfo=UTC),
+        valid=True,
+        intact=True,
+        trusted=True,
+        status=SignatureStatus.VALID,
+        message="Valid and trusted document timestamp",
+        validation_time=datetime(2026, 1, 2, 10, 1, tzinfo=UTC),
+    )
+    result = make_result(
+        signatures=[make_signature(trusted=True, timestamp_trusted=True)],
+        signature_count=1,
+        all_valid=True,
+        all_trusted=True,
+        document_timestamps=[doc_ts],
+    )
+    dialog = ValidationDialog(result=result)
+    assert len(dialog.document_timestamp_cards) == 1
+    card = dialog.document_timestamp_cards[0]
+    assert card.objectName() == "documentTimestampCard"
+    assert card.property("status") == "valid"
+    texts = "\n".join(label.text() for label in card.findChildren(QLabel))
+    assert "Document timestamp: Timestamp1" in texts
+    assert "Valid & trusted" in texts
+    assert "Valid and trusted document timestamp" in texts
+    assert "Timestamp: trusted" in texts
+    assert "Validation time: 02/01/2026 10:01" in texts

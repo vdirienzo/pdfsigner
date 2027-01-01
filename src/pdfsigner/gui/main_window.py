@@ -39,6 +39,7 @@ from pdfsigner.config.settings import Settings, get_settings
 from pdfsigner.core.token.pin_cache import clear_global_cache, get_pin_cache
 from pdfsigner.core.validator.pdf_validator import (
     PAdESLevel,
+    SignatureStatus,
     ValidationResult,
 )
 from pdfsigner.gui import icons
@@ -1059,6 +1060,25 @@ class MainWindow(QMainWindow):
                     _("Validating: {}").format(result.file_path.name),
                 )
 
+    @staticmethod
+    def _validation_result_is_trusted(result: ValidationResult) -> bool:
+        if result.signatures:
+            return bool(
+                result.all_trusted
+                or (
+                    result.all_valid
+                    and all(sig.status == SignatureStatus.VALID for sig in result.signatures)
+                )
+            )
+        return bool(result.all_trusted or result.all_valid)
+
+    @staticmethod
+    def _signature_status_summary(result: ValidationResult) -> str:
+        counts: dict[str, int] = {}
+        for sig in result.signatures:
+            counts[sig.status.value] = counts.get(sig.status.value, 0) + 1
+        return ", ".join(f"{count} {status}" for status, count in counts.items())
+
     def _apply_validation_result(self, result: ValidationResult) -> None:
         self._validation_cache[result.file_path] = result
         if result.error:
@@ -1072,12 +1092,24 @@ class MainWindow(QMainWindow):
                 ltv_info = result.signatures[0].ltv_info
                 if ltv_info and ltv_info.pades_level != PAdESLevel.UNKNOWN:
                     level_text = f" · {ltv_info.pades_level.value}"
-            if result.all_valid:
+            if self._validation_result_is_trusted(result):
                 message = _("{} signature(s){}").format(result.signature_count, level_text)
                 self.file_list.update_file_status(result.file_path, "signed", message)
             else:
-                message = _("{} signature(s) · invalid").format(result.signature_count)
-                self.file_list.update_file_status(result.file_path, "error", message)
+                statuses = self._signature_status_summary(result) or _("untrusted")
+                message = _("{} signature(s) · {}").format(result.signature_count, statuses)
+                fatal = any(
+                    sig.status
+                    in (
+                        SignatureStatus.REVOKED,
+                        SignatureStatus.EXPIRED,
+                        SignatureStatus.INVALID,
+                    )
+                    for sig in result.signatures
+                )
+                self.file_list.update_file_status(
+                    result.file_path, "error" if fatal else "warning", message
+                )
         else:
             self.file_list.update_file_status(result.file_path, "pending", _("No signatures"))
 
@@ -1115,14 +1147,41 @@ class MainWindow(QMainWindow):
             message = _("Validation complete: no signatures found")
             toast_tone = "info"
             status = "done"
-        elif all(result.all_valid for result in signed_results):
+        elif all(self._validation_result_is_trusted(result) for result in signed_results):
             message = _("Validation complete: {} valid signature(s)").format(total_signatures)
             toast_tone = "success"
             status = "done"
         else:
-            message = _("Validation complete: {} signature(s), some issues found").format(
-                total_signatures
+            untrusted_results = [
+                result
+                for result in signed_results
+                if not self._validation_result_is_trusted(result)
+            ]
+            untrusted_signatures = sum(
+                max(
+                    1,
+                    sum(1 for sig in result.signatures if sig.status != SignatureStatus.VALID),
+                )
+                for result in untrusted_results
             )
+            has_fatal = any(
+                sig.status
+                in (
+                    SignatureStatus.REVOKED,
+                    SignatureStatus.EXPIRED,
+                    SignatureStatus.INVALID,
+                )
+                for result in untrusted_results
+                for sig in result.signatures
+            )
+            if has_fatal:
+                message = _(
+                    "Validation complete: {} signature(s), {} not trusted or invalid"
+                ).format(total_signatures, untrusted_signatures)
+            else:
+                message = _("Validation complete: {} untrusted signature(s)").format(
+                    untrusted_signatures
+                )
             toast_tone = "warning"
             status = "warning"
         self.job_panel.finish(toast_tone, message, status=status)

@@ -29,3 +29,12 @@ def qapp():
     if app is None:
         app = QApplication([])
     yield app
+
+
+@pytest.fixture(autouse=True)
+def _isolate_trust_store_config(tmp_path, monkeypatch):
+    """Keep GUI tests from reading or writing the real user trust store."""
+    monkeypatch.setattr(
+        "pdfsigner.core.certificate.trust_store.get_app_config_dir",
+        lambda: tmp_path / "config",
+    )

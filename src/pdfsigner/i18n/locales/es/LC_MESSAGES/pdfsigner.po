@@ -416,3 +416,175 @@ msgstr "Texto Ley 25.506"
 
 msgid "View full text of Argentine Digital Signature Law"
 msgstr "Ver texto completo de la Ley Argentina de Firma Digital"
+
+# Validation trust and signature status UI
+msgid "All signatures are valid and trusted ({})"
+msgstr "Todas las firmas son válidas y confiables ({})"
+
+msgid "Allow network revocation checks"
+msgstr "Permitir comprobaciones de revocación por red"
+
+msgid "CA imported: {}"
+msgstr "CA importada: {}"
+
+msgid "Certificate fingerprint (SHA-256): {}"
+msgstr "Huella del certificado (SHA-256): {}"
+
+msgid "Certificates (*.pem *.crt *.cer *.der);;All files (*)"
+msgstr "Certificados (*.pem *.crt *.cer *.der);;Todos los archivos (*)"
+
+msgid "Custom root CAs and explicitly trusted self-signed certificates"
+msgstr "CA raíz personalizadas y certificados autofirmados de confianza explícita"
+
+msgid "Document timestamp: {}"
+msgstr "Sello de tiempo del documento: {}"
+
+msgid "Expired"
+msgstr "Vencido"
+
+msgid "Failed to import CA: {}"
+msgstr "No se pudo importar la CA: {}"
+
+msgid "Failed to list trusted certificates: {}"
+msgstr "No se pudieron listar los certificados de confianza: {}"
+
+msgid "Failed to remove certificate: {}"
+msgstr "No se pudo eliminar el certificado: {}"
+
+msgid "Failed to trust certificate: {}"
+msgstr "No se pudo confiar en el certificado: {}"
+
+msgid "Fetch OCSP/CRL/AIA information over the network when not present in the PDF"
+msgstr "Obtener información OCSP/CRL/AIA por red si no está en el PDF"
+
+msgid "Hard fail"
+msgstr "Fallo estricto"
+
+msgid "How missing revocation information affects validation"
+msgstr "Cómo afecta a la validación la falta de información de revocación"
+
+msgid "Import CA Certificate"
+msgstr "Importar certificado de CA"
+
+msgid "Import CA certificate"
+msgstr "Importar certificado de CA"
+
+msgid "Import CA…"
+msgstr "Importar CA…"
+
+msgid "Intact, untrusted signer"
+msgstr "Íntegra, firmante no confiable"
+
+msgid "Load trusted root CAs from the operating system trust store"
+msgstr "Cargar las CA raíz confiables del almacén de confianza del sistema operativo"
+
+msgid "Modified or invalid"
+msgstr "Modificada o inválida"
+
+msgid "Network timeout (seconds)"
+msgstr "Tiempo de espera de red (segundos)"
+
+msgid "PIN cache, validation trust, long-term validation and audit"
+msgstr "Caché de PIN, confianza de validación, validación a largo plazo y auditoría"
+
+msgid "Remove"
+msgstr "Quitar"
+
+msgid "Remove trusted certificate"
+msgstr "Quitar certificado de confianza"
+
+msgid "Require"
+msgstr "Obligatorio"
+
+msgid "Revocation mode"
+msgstr "Modo de revocación"
+
+msgid "Revocation source: {}"
+msgstr "Origen de revocación: {}"
+
+msgid "Revoked"
+msgstr "Revocado"
+
+msgid "Select a certificate to remove"
+msgstr "Seleccione un certificado para quitar"
+
+msgid "Self-signed certificate trusted: {}"
+msgstr "Certificado autofirmado de confianza: {}"
+
+msgid "Signing time: {}"
+msgstr "Hora de firma: {}"
+
+msgid "Soft fail"
+msgstr "Fallo tolerante"
+
+msgid "Timeout for network revocation requests (1-60 seconds)"
+msgstr "Tiempo de espera para solicitudes de revocación por red (1-60 segundos)"
+
+msgid "Timestamp: not trusted"
+msgstr "Sello de tiempo: no confiable"
+
+msgid "Timestamp: trusted"
+msgstr "Sello de tiempo: confiable"
+
+msgid "Trust Self-Signed Certificate"
+msgstr "Confiar en certificado autofirmado"
+
+msgid "Trust anchor: {}"
+msgstr "Ancla de confianza: {}"
+
+msgid "Trust problem: {}"
+msgstr "Problema de confianza: {}"
+
+msgid "Trust self-signed certificate"
+msgstr "Confiar en certificado autofirmado"
+
+msgid "Trust self-signed…"
+msgstr "Confiar en autofirmado…"
+
+msgid "Trust store status"
+msgstr "Estado del almacén de confianza"
+
+msgid "Trusted CAs and certificates"
+msgstr "CA y certificados de confianza"
+
+msgid "Trusted certificate not found"
+msgstr "Certificado de confianza no encontrado"
+
+msgid "Trusted certificate removed"
+msgstr "Certificado de confianza eliminado"
+
+msgid "Untrusted"
+msgstr "No confiable"
+
+msgid "Use system trust store"
+msgstr "Usar almacén de confianza del sistema"
+
+msgid "Valid & trusted"
+msgstr "Válida y confiable"
+
+msgid "Validation complete: {} signature(s), {} not trusted or invalid"
+msgstr "Validación completa: {} firma(s), {} no confiables o inválidas"
+
+msgid "Validation complete: {} untrusted signature(s)"
+msgstr "Validación completa: {} firma(s) no confiable(s)"
+
+msgid "Validation indeterminate"
+msgstr "Validación indeterminada"
+
+msgid "Validation time: {}"
+msgstr "Hora de validación: {}"
+
+msgid "Validation trust"
+msgstr "Confianza de validación"
+
+msgid "revocation not checked"
+msgstr "revocación no comprobada"
+
+msgid "untrusted"
+msgstr "no confiable"
+
+msgid "{} signature(s) · {}"
+msgstr "{} firma(s) · {}"
+
+msgid "{}/{} valid and trusted signatures"
+msgstr "{}/{} firmas válidas y confiables"
