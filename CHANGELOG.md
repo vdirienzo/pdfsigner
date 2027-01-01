@@ -26,8 +26,14 @@ Format: [SemVer](https://semver.org/) with `Added | Changed | Fixed | Security` 
 - **Flatpak (Linux x86_64)**: updated `flatpak/com.pdfsigner.app.yaml` to
   GNOME Platform/SDK 50 and full `pyproject.toml` dependency installation;
   `scripts/flatpak/build-flatpak.sh` builds and smoke-verifies
-  `dist/flatpak/PDFSigner-1.1.0.flatpak`. Documentation updated in README,
-  migration notes and changelog.
+  `dist/flatpak/PDFSigner-1.1.0.flatpak`. The sandbox grants PC/SC
+  (`--socket=pcsc`) and read-only host OS access (`--filesystem=host-os:ro`)
+  so host PKCS#11 token drivers (SafeNet `libeToken.so`, `libIDPrimePKCS11.so`)
+  load from `/run/host` with preloaded host pcsc-lite. Documentation updated
+  in README, migration notes and changelog.
+- **PKCS#11 library discovery**: added Flatpak host driver paths and
+  `/usr/lib/pkcs11` IDPrime paths on Linux; NSS `libnssckbi.so`/`libsoftokn3.so`
+  ("System Trust") are no longer selected as signing-token libraries.
 
 ### Changed
 

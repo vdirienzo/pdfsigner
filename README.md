@@ -206,10 +206,12 @@ The manifest (`flatpak/com.pdfsigner.app.yaml`) requires
 them for the current user from Flathub if missing). It installs the complete
 Python dependency set from `pyproject.toml` into `/app` using the SDK's
 Python 3.13, so the build needs network access once. The sandbox grants access
-to the home directory (PDFs, `~/.nss`, config/audit data), `--device=all` for
-USB PKCS#11 tokens, network access for TSA/eIDAS services, and the secrets
-service for keyring. AppStream catalog composition is disabled for the
-standalone bundle; `share/metainfo` is still installed.
+to the home directory (PDFs, `~/.nss`, config/audit data), `--device=all` and
+`--socket=pcsc` for USB PKCS#11 tokens, read-only host OS access
+(`--filesystem=host-os:ro`) so the host's PKCS#11 driver can be loaded from
+`/run/host/usr/lib` (e.g. SafeNet `libeToken.so`), network access for TSA/eIDAS
+services, and the secrets service for keyring. AppStream catalog composition
+is disabled for the standalone bundle; `share/metainfo` is still installed.
 
 ## macOS (Apple Silicon)
 
@@ -473,8 +475,9 @@ QT_QPA_PLATFORM=offscreen uv run python scripts/capture_gui_screens.py --out /tm
 | `.deb` installs but app cannot open its Qt plugin | Install with `sudo apt install ./PDFSigner-Debian-amd64.deb` instead of `dpkg -i` alone |
 | AppImage FUSE error | `./PDFSigner-*.AppImage --appimage-extract && ./squashfs-root/AppRun` |
 | Flatpak build cannot find runtime/SDK | Install `flatpak-builder` and `org.gnome.Platform//50` + `org.gnome.Sdk//50`, or let `scripts/flatpak/build-flatpak.sh` install them with `flatpak install --user flathub ...` |
-| Flatpak token not found | Ensure the token's PKCS#11 driver is installed on the host and the app has `--device=all`; check NSS path in Preferences |
+| Flatpak token not found | Install the token's PKCS#11 driver on the host (for example SafeNet Authentication Client); the Flatpak manifest exposes PC/SC and host PKCS#11 drivers read-only under `/run/host` |
 | App shows "Simulation mode (dry-run)" | Check `dry_run = true` in `~/.config/pdfsigner/config.toml` (Windows: `%APPDATA%\pdfsigner\config.toml`) and unset `PDFSIGNER_DRY_RUN`; published packages do not bundle a dry-run config |
+| "No valid certificates for signing" after PIN | The PIN may be correct but the token's signing certificate can be expired or lack signing key usage; verify its validity dates in the token and renew the certificate with the issuer |
 | Windows SmartScreen warning | Unsigned build: **More info → Run anyway**; sign binaries with `signtool.exe` for distribution |
 | Windows NSS setup fails | Install NSS tools (Mozilla/NSS or nss-win) and set `PDFSIGNER_CERTUTIL_PATH` if needed; do not use `C:\Windows\System32\certutil.exe` |
 | Windows CLI prints nothing | Use `PDFSignerCLI.exe` or `pdfsigner.cmd`; `PDFSigner.exe` is the windowed GUI |
