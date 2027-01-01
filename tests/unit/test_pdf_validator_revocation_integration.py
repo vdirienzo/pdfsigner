@@ -16,7 +16,6 @@ import pytest
 from cryptography import x509
 from cryptography.x509.oid import NameOID
 
-from pdfsigner.core.certificate import ChainStatus, ChainValidationResult
 from pdfsigner.core.certificate.revocation_checker import (
     RevocationResult,
     RevocationStatus,
@@ -323,24 +322,19 @@ class TestCheckRevocationStatus:
             )
 
 
-class TestValidateSignaturesWithRevocation:
-    """Integration tests for validate_signatures with revocation checking."""
+class TestValidateSignaturesWithNewTrustPath:
+    """Integration tests for validate() using pyHanko status/DSS semantics."""
 
     @pytest.fixture
     def validator(self):
-        """Create PDFValidator instance."""
         return PDFValidator()
 
-    def test_validate_signature_with_revocation_check_enabled(self, validator, temp_dir: Path):
-        """Test validate signature integrates revocation check when enabled."""
-        from unittest.mock import mock_open
+    @staticmethod
+    def _reader_and_sig():
+        from types import SimpleNamespace
 
-        pdf_path = temp_dir / "signed.pdf"
-
-        # Create mock signature
         mock_sig = MagicMock()
         mock_sig.field_name = "Signature1"
-
         mock_cert = MagicMock()
         mock_cert.subject.human_friendly = "CN=Test User"
         mock_cert.issuer.human_friendly = "CN=Test CA"
@@ -351,343 +345,147 @@ class TestValidateSignaturesWithRevocation:
         mock_cert.dump.return_value = b"cert_bytes"
         mock_sig.signer_cert = mock_cert
 
-        # Mock validation status
-        mock_status = MagicMock()
-        mock_status.valid = True
-        mock_status.intact = True
-        mock_status.timestamp_validity = None
-        mock_status.coverage.value = 2
-        mock_status.modification_level = None
-
-        # Create mock crypto cert for chain validation
-        mock_crypto_cert = Mock(spec=x509.Certificate)
-        mock_crypto_issuer = Mock(spec=x509.Certificate)
-
-        # Mock chain validation result
-        mock_chain_result = ChainValidationResult(
-            status=ChainStatus.VALID, chain=[mock_crypto_cert, mock_crypto_issuer]
+        reader = MagicMock()
+        reader.embedded_regular_signatures = [mock_sig]
+        reader.embedded_timestamp_signatures = []
+        reader.root = MagicMock()
+        reader.root.get.return_value = None
+        status = SimpleNamespace(
+            intact=True,
+            valid=True,
+            trusted=True,
+            trust_problem_indic=None,
+            revocation_details=None,
+            docmdp_ok=True,
+            seed_value_ok=True,
+            timestamp_validity=None,
+            content_timestamp_validity=None,
+            validation_time=datetime(2024, 1, 1, tzinfo=UTC),
+            signing_cert=SimpleNamespace(),
+            error_time_horizon=None,
+            signer_reported_dt=None,
+            coverage=SimpleNamespace(value=2),
+            modification_level=None,
         )
+        return reader, mock_sig, status
 
-        with (
-            patch("builtins.open", mock_open(read_data=b"%PDF-1.4")),
-            patch("pdfsigner.core.validator.pdf_validator.PdfFileReader") as mock_reader_class,
-            patch(
-                "pdfsigner.core.validator.pdf_validator.validate_pdf_signature",
-                return_value=mock_status,
-            ),
-            patch("pdfsigner.core.validator.pdf_validator.get_settings") as mock_settings,
-            patch("pdfsigner.core.validator.pdf_validator.RevocationChecker") as mock_checker_class,
-            patch(
-                "pdfsigner.core.validator.pdf_validator.x509.load_der_x509_certificate"
-            ) as mock_load_cert,
-        ):
-            # Setup reader
-            mock_reader = MagicMock()
-            mock_reader.embedded_signatures = [mock_sig]
-            mock_reader_class.return_value = mock_reader
-
-            # Mock certificate loading
-            mock_load_cert.return_value = mock_crypto_cert
-
-            # Mock chain validator
-            validator.chain_validator.validate_chain = Mock(return_value=mock_chain_result)
-
-            # Enable revocation check
-            mock_settings.return_value.revocation_check_enabled = True
-            mock_settings.return_value.revocation_prefer_ocsp = True
-            mock_settings.return_value.revocation_check_timeout = 10
-            mock_settings.return_value.revocation_cache_ttl = 300
-
-            # Mock RevocationChecker
-            mock_checker = Mock()
-            mock_result = RevocationResult(
-                status=RevocationStatus.GOOD,
-                method="OCSP",
-                responder_url="http://ocsp.example.com",
-            )
-            mock_checker.check_revocation.return_value = mock_result
-            mock_checker_class.return_value = mock_checker
-
-            result = validator.validate(pdf_path)
-
-            assert result.is_signed is True
-            assert len(result.signatures) == 1
-            sig_info = result.signatures[0]
-            assert sig_info.status == SignatureStatus.VALID
-            assert sig_info.revocation_status == "valid"
-            assert sig_info.revocation_message == "Valid (OCSP)"
-
-    def test_validate_signature_with_revocation_check_disabled(self, validator, temp_dir: Path):
-        """Test validate signature skips revocation check when disabled."""
-        from unittest.mock import mock_open
+    def test_validate_uses_trust_status_and_bypasses_legacy_checker(
+        self, validator, temp_dir: Path
+    ):
+        from unittest.mock import mock_open, patch
 
         pdf_path = temp_dir / "signed.pdf"
-
-        # Create mock signature
-        mock_sig = MagicMock()
-        mock_sig.field_name = "Signature1"
-
-        mock_cert = MagicMock()
-        mock_cert.subject.human_friendly = "CN=Test User"
-        mock_cert.issuer.human_friendly = "CN=Test CA"
-        mock_cert.serial_number = 12345
-        mock_cert.not_valid_before = datetime(2024, 1, 1)
-        mock_cert.not_valid_after = datetime(2025, 1, 1)
-        mock_cert.extensions = []
-        mock_cert.dump.return_value = b"cert_bytes"
-        mock_sig.signer_cert = mock_cert
-
-        # Mock validation status
-        mock_status = MagicMock()
-        mock_status.valid = True
-        mock_status.intact = True
-        mock_status.timestamp_validity = None
-        mock_status.coverage.value = 2
-        mock_status.modification_level = None
-
+        reader, _sig, status = self._reader_and_sig()
         with (
             patch("builtins.open", mock_open(read_data=b"%PDF-1.4")),
-            patch("pdfsigner.core.validator.pdf_validator.PdfFileReader") as mock_reader_class,
+            patch("pdfsigner.core.validator.pdf_validator.PdfFileReader", return_value=reader),
+            patch(
+                "pdfsigner.core.validator.pdf_validator.build_validation_context",
+                return_value=MagicMock(),
+            ),
             patch(
                 "pdfsigner.core.validator.pdf_validator.validate_pdf_signature",
-                return_value=mock_status,
+                return_value=status,
             ),
-            patch("pdfsigner.core.validator.pdf_validator.get_settings") as mock_settings,
+            patch.object(
+                validator,
+                "_check_revocation_status",
+                side_effect=AssertionError("legacy revocation checker must not be used"),
+            ),
         ):
-            # Setup reader
-            mock_reader = MagicMock()
-            mock_reader.embedded_signatures = [mock_sig]
-            mock_reader_class.return_value = mock_reader
-
-            # Disable revocation check
-            mock_settings.return_value.revocation_check_enabled = False
-
             result = validator.validate(pdf_path)
 
-            assert result.is_signed is True
-            assert len(result.signatures) == 1
-            sig_info = result.signatures[0]
-            assert sig_info.status == SignatureStatus.VALID
-            # Revocation status should be None when disabled
-            assert sig_info.revocation_status is None
-            assert sig_info.revocation_message is None
+        assert result.is_signed is True
+        assert result.signatures[0].status == SignatureStatus.VALID
+        assert result.signatures[0].trusted is True
+        assert result.signatures[0].revocation_status is None
+        assert result.all_trusted is True
 
-    def test_validate_signature_with_revoked_certificate(self, validator, temp_dir: Path):
-        """Test validate signature reports revoked certificate correctly."""
-        from unittest.mock import mock_open
+    def test_validate_reports_revoked_from_pyhanko_details(self, validator, temp_dir: Path):
+        from types import SimpleNamespace
+        from unittest.mock import mock_open, patch
 
-        pdf_path = temp_dir / "signed_revoked.pdf"
-
-        # Create mock signature
-        mock_sig = MagicMock()
-        mock_sig.field_name = "Signature1"
-
-        mock_cert = MagicMock()
-        mock_cert.subject.human_friendly = "CN=Revoked User"
-        mock_cert.issuer.human_friendly = "CN=Test CA"
-        mock_cert.serial_number = 99999
-        mock_cert.not_valid_before = datetime(2024, 1, 1)
-        mock_cert.not_valid_after = datetime(2025, 1, 1)
-        mock_cert.extensions = []
-        mock_cert.dump.return_value = b"revoked_cert_bytes"
-        mock_sig.signer_cert = mock_cert
-
-        # Mock validation status (signature itself is valid, but cert is revoked)
-        mock_status = MagicMock()
-        mock_status.valid = True
-        mock_status.intact = True
-        mock_status.timestamp_validity = None
-        mock_status.coverage.value = 2
-        mock_status.modification_level = None
-
-        revocation_time = datetime(2024, 6, 15, 10, 30, 0, tzinfo=UTC)
-
-        # Create mock crypto cert for chain validation
-        mock_crypto_cert = Mock(spec=x509.Certificate)
-        mock_crypto_issuer = Mock(spec=x509.Certificate)
-
-        # Mock chain validation result
-        mock_chain_result = ChainValidationResult(
-            status=ChainStatus.VALID, chain=[mock_crypto_cert, mock_crypto_issuer]
+        pdf_path = temp_dir / "revoked.pdf"
+        reader, _sig, status = self._reader_and_sig()
+        status.trusted = False
+        status.revocation_details = SimpleNamespace(
+            revocation_date=datetime(2024, 3, 1, tzinfo=UTC),
+            revocation_reason=SimpleNamespace(name="key_compromise", native="key_compromise"),
+            ca_revoked=False,
         )
-
         with (
             patch("builtins.open", mock_open(read_data=b"%PDF-1.4")),
-            patch("pdfsigner.core.validator.pdf_validator.PdfFileReader") as mock_reader_class,
+            patch("pdfsigner.core.validator.pdf_validator.PdfFileReader", return_value=reader),
+            patch(
+                "pdfsigner.core.validator.pdf_validator.build_validation_context",
+                return_value=MagicMock(),
+            ),
             patch(
                 "pdfsigner.core.validator.pdf_validator.validate_pdf_signature",
-                return_value=mock_status,
+                return_value=status,
             ),
-            patch("pdfsigner.core.validator.pdf_validator.get_settings") as mock_settings,
-            patch("pdfsigner.core.validator.pdf_validator.RevocationChecker") as mock_checker_class,
-            patch(
-                "pdfsigner.core.validator.pdf_validator.x509.load_der_x509_certificate"
-            ) as mock_load_cert,
         ):
-            # Setup reader
-            mock_reader = MagicMock()
-            mock_reader.embedded_signatures = [mock_sig]
-            mock_reader_class.return_value = mock_reader
-
-            # Mock certificate loading
-            mock_load_cert.return_value = mock_crypto_cert
-
-            # Mock chain validator
-            validator.chain_validator.validate_chain = Mock(return_value=mock_chain_result)
-
-            # Enable revocation check
-            mock_settings.return_value.revocation_check_enabled = True
-            mock_settings.return_value.revocation_prefer_ocsp = True
-            mock_settings.return_value.revocation_check_timeout = 10
-            mock_settings.return_value.revocation_cache_ttl = 300
-
-            # Mock RevocationChecker to return REVOKED
-            mock_checker = Mock()
-            mock_result = RevocationResult(
-                status=RevocationStatus.REVOKED,
-                method="OCSP",
-                responder_url="http://ocsp.example.com",
-                revocation_time=revocation_time,
-                revocation_reason="certificateHold",
-            )
-            mock_checker.check_revocation.return_value = mock_result
-            mock_checker_class.return_value = mock_checker
-
             result = validator.validate(pdf_path)
 
-            assert result.is_signed is True
-            assert len(result.signatures) == 1
-            sig_info = result.signatures[0]
-            # Signature is cryptographically valid
-            assert sig_info.status == SignatureStatus.VALID
-            # But certificate is revoked
-            assert sig_info.revocation_status == "revoked"
-            assert "REVOKED on" in sig_info.revocation_message
-            assert "certificateHold" in sig_info.revocation_message
+        sig_info = result.signatures[0]
+        assert sig_info.status == SignatureStatus.REVOKED
+        assert sig_info.trusted is False
+        assert sig_info.integrity_ok is True
+        assert sig_info.revocation_status == "revoked"
+        assert "revoked" in sig_info.status_message.lower()
+        assert result.all_valid is False
+        assert result.all_trusted is False
 
-    def test_validate_multiple_signatures_mixed_revocation(self, validator, temp_dir: Path):
-        """Test validate multiple signatures with mixed revocation statuses."""
-        from unittest.mock import mock_open
+    def test_validate_reports_intact_untrusted_not_valid(self, validator, temp_dir: Path):
+        from types import SimpleNamespace
+        from unittest.mock import mock_open, patch
 
-        pdf_path = temp_dir / "multi_signed.pdf"
-
-        # Create two mock signatures
-        mock_sig1 = MagicMock()
-        mock_sig1.field_name = "Signature1"
-        mock_cert1 = MagicMock()
-        mock_cert1.subject.human_friendly = "CN=Valid User"
-        mock_cert1.issuer.human_friendly = "CN=Test CA"
-        mock_cert1.serial_number = 11111
-        mock_cert1.not_valid_before = datetime(2024, 1, 1)
-        mock_cert1.not_valid_after = datetime(2025, 1, 1)
-        mock_cert1.extensions = []
-        mock_cert1.dump.return_value = b"cert1_bytes"
-        mock_sig1.signer_cert = mock_cert1
-
-        mock_sig2 = MagicMock()
-        mock_sig2.field_name = "Signature2"
-        mock_cert2 = MagicMock()
-        mock_cert2.subject.human_friendly = "CN=Revoked User"
-        mock_cert2.issuer.human_friendly = "CN=Test CA"
-        mock_cert2.serial_number = 22222
-        mock_cert2.not_valid_before = datetime(2024, 1, 1)
-        mock_cert2.not_valid_after = datetime(2025, 1, 1)
-        mock_cert2.extensions = []
-        mock_cert2.dump.return_value = b"cert2_bytes"
-        mock_sig2.signer_cert = mock_cert2
-
-        # Mock validation statuses
-        mock_status1 = MagicMock()
-        mock_status1.valid = True
-        mock_status1.intact = True
-        mock_status1.timestamp_validity = None
-        mock_status1.coverage.value = 2
-        mock_status1.modification_level = None
-
-        mock_status2 = MagicMock()
-        mock_status2.valid = True
-        mock_status2.intact = True
-        mock_status2.timestamp_validity = None
-        mock_status2.coverage.value = 2
-        mock_status2.modification_level = None
-
-        # Create mock crypto certs for chain validation
-        mock_crypto_cert1 = Mock(spec=x509.Certificate)
-        mock_crypto_issuer1 = Mock(spec=x509.Certificate)
-        mock_crypto_cert2 = Mock(spec=x509.Certificate)
-        mock_crypto_issuer2 = Mock(spec=x509.Certificate)
-
-        # Mock chain validation results
-        mock_chain_result1 = ChainValidationResult(
-            status=ChainStatus.VALID, chain=[mock_crypto_cert1, mock_crypto_issuer1]
-        )
-        mock_chain_result2 = ChainValidationResult(
-            status=ChainStatus.VALID, chain=[mock_crypto_cert2, mock_crypto_issuer2]
-        )
-
+        pdf_path = temp_dir / "untrusted.pdf"
+        reader, _sig, status = self._reader_and_sig()
+        status.trusted = False
+        status.trust_problem_indic = SimpleNamespace(name="NO_CERTIFICATE_CHAIN_FOUND")
         with (
             patch("builtins.open", mock_open(read_data=b"%PDF-1.4")),
-            patch("pdfsigner.core.validator.pdf_validator.PdfFileReader") as mock_reader_class,
-            patch("pdfsigner.core.validator.pdf_validator.validate_pdf_signature") as mock_validate,
-            patch("pdfsigner.core.validator.pdf_validator.get_settings") as mock_settings,
-            patch("pdfsigner.core.validator.pdf_validator.RevocationChecker") as mock_checker_class,
+            patch("pdfsigner.core.validator.pdf_validator.PdfFileReader", return_value=reader),
             patch(
-                "pdfsigner.core.validator.pdf_validator.x509.load_der_x509_certificate"
-            ) as mock_load_cert,
+                "pdfsigner.core.validator.pdf_validator.build_validation_context",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "pdfsigner.core.validator.pdf_validator.validate_pdf_signature",
+                return_value=status,
+            ),
         ):
-            # Setup reader
-            mock_reader = MagicMock()
-            mock_reader.embedded_signatures = [mock_sig1, mock_sig2]
-            mock_reader_class.return_value = mock_reader
-
-            # Return different status for each signature
-            mock_validate.side_effect = [mock_status1, mock_status2]
-
-            # Mock certificate loading - return different certs for each call
-            mock_load_cert.side_effect = [mock_crypto_cert1, mock_crypto_cert2]
-
-            # Mock chain validator - return different results per call
-            validator.chain_validator.validate_chain = Mock(
-                side_effect=[mock_chain_result1, mock_chain_result2]
-            )
-
-            # Enable revocation check
-            mock_settings.return_value.revocation_check_enabled = True
-            mock_settings.return_value.revocation_prefer_ocsp = True
-            mock_settings.return_value.revocation_check_timeout = 10
-            mock_settings.return_value.revocation_cache_ttl = 300
-
-            # Mock RevocationChecker - return different results per call
-            mock_checker = Mock()
-            mock_result_good = RevocationResult(
-                status=RevocationStatus.GOOD,
-                method="OCSP",
-                responder_url="http://ocsp.example.com",
-            )
-            mock_result_revoked = RevocationResult(
-                status=RevocationStatus.REVOKED,
-                method="OCSP",
-                responder_url="http://ocsp.example.com",
-                revocation_time=datetime.now(UTC) - timedelta(days=2),
-                revocation_reason="keyCompromise",
-            )
-            mock_checker.check_revocation.side_effect = [mock_result_good, mock_result_revoked]
-            mock_checker_class.return_value = mock_checker
-
             result = validator.validate(pdf_path)
 
-            assert result.is_signed is True
-            assert len(result.signatures) == 2
+        sig_info = result.signatures[0]
+        assert sig_info.status == SignatureStatus.INTACT_UNTRUSTED
+        assert sig_info.trusted is False
+        assert sig_info.integrity_ok is True
+        assert result.all_valid is False
+        assert result.all_trusted is False
 
-            # First signature - valid and not revoked
-            sig1 = result.signatures[0]
-            assert sig1.status == SignatureStatus.VALID
-            assert sig1.revocation_status == "valid"
-            assert sig1.revocation_message == "Valid (OCSP)"
+    def test_validate_revocation_unavailable_is_indeterminate(self, validator, temp_dir: Path):
+        from unittest.mock import mock_open, patch
 
-            # Second signature - valid but revoked
-            sig2 = result.signatures[1]
-            assert sig2.status == SignatureStatus.VALID
-            assert sig2.revocation_status == "revoked"
-            assert "REVOKED on" in sig2.revocation_message
-            assert "keyCompromise" in sig2.revocation_message
+        from pdfsigner.core.validator.validation_context import RevocationInfoUnavailableError
+
+        pdf_path = temp_dir / "hard_fail.pdf"
+        reader, _sig, _status = self._reader_and_sig()
+        with (
+            patch("builtins.open", mock_open(read_data=b"%PDF-1.4")),
+            patch("pdfsigner.core.validator.pdf_validator.PdfFileReader", return_value=reader),
+            patch(
+                "pdfsigner.core.validator.pdf_validator.build_validation_context",
+                side_effect=RevocationInfoUnavailableError("no revocation data"),
+            ),
+        ):
+            result = validator.validate(pdf_path)
+
+        sig_info = result.signatures[0]
+        assert sig_info.status == SignatureStatus.INDETERMINATE
+        assert sig_info.trusted is False
+        assert sig_info.integrity_ok is False
+        assert "revocation" in sig_info.status_message.lower()
+        assert result.all_valid is False
+        assert result.all_trusted is False

@@ -38,15 +38,19 @@ from pdfsigner.core.validator.validation_report_types import SubIndication
 def _determine_main_indication(sig: SignatureInfo) -> ValidationStatus:
     """Determine MainIndication per ETSI EN 319 102-1."""
     if sig.status == SignatureStatus.VALID:
-        # Even if valid, check for revocation
+        # Even if valid, check for legacy revocation flag
         if sig.revocation_status == "revoked":
             return ValidationStatus.TOTAL_FAILED
         return ValidationStatus.TOTAL_PASSED
 
-    if sig.status == SignatureStatus.INVALID:
+    if sig.status in (
+        SignatureStatus.INVALID,
+        SignatureStatus.REVOKED,
+        SignatureStatus.EXPIRED,
+    ):
         return ValidationStatus.TOTAL_FAILED
 
-    # UNKNOWN or INDETERMINATE
+    # INTACT_UNTRUSTED, UNKNOWN or INDETERMINATE
     return ValidationStatus.INDETERMINATE
 
 
@@ -62,17 +66,33 @@ def _determine_sub_indication(
         return None
 
     # Revocation failures
-    if sig.revocation_status == "revoked":
+    if sig.status == SignatureStatus.REVOKED or sig.revocation_status == "revoked":
         return SubIndication.REVOKED
 
-    # Invalid signature (hash or crypto failure)
+    if sig.status == SignatureStatus.EXPIRED:
+        problem = (sig.trust_problem or "").upper()
+        message = sig.status_message.lower()
+        if "NOT_YET" in problem or "not yet valid" in message:
+            return SubIndication.NOT_YET_VALID
+        return SubIndication.EXPIRED
+
+    # Invalid signature (modification, hash or crypto failure)
     if sig.status == SignatureStatus.INVALID:
         status_msg = sig.status_message.lower()
-        if "modified" in status_msg or "integrity" in status_msg:
+        if "seed" in status_msg:
+            return SubIndication.SIG_CONSTRAINTS_FAILURE
+        if "modified" in status_msg or "modification" in status_msg or "integrity" in status_msg:
             return SubIndication.HASH_FAILURE
         return SubIndication.SIG_CRYPTO_FAILURE
 
-    # Certificate chain issues
+    # Untrusted but intact signer certificate
+    if sig.status == SignatureStatus.INTACT_UNTRUSTED:
+        problem = sig.trust_problem
+        if problem and problem in SubIndication.__members__:
+            return SubIndication[problem]
+        return SubIndication.NO_CERTIFICATE_CHAIN_FOUND
+
+    # Certificate chain issues (legacy fixtures / indeterminate statuses)
     if sig.chain_validation_result and not sig.chain_validation_result.is_valid:
         errors_str = " ".join(sig.chain_validation_result.errors).lower()
         if "expired" in errors_str:
@@ -203,9 +223,13 @@ def _extract_algorithm_info(
 
 def _build_revocation_info(sig: SignatureInfo) -> dict[str, Any]:
     """Build revocation status section with freshness check (CIR 2025/1945, 24h max)."""
+    effective_status = sig.revocation_status
+    if effective_status is None and sig.status == SignatureStatus.REVOKED:
+        effective_status = "revoked"
     revocation: dict[str, Any] = {
-        "status": sig.revocation_status or "not_checked",
-        "message": sig.revocation_message or "Revocation check not performed",
+        "status": effective_status or "not_checked",
+        "source": sig.revocation_source or "revocation not checked",
+        "message": sig.revocation_message or "Revocation not checked",
         "method": "unknown",
         "freshness": None,
     }
@@ -262,6 +286,11 @@ def _collect_issues_and_recommendations(
     """Collect issues, recommendations, and PAdES level from a signature."""
     issues: list[str] = []
     recommendations: list[str] = []
+
+    if sig.status == SignatureStatus.INTACT_UNTRUSTED:
+        recommendations.append(
+            "Import the issuing CA or explicitly trust the self-signed signer certificate"
+        )
 
     if sig.status != SignatureStatus.VALID:
         issues.append(sig.status_message)
@@ -325,6 +354,14 @@ def build_signature_report(sig: SignatureInfo) -> dict[str, Any]:
         "main_indication": main_indication.value,
         "sub_indication": sub_indication.value if sub_indication else None,
         "signature_quality": _determine_signature_quality(sig),
+        "status": sig.status.value,
+        "trusted": sig.trusted,
+        "integrity_ok": sig.integrity_ok,
+        "trust_anchor": sig.trust_anchor,
+        "trust_problem": sig.trust_problem,
+        "revocation_source": sig.revocation_source,
+        "timestamp_trusted": sig.timestamp_trusted,
+        "validation_time": sig.validation_time.isoformat() if sig.validation_time else None,
         "signer_information": {
             "name": sig.signer_name,
             "email": sig.signer_email,
@@ -333,7 +370,8 @@ def build_signature_report(sig: SignatureInfo) -> dict[str, Any]:
             "signing_time": sig.signing_time.isoformat() if sig.signing_time else None,
             "pades_level": pades_level,
             "covers_whole_document": sig.covers_whole_document,
-            "has_timestamp": sig.is_timestamp_valid,
+            "has_timestamp": sig.timestamp_trusted,
+            "timestamp_trusted": sig.timestamp_trusted,
         },
         "certificate_info": _extract_certificate_info(sig, cert),
         "revocation_status": _build_revocation_info(sig),

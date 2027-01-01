@@ -70,7 +70,7 @@ def sample_signature_invalid() -> SignatureInfo:
 def validation_result_valid(sample_signature_valid) -> ValidationResult:
     """Create a validation result with valid signature."""
     return ValidationResult(
-        file_path=Path("/tmp/test_valid.pdf"),
+        file_path=Path("/documents/test_valid.pdf"),
         is_signed=True,
         signature_count=1,
         all_valid=True,
@@ -83,7 +83,7 @@ def validation_result_valid(sample_signature_valid) -> ValidationResult:
 def validation_result_invalid(sample_signature_invalid) -> ValidationResult:
     """Create a validation result with invalid signature."""
     return ValidationResult(
-        file_path=Path("/tmp/test_invalid.pdf"),
+        file_path=Path("/documents/test_invalid.pdf"),
         is_signed=True,
         signature_count=1,
         all_valid=False,
@@ -96,7 +96,7 @@ def validation_result_invalid(sample_signature_invalid) -> ValidationResult:
 def validation_result_unsigned() -> ValidationResult:
     """Create a validation result for unsigned PDF."""
     return ValidationResult(
-        file_path=Path("/tmp/test_unsigned.pdf"),
+        file_path=Path("/documents/test_unsigned.pdf"),
         is_signed=False,
         signature_count=0,
         all_valid=True,
@@ -109,7 +109,7 @@ def validation_result_unsigned() -> ValidationResult:
 def validation_result_error() -> ValidationResult:
     """Create a validation result with error."""
     return ValidationResult(
-        file_path=Path("/tmp/test_error.pdf"),
+        file_path=Path("/documents/test_error.pdf"),
         is_signed=False,
         signature_count=0,
         all_valid=False,
@@ -413,3 +413,107 @@ def test_summary_counts_mixed_results(
     assert summary["all_valid"] == 1
     assert summary["has_issues"] == 1
     assert summary["errors"] == 1
+
+
+def _untrusted_signature() -> SignatureInfo:
+    return SignatureInfo(
+        signer_name="Untrusted Signer",
+        signer_email=None,
+        signing_time=datetime(2024, 5, 1, 10, 0, tzinfo=__import__("datetime").UTC),
+        is_timestamp_valid=False,
+        certificate_issuer="Unknown CA",
+        certificate_serial="abc123",
+        certificate_valid_from=datetime(2023, 1, 1),
+        certificate_valid_to=datetime(2025, 1, 1),
+        status=SignatureStatus.INTACT_UNTRUSTED,
+        status_message="Signature is intact but signer certificate is not trusted",
+        field_name="Signature1",
+        covers_whole_document=True,
+        is_modification_allowed=False,
+        page_number=1,
+        trusted=False,
+        integrity_ok=True,
+        trust_problem="NO_CERTIFICATE_CHAIN_FOUND",
+    )
+
+
+def test_untrusted_result_not_labeled_valid_and_reports_new_fields():
+    sig = _untrusted_signature()
+    result = ValidationResult(
+        file_path=Path("/documents/untrusted.pdf"),
+        is_signed=True,
+        signature_count=1,
+        all_valid=False,
+        all_trusted=False,
+        signatures=[sig],
+    )
+    generator = ValidationReportGenerator()
+    assert generator._result_status_label(result) == "INTACT_UNTRUSTED"
+    json_data = json.loads(generator.generate_json([result]))
+    file_data = json_data["files"][0]
+    assert file_data["all_valid"] is False
+    assert file_data["all_trusted"] is False
+    sig_data = file_data["signatures"][0]
+    assert sig_data["status"] == "intact_untrusted"
+    assert sig_data["trusted"] is False
+    assert sig_data["integrity_ok"] is True
+    assert sig_data["trust_problem"] == "NO_CERTIFICATE_CHAIN_FOUND"
+    assert sig_data["revocation_source"] == "revocation not checked"
+    assert sig_data["timestamp_trusted"] is False
+    assert "validation_time" in sig_data
+    assert json_data["summary"]["all_trusted"] == 0
+    csv_text = generator.generate_csv([result])
+    assert "All Trusted" in csv_text
+    assert "revocation not checked" in csv_text
+    assert "INTACT_UNTRUSTED" in csv_text
+    assert generator.generate_pdf([result]).startswith(b"%PDF")
+
+
+def test_eidas_report_status_mapping_for_new_statuses():
+    from pdfsigner.core.validator.eidas_validator import ValidationStatus
+    from pdfsigner.core.validator.validation_report import generate_eidas_report
+
+    def _report(status: SignatureStatus, **overrides):
+        sig = SignatureInfo(
+            signer_name="Signer",
+            signer_email=None,
+            signing_time=None,
+            is_timestamp_valid=False,
+            certificate_issuer="CA",
+            certificate_serial="01",
+            certificate_valid_from=None,
+            certificate_valid_to=None,
+            status=status,
+            status_message="status message",
+            field_name="Signature1",
+            covers_whole_document=True,
+            is_modification_allowed=False,
+            page_number=None,
+            **overrides,
+        )
+        result = ValidationResult(
+            file_path=Path("/documents/doc.pdf"),
+            is_signed=True,
+            signature_count=1,
+            all_valid=status == SignatureStatus.VALID,
+            all_trusted=status == SignatureStatus.VALID,
+            signatures=[sig],
+        )
+        return generate_eidas_report(result, Path("/documents/doc.pdf"))
+
+    valid = _report(SignatureStatus.VALID)
+    assert valid["overall"]["main_indication"] == ValidationStatus.TOTAL_PASSED.value
+    assert valid["signatures"][0]["trusted"] is False  # default trust flag preserved in fixture
+
+    untrusted = _report(
+        SignatureStatus.INTACT_UNTRUSTED,
+        integrity_ok=True,
+        trust_problem="NO_CERTIFICATE_CHAIN_FOUND",
+    )
+    assert untrusted["overall"]["main_indication"] == ValidationStatus.INDETERMINATE.value
+    assert untrusted["signatures"][0]["trusted"] is False
+    assert untrusted["signatures"][0]["revocation_status"]["source"] == "revocation not checked"
+
+    for status in (SignatureStatus.REVOKED, SignatureStatus.EXPIRED, SignatureStatus.INVALID):
+        report = _report(status)
+        assert report["overall"]["main_indication"] == ValidationStatus.TOTAL_FAILED.value

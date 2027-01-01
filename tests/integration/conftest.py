@@ -7,6 +7,7 @@ Provides common fixtures for API testing:
 - Sample PDFs
 """
 
+import os
 import tempfile
 from datetime import timedelta
 from pathlib import Path
@@ -15,9 +16,15 @@ import httpx
 import pytest
 from httpx import ASGITransport
 
-from pdfsigner.api.config import get_api_settings
-from pdfsigner.api.main import app
-from pdfsigner.api.middleware.auth import create_access_token
+# Must be set before the API app/settings are imported by this conftest.
+os.environ.setdefault(
+    "PDFSIGNER_API_JWT_SECRET_KEY",
+    "test-secret-key-for-pytest-only-not-for-production-use",
+)
+
+from pdfsigner.api.config import get_api_settings  # noqa: E402
+from pdfsigner.api.main import app  # noqa: E402
+from pdfsigner.api.middleware.auth import create_access_token  # noqa: E402
 
 
 @pytest.fixture
@@ -38,6 +45,10 @@ async def client():
     """
     transport = ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+        response = await ac.get("/health")
+        csrf_token = response.cookies.get("csrf_token")
+        if csrf_token:
+            ac.headers["X-CSRF-Token"] = csrf_token
         yield ac
 
 
