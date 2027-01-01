@@ -69,6 +69,7 @@ class SignRequest:
     cert_id: bytes | None = None
     nss_db_path: Path | None = None
     simulation_delay: float | None = None
+    overwrite: bool = False
 
 
 @dataclass(frozen=True)
@@ -80,6 +81,7 @@ class SignFileResult:
     output_path: Path | None
     error: str | None = None
     signed_at: datetime | None = None
+    warnings: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -102,3 +104,14 @@ class SignOutcome:
     def failed_files(self) -> list[SignFileResult]:
         """Failed results only."""
         return [result for result in self.results if not result.success]
+
+    @property
+    def warnings(self) -> list[str]:
+        """Unique non-fatal warnings reported by any file in the batch."""
+        collected: list[str] = []
+        for result in self.results:
+            for warning in result.warnings:
+                text = str(warning).strip()
+                if text and text not in collected:
+                    collected.append(text)
+        return collected

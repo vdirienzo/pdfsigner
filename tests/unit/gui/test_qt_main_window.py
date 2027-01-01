@@ -30,6 +30,7 @@ from pdfsigner.core.validator.pdf_validator import (
     SignatureStatus,
     ValidationResult,
 )
+from pdfsigner.gui.dialogs.conflict_dialog import ConflictChoice, ConflictDialog
 from pdfsigner.gui.dialogs.progress_dialog import ProgressDialog
 from pdfsigner.gui.models import CertificateChoice
 from pdfsigner.gui.recent_files import RecentFilesStore
@@ -591,6 +592,77 @@ class TestMainWindowCertificates:
         assert window._session_pin is None
 
 
+class TestConflictDialog:
+    def test_defaults_batch_note_and_accessible_controls(self, qapp, tmp_path):
+        paths = [tmp_path / "a_signed.pdf", tmp_path / "b_signed.pdf"]
+        dialog = ConflictDialog(paths=paths)
+        try:
+            assert dialog.choice is ConflictChoice.SAVE_COPY
+            assert dialog.save_copy_button.isDefault() is True
+            assert not hasattr(dialog, "apply_to_all_check")
+            assert dialog.apply_to_all_label.isHidden() is False
+            assert dialog.apply_to_all_label.text() == (
+                "This choice applies to all conflicting files in this batch."
+            )
+            assert dialog.apply_to_all is True
+            assert dialog.path_list.count() == 2
+            assert dialog.path_list.item(0).text() == str(paths[0])
+            assert dialog.path_list.item(1).text() == str(paths[1])
+            assert dialog.path_list.item(0).toolTip() == str(paths[0])
+            for button in (
+                dialog.save_copy_button,
+                dialog.replace_button,
+                dialog.cancel_button,
+            ):
+                assert button.accessibleName()
+                assert button.accessibleDescription()
+            assert dialog.accessibleName()
+            assert dialog.accessibleDescription()
+
+            dialog.replace_button.click()
+            assert dialog.choice is ConflictChoice.REPLACE
+            assert dialog.apply_to_all is True
+            assert dialog.result() == QDialog.DialogCode.Accepted
+        finally:
+            dialog.deleteLater()
+
+    def test_single_conflict_hides_batch_note_and_cancel_rejects(self, qapp, tmp_path):
+        dialog = ConflictDialog(paths=[tmp_path / "only_signed.pdf"])
+        try:
+            assert dialog.apply_to_all_label.isHidden() is True
+            assert dialog.apply_to_all is True
+            dialog.cancel_button.click()
+            assert dialog.choice is ConflictChoice.CANCEL
+            assert dialog.apply_to_all is False
+            assert dialog.result() == QDialog.DialogCode.Rejected
+        finally:
+            dialog.deleteLater()
+
+    def test_ask_maps_accepted_replace_and_rejected_cancel(self, qapp, monkeypatch, tmp_path):
+        paths = [tmp_path / "a_signed.pdf", tmp_path / "b_signed.pdf"]
+
+        def accept_replace(self):
+            self._choose(ConflictChoice.REPLACE)
+            return QDialog.DialogCode.Accepted
+
+        monkeypatch.setattr(ConflictDialog, "exec", accept_replace)
+        assert ConflictDialog.ask(None, paths) == (ConflictChoice.REPLACE, True)
+
+        def accept_save_copy(self):
+            self._choose(ConflictChoice.SAVE_COPY)
+            return QDialog.DialogCode.Accepted
+
+        monkeypatch.setattr(ConflictDialog, "exec", accept_save_copy)
+        assert ConflictDialog.ask(None, paths) == (ConflictChoice.SAVE_COPY, True)
+
+        def reject_dialog(self):
+            self.reject()
+            return QDialog.DialogCode.Rejected
+
+        monkeypatch.setattr(ConflictDialog, "exec", reject_dialog)
+        assert ConflictDialog.ask(None, paths) == (ConflictChoice.CANCEL, False)
+
+
 class TestMainWindowSigning:
     def test_dry_run_signing_end_to_end(self, make_window, gui_env, tmp_path, monkeypatch):
         settings, _store, qapp = gui_env
@@ -661,6 +733,296 @@ class TestMainWindowSigning:
         assert window.job_panel.progress_bar.isHidden()
         window.job_panel.open_folder_button.click()
         assert opened_urls == [QUrl.fromLocalFile(str(tmp_path))]
+
+    def test_conflict_save_copy_names_numbered_output(
+        self, make_window, gui_env, tmp_path, monkeypatch
+    ):
+        _settings, _store, qapp = gui_env
+        window = make_window()
+        pdf = _make_pdf(tmp_path / "contract.pdf")
+        existing = tmp_path / "contract_signed.pdf"
+        existing.write_bytes(b"previous signed output")
+        window.add_files([str(pdf)])
+
+        asked: list[list[Path]] = []
+
+        def fake_ask(parent, paths):
+            asked.append(list(paths))
+            return ConflictChoice.SAVE_COPY, True
+
+        monkeypatch.setattr("pdfsigner.gui.main_window.ConflictDialog.ask", fake_ask)
+        captured: dict[str, object] = {}
+
+        class CapturingFastMockBatchManager:
+            def __init__(self, *args, **kwargs):
+                from pdfsigner.core.mock import MockBatchManager
+
+                self._inner = MockBatchManager(*args, **kwargs)
+
+            def sign_batch(self, **kwargs):
+                captured["overwrite"] = kwargs.get("overwrite")
+                self._inner.delay = 0.0
+                return self._inner.sign_batch(**kwargs)
+
+        monkeypatch.setattr(
+            "pdfsigner.gui.services.MockBatchManager", CapturingFastMockBatchManager
+        )
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", lambda *a, **k: "1234")
+        self._patch_options(monkeypatch)
+
+        window.sign_files()
+        assert _wait_until(
+            qapp,
+            lambda: not window._signing_active
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=8.0,
+        )
+
+        assert asked == [[existing]]
+        assert captured["overwrite"] is False
+        output = tmp_path / "contract_signed (2).pdf"
+        assert output.exists()
+        assert existing.read_bytes() == b"previous signed output"
+        assert window.file_list.get_status(pdf) == "signed"
+        assert "Saved as contract_signed (2).pdf" in window.file_list.get_message(pdf)
+
+    def test_conflict_replace_uses_overwrite_true(
+        self, make_window, gui_env, tmp_path, monkeypatch
+    ):
+        _settings, _store, qapp = gui_env
+        window = make_window()
+        pdf = _make_pdf(tmp_path / "replace.pdf")
+        existing = tmp_path / "replace_signed.pdf"
+        existing.write_bytes(b"old bytes")
+        window.add_files([str(pdf)])
+
+        asked: list[list[Path]] = []
+
+        def fake_ask(parent, paths):
+            asked.append(list(paths))
+            return ConflictChoice.REPLACE, True
+
+        monkeypatch.setattr("pdfsigner.gui.main_window.ConflictDialog.ask", fake_ask)
+        captured: dict[str, object] = {}
+
+        class CapturingFastMockBatchManager:
+            def __init__(self, *args, **kwargs):
+                from pdfsigner.core.mock import MockBatchManager
+
+                self._inner = MockBatchManager(*args, **kwargs)
+
+            def sign_batch(self, **kwargs):
+                captured["overwrite"] = kwargs.get("overwrite")
+                self._inner.delay = 0.0
+                return self._inner.sign_batch(**kwargs)
+
+        monkeypatch.setattr(
+            "pdfsigner.gui.services.MockBatchManager", CapturingFastMockBatchManager
+        )
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", lambda *a, **k: "1234")
+        self._patch_options(monkeypatch)
+
+        window.sign_files()
+        assert _wait_until(
+            qapp,
+            lambda: not window._signing_active
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=8.0,
+        )
+
+        assert asked == [[existing]]
+        assert captured["overwrite"] is True
+        assert existing.read_bytes() != b"old bytes"
+        assert not (tmp_path / "replace_signed (2).pdf").exists()
+        assert window.file_list.get_status(pdf) == "signed"
+
+    def test_conflict_cancel_aborts_without_starting_worker(
+        self, make_window, gui_env, tmp_path, monkeypatch
+    ):
+        _settings, _store, qapp = gui_env
+        window = make_window()
+        pdf = _make_pdf(tmp_path / "cancel-conflict.pdf")
+        existing = tmp_path / "cancel-conflict_signed.pdf"
+        existing.write_bytes(b"keep me")
+        window.add_files([str(pdf)])
+
+        asked: list[list[Path]] = []
+
+        def fake_ask(parent, paths):
+            asked.append(list(paths))
+            return ConflictChoice.CANCEL, False
+
+        monkeypatch.setattr("pdfsigner.gui.main_window.ConflictDialog.ask", fake_ask)
+        sign_calls: list[object] = []
+        monkeypatch.setattr(
+            "pdfsigner.gui.workers.sign_files",
+            lambda *args, **kwargs: sign_calls.append(args),
+        )
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", lambda *a, **k: "1234")
+        self._patch_options(monkeypatch)
+        window._session_pin = "2468"
+        window._pending_sign = (MagicMock(), None)
+
+        window.sign_files()
+        qapp.processEvents()
+
+        assert asked == [[existing]]
+        assert sign_calls == []
+        assert window._signing_active is False
+        assert window._sign_worker is None
+        assert window._sign_pin is None
+        assert window._session_pin is None
+        assert window._pending_sign is None
+        assert window.job_panel.status == "idle"
+        assert existing.read_bytes() == b"keep me"
+        assert "Signing cancelled" in window.statusBar().currentMessage()
+
+    def test_conflict_apply_all_handles_batch_with_save_copy(
+        self, make_window, gui_env, tmp_path, monkeypatch
+    ):
+        _settings, _store, qapp = gui_env
+        window = make_window()
+        pdf_a = _make_pdf(tmp_path / "first.pdf")
+        pdf_b = _make_pdf(tmp_path / "second.pdf")
+        existing_a = tmp_path / "first_signed.pdf"
+        existing_b = tmp_path / "second_signed.pdf"
+        existing_a.write_bytes(b"old a")
+        existing_b.write_bytes(b"old b")
+        window.add_files([str(pdf_a), str(pdf_b)])
+
+        asked: list[list[Path]] = []
+
+        def fake_ask(parent, paths):
+            asked.append(list(paths))
+            return ConflictChoice.SAVE_COPY, True
+
+        monkeypatch.setattr("pdfsigner.gui.main_window.ConflictDialog.ask", fake_ask)
+
+        class FastMockBatchManager:
+            def __init__(self, *args, **kwargs):
+                from pdfsigner.core.mock import MockBatchManager
+
+                self._inner = MockBatchManager(*args, **kwargs)
+
+            def sign_batch(self, **kwargs):
+                self._inner.delay = 0.0
+                return self._inner.sign_batch(**kwargs)
+
+        monkeypatch.setattr("pdfsigner.gui.services.MockBatchManager", FastMockBatchManager)
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", lambda *a, **k: "1234")
+        self._patch_options(monkeypatch)
+
+        window.sign_files()
+        assert _wait_until(
+            qapp,
+            lambda: not window._signing_active
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=10.0,
+        )
+
+        assert len(asked) == 1
+        assert set(asked[0]) == {existing_a, existing_b}
+        assert (tmp_path / "first_signed (2).pdf").exists()
+        assert (tmp_path / "second_signed (2).pdf").exists()
+        assert existing_a.read_bytes() == b"old a"
+        assert existing_b.read_bytes() == b"old b"
+
+    def test_output_overwrite_setting_skips_conflict_dialog(
+        self, make_window, gui_env, tmp_path, monkeypatch
+    ):
+        _settings, _store, qapp = gui_env
+        window = make_window()
+        window.settings = window.settings.model_copy(update={"output_overwrite": True})
+        pdf = _make_pdf(tmp_path / "pref.pdf")
+        existing = tmp_path / "pref_signed.pdf"
+        existing.write_bytes(b"old pref")
+        window.add_files([str(pdf)])
+
+        def fail_ask(parent, paths):
+            raise AssertionError("conflict dialog should not be shown")
+
+        monkeypatch.setattr("pdfsigner.gui.main_window.ConflictDialog.ask", fail_ask)
+        captured: dict[str, object] = {}
+
+        def fake_sign(request, *, progress_callback=None, cancel_event=None):
+            from pdfsigner.gui.models import SignFileResult, SignOutcome
+
+            captured["overwrite"] = request.overwrite
+            return SignOutcome(
+                total=1,
+                successful=1,
+                failed=0,
+                results=[
+                    SignFileResult(
+                        success=True,
+                        input_path=pdf,
+                        output_path=existing,
+                    )
+                ],
+                dry_run=True,
+            )
+
+        monkeypatch.setattr("pdfsigner.gui.workers.sign_files", fake_sign)
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", lambda *a, **k: "1234")
+        self._patch_options(monkeypatch)
+
+        window.sign_files()
+        assert _wait_until(
+            qapp,
+            lambda: not window._signing_active
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=6.0,
+        )
+        assert captured["overwrite"] is True
+
+    def test_signing_warnings_are_displayed_in_job_panel(
+        self, make_window, gui_env, tmp_path, monkeypatch
+    ):
+        _settings, _store, qapp = gui_env
+        window = make_window()
+        pdf = _make_pdf(tmp_path / "warnings.pdf")
+        window.add_files([str(pdf)])
+        output = tmp_path / "warnings_signed.pdf"
+
+        def fake_sign(request, *, progress_callback=None, cancel_event=None):
+            from pdfsigner.gui.models import SignFileResult, SignOutcome
+
+            return SignOutcome(
+                total=1,
+                successful=1,
+                failed=0,
+                results=[
+                    SignFileResult(
+                        success=True,
+                        input_path=pdf,
+                        output_path=output,
+                        warnings=[
+                            "LTV skipped for encrypted PDF",
+                            "Archive timestamp skipped",
+                        ],
+                    )
+                ],
+                dry_run=True,
+            )
+
+        monkeypatch.setattr("pdfsigner.gui.workers.sign_files", fake_sign)
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", lambda *a, **k: "1234")
+        self._patch_options(monkeypatch)
+
+        window.sign_files()
+        assert _wait_until(
+            qapp,
+            lambda: not window._signing_active
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=6.0,
+        )
+        assert window.job_panel.status == "done"
+        assert window.job_panel.warnings_label.isHidden() is False
+        warning_text = window.job_panel.warnings_label.text()
+        assert "LTV skipped for encrypted PDF" in warning_text
+        assert "(+1 more)" in warning_text
+        assert "Archive timestamp skipped" in window.job_panel.warnings_label.toolTip()
+        assert "LTV skipped for encrypted PDF" in window.job_panel.accessibleDescription()
 
     def test_signing_failure_shows_error_and_marks_rows(
         self, make_window, gui_env, tmp_path, monkeypatch

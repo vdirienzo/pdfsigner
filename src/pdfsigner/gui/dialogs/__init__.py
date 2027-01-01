@@ -2,6 +2,7 @@
 
 from .about_dialog import AboutDialog
 from .certificate_details_dialog import CertificateDetailsDialog
+from .conflict_dialog import ConflictChoice, ConflictDialog
 from .export_report_dialog import ExportReportDialog
 from .help_dialog import HelpDialog
 from .nss_wizard import NSSSetupWizard
@@ -17,6 +18,8 @@ from .validation_dialog import ValidationDialog, ValidationResultDialog
 __all__ = [
     "AboutDialog",
     "CertificateDetailsDialog",
+    "ConflictChoice",
+    "ConflictDialog",
     "ExportReportDialog",
     "HelpDialog",
     "NSSSetupWizard",

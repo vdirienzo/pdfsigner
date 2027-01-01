@@ -206,6 +206,30 @@ class TestModels:
         assert info.done == expected
         assert info.total == 10
 
+    def test_sign_request_overwrite_and_warnings_defaults(self) -> None:
+        request = SignRequest(files=[Path("a.pdf")])
+        assert request.overwrite is False
+        result = SignFileResult(
+            success=True,
+            input_path=Path("a.pdf"),
+            output_path=Path("a_signed.pdf"),
+        )
+        assert result.warnings == []
+        warned = SignFileResult(
+            success=True,
+            input_path=Path("b.pdf"),
+            output_path=Path("b_signed.pdf"),
+            warnings=["LTV skipped"],
+        )
+        other = SignFileResult(
+            success=True,
+            input_path=Path("c.pdf"),
+            output_path=Path("c_signed.pdf"),
+            warnings=["LTV skipped", "Archive timestamp skipped"],
+        )
+        outcome = SignOutcome(total=3, successful=3, failed=0, results=[result, warned, other])
+        assert outcome.warnings == ["LTV skipped", "Archive timestamp skipped"]
+
     def test_sign_outcome_all_successful_and_failed_files(self) -> None:
         ok = SignFileResult(
             success=True,
@@ -692,6 +716,59 @@ class TestSignFilesDryRun:
         assert result.output_path.read_bytes() != pdf.read_bytes()
         assert progress
 
+    def test_output_conflict_detection_and_overwrite_forwarding(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from pdfsigner.config.settings import Settings
+
+        nss_dir = tmp_path / ".nss"
+        nss_dir.mkdir()
+        settings = Settings(
+            nss_db_path=nss_dir,
+            dry_run=True,
+            recent_files_enabled=False,
+            pin_cache_enabled=False,
+            system_notifications_enabled=False,
+            log_level="WARNING",
+        )
+        monkeypatch.setattr("pdfsigner.config.settings._settings", settings)
+        monkeypatch.setattr(services, "get_settings", lambda: _fake_settings(nss_dir))
+        pdf = _make_pdf(tmp_path / "conflict.pdf")
+        existing = tmp_path / "conflict_signed.pdf"
+        existing.write_bytes(b"previous output")
+
+        assert services.find_output_conflicts([pdf]) == [existing]
+        assert services.find_output_conflicts([_make_pdf(tmp_path / "clean.pdf")]) == []
+
+        outcome = services.sign_files(
+            SignRequest(
+                files=[pdf],
+                dry_run=True,
+                appearance=SignatureAppearance(visible=False),
+                template="",
+                simulation_delay=0.0,
+            )
+        )
+        assert outcome.all_successful is True
+        assert outcome.results[0].output_path == tmp_path / "conflict_signed (2).pdf"
+        assert existing.read_bytes() == b"previous output"
+
+        outcome_overwrite = services.sign_files(
+            SignRequest(
+                files=[pdf],
+                dry_run=True,
+                overwrite=True,
+                appearance=SignatureAppearance(visible=False),
+                template="",
+                simulation_delay=0.0,
+            )
+        )
+        assert outcome_overwrite.all_successful is True
+        assert outcome_overwrite.results[0].output_path == existing
+        assert existing.read_bytes() != b"previous output"
+
     def test_failure_is_normalized(
         self,
         tmp_path: Path,
@@ -752,6 +829,7 @@ class TestSignFilesReal:
                 input_path=p1,
                 output_path=output1,
                 signed_at=signed_at,
+                warnings=["LTV skipped"],
             ),
             SigningResult(
                 success=False,
@@ -833,6 +911,7 @@ class TestSignFilesReal:
             "reason",
             "location",
             "contact_info",
+            "overwrite",
         }
         assert kwargs["pdf_files"] == files
         assert kwargs["appearance"] is appearance
@@ -841,6 +920,7 @@ class TestSignFilesReal:
         assert kwargs["reason"] == "I approve"
         assert kwargs["location"] == "Buenos Aires"
         assert kwargs["contact_info"] == "signer@example.com"
+        assert kwargs["overwrite"] is False
         assert callable(kwargs["progress_callback"])
 
         assert outcome.total == 2
@@ -856,6 +936,7 @@ class TestSignFilesReal:
         assert first_result.output_path == output1
         assert first_result.error is None
         assert first_result.signed_at == signed_at
+        assert first_result.warnings == ["LTV skipped"]
         assert second_result.success is False
         assert second_result.input_path == p2
         assert second_result.output_path is None
@@ -878,6 +959,49 @@ class TestSignFilesReal:
         assert final.completed == 1
         assert final.failed == 1
         assert final.percentage == pytest.approx(100.0)
+
+    def test_real_mode_passes_overwrite_true_to_batch_manager(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        events: list[object] = []
+        handler_instances: list[object] = []
+        pdf = _make_pdf(tmp_path / "overwrite.pdf")
+        captured: dict[str, object] = {}
+
+        class FakeBatchManager:
+            def __init__(self, handler: object) -> None:
+                captured["handler"] = handler
+
+            def sign_batch(self, **kwargs: object) -> BatchResult:
+                captured["kwargs"] = kwargs
+                return BatchResult(total=1, successful=1, failed=0, results=[])
+
+        monkeypatch.setattr(
+            services,
+            "NSSHandler",
+            _fake_handler_class(events, handler_instances),
+        )
+        monkeypatch.setattr(services, "BatchManager", FakeBatchManager)
+        monkeypatch.setattr(
+            services,
+            "get_settings",
+            lambda: _fake_settings(tmp_path / "default.nss"),
+        )
+
+        services.sign_files(
+            SignRequest(
+                files=[pdf],
+                pin="1234",
+                dry_run=False,
+                overwrite=True,
+            )
+        )
+
+        kwargs = captured["kwargs"]
+        assert isinstance(kwargs, dict)
+        assert kwargs["overwrite"] is True
 
     def test_real_mode_uses_settings_nss_path_when_request_omits_it(
         self,
@@ -1171,7 +1295,7 @@ class TestWorkers:
         qapp: object,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        request = SignRequest(files=[Path("one.pdf")], dry_run=True)
+        request = SignRequest(files=[Path("one.pdf")], dry_run=True, overwrite=True)
         expected_progress = ProgressInfo(
             total=1,
             completed=0,
@@ -1199,6 +1323,7 @@ class TestWorkers:
         worker.run()
 
         assert captured["request"] is request
+        assert captured["request"].overwrite is True
         assert isinstance(captured["cancel_event"], threading.Event)
         assert captured["cancel_event"].is_set() is True
         assert progress.count() == 1

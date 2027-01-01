@@ -471,3 +471,68 @@ msgstr "Validation de l'horodatage indéterminée"
 
 msgid "Unknown timestamp status"
 msgstr "Statut d'horodatage inconnu"
+
+# Overwrite conflicts, warnings and output settings UI
+
+msgid "Overwrite existing signed files"
+msgstr "Écraser les fichiers signés existants"
+
+msgid "Replace existing signed files instead of creating a unique copy"
+msgstr "Remplacer les fichiers signés existants au lieu de créer une copie unique"
+
+msgid "Output suffix cannot be empty"
+msgstr "Le suffixe de sortie ne peut pas être vide"
+
+msgid "Invalid output suffix: {}"
+msgstr "Suffixe de sortie invalide : {}"
+
+msgid "Existing signed files"
+msgstr "Fichiers signés existants"
+
+msgid "Choose how to handle the existing signed files before signing continues."
+msgstr "Choisissez comment traiter les fichiers signés existants avant de poursuivre la signature."
+
+msgid "Signed output already exists"
+msgstr "La sortie signée existe déjà"
+
+msgid "Existing files ({})"
+msgstr "Fichiers existants ({})"
+
+msgid "Files that already exist and would be kept or replaced"
+msgstr "Fichiers qui existent déjà et qui seraient conservés ou remplacés"
+
+msgid "This choice applies to all conflicting files in this batch."
+msgstr "Ce choix s'applique à tous les fichiers en conflit de ce lot."
+
+msgid "Cancel signing"
+msgstr "Annuler la signature"
+
+msgid "Stop signing without changing any files"
+msgstr "Arrêter la signature sans modifier aucun fichier"
+
+msgid "Replace"
+msgstr "Remplacer"
+
+msgid "Replace existing signed files"
+msgstr "Remplacer les fichiers signés existants"
+
+msgid "Overwrite the existing signed files"
+msgstr "Écraser les fichiers signés existants"
+
+msgid "Save copy"
+msgstr "Enregistrer une copie"
+
+msgid "Keep existing files and write a new numbered copy"
+msgstr "Conserver les fichiers existants et écrire une nouvelle copie numérotée"
+
+msgid "Warnings"
+msgstr "Avertissements"
+
+msgid "Warning: {}"
+msgstr "Avertissement : {}"
+
+msgid "Warnings: {} (+{} more)"
+msgstr "Avertissements : {} (+{} de plus)"
+
+msgid "Signing cancelled"
+msgstr "Signature annulée"

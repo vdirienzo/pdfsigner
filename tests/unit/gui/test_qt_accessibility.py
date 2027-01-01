@@ -359,6 +359,16 @@ def test_pin_dialogs_accessible(qapp):
         _cleanup(qapp, plain)
 
 
+def test_conflict_dialog_accessible(qapp, tmp_path):
+    from pdfsigner.gui.dialogs.conflict_dialog import ConflictDialog
+
+    dialog = ConflictDialog(paths=[tmp_path / "a_signed.pdf", tmp_path / "b_signed.pdf"])
+    try:
+        assert_accessible(dialog, "ConflictDialog")
+    finally:
+        _cleanup(qapp, dialog)
+
+
 def test_signature_options_dialogs_accessible(qapp, tmp_path):
     settings = SimpleNamespace(
         signature_template="default",

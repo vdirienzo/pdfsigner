@@ -117,6 +117,16 @@ class JobPanel(QFrame):
         self.message_label.setMinimumWidth(0)
         root.addWidget(self.message_label)
 
+        self.warnings_label = QLabel(self)
+        self.warnings_label.setObjectName("caption")
+        self.warnings_label.setProperty("warning", True)
+        self.warnings_label.setAccessibleName(_("Warnings"))
+        self.warnings_label.setWordWrap(True)
+        self.warnings_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.warnings_label.setMinimumWidth(0)
+        self.warnings_label.setVisible(False)
+        root.addWidget(self.warnings_label)
+
         self.progress_bar = QProgressBar(self)
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
@@ -174,6 +184,7 @@ class JobPanel(QFrame):
         self._set_icon("info", "muted")
         hint = text.strip() if text and text.strip() else _(_DEFAULT_IDLE_HINT)
         self.message_label.setText(hint)
+        self._clear_warnings()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
         self.progress_bar.setVisible(False)
@@ -203,6 +214,7 @@ class JobPanel(QFrame):
             self.message_label.setText(_("Preparing {} file(s)…").format(count))
         else:
             self.message_label.setText(_("Preparing…"))
+        self._clear_warnings()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
         self.progress_bar.setProperty("status", "info")
@@ -225,12 +237,32 @@ class JobPanel(QFrame):
             self.message_label.setText(text)
             self.setAccessibleDescription(text)
 
+    def _clear_warnings(self) -> None:
+        self.warnings_label.clear()
+        self.warnings_label.setToolTip("")
+        self.warnings_label.setAccessibleDescription("")
+        self.warnings_label.setVisible(False)
+
+    @staticmethod
+    def _format_warning_summary(warnings: list[str]) -> str:
+        unique: list[str] = []
+        for raw in warnings:
+            text = str(raw).strip()
+            if text and text not in unique:
+                unique.append(text)
+        if not unique:
+            return ""
+        if len(unique) == 1:
+            return _("Warning: {}").format(unique[0])
+        return _("Warnings: {} (+{} more)").format(unique[0], len(unique) - 1)
+
     def finish(
         self,
         tone: str,
         message: str,
         folder: Path | None = None,
         status: str = "done",
+        warnings: list[str] | None = None,
     ) -> None:
         """Enter a finished state with an icon, summary and optional folder."""
         if tone not in _VALID_TONES:
@@ -243,7 +275,21 @@ class JobPanel(QFrame):
         icon_name, icon_tone = _TONE_ICONS[tone]
         self._set_icon(icon_name, icon_tone)
         self.message_label.setText(message)
-        self.setAccessibleDescription(message)
+        warning_texts: list[str] = []
+        for raw in warnings or []:
+            text = str(raw).strip()
+            if text and text not in warning_texts:
+                warning_texts.append(text)
+        if warning_texts:
+            summary = self._format_warning_summary(warning_texts)
+            self.warnings_label.setText(summary)
+            self.warnings_label.setToolTip("\n".join(warning_texts))
+            self.warnings_label.setAccessibleDescription("\n".join(warning_texts))
+            self.warnings_label.setVisible(True)
+            self.setAccessibleDescription(f"{message}\n{summary}")
+        else:
+            self._clear_warnings()
+            self.setAccessibleDescription(message)
         if tone == "success":
             self.progress_bar.setValue(100)
         self.progress_bar.setVisible(False)

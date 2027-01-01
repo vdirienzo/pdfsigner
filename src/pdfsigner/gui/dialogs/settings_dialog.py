@@ -49,6 +49,10 @@ from PySide6.QtWidgets import (
 from pdfsigner.config.settings import Settings, get_settings, reload_settings
 from pdfsigner.core.certificate.trust_store import TrustStore
 from pdfsigner.core.remote.qtsp_presets import QTSP_PRESETS
+from pdfsigner.core.security.path_sanitizer import (
+    PathTraversalError,
+    sanitize_output_suffix,
+)
 from pdfsigner.core.security.template_validator import validate_template_file
 from pdfsigner.core.signature import (
     delete_user_template,
@@ -1046,6 +1050,18 @@ class SettingsDialog(QDialog):
             _("Suffix for signed files"),
             self.output_suffix_edit,
             _("Suffix added to signed file names"),
+        )
+        self.output_overwrite_check = QCheckBox(_("Overwrite existing signed files"))
+        self.output_overwrite_check.setObjectName("outputOverwriteCheck")
+        self.output_overwrite_check.setAccessibleName(_("Overwrite existing signed files"))
+        self.output_overwrite_check.setAccessibleDescription(
+            _("Replace existing signed files instead of creating a unique copy")
+        )
+        self.output_overwrite_check.setChecked(bool(settings.output_overwrite))
+        self._add_check(
+            output_form,
+            self.output_overwrite_check,
+            _("Replace existing signed files instead of creating a unique copy"),
         )
         layout.addWidget(output_group)
 
@@ -2073,6 +2089,7 @@ class SettingsDialog(QDialog):
             "qr_position": self.qr_position_combo,
             "signature_template": self.template_combo,
             "output_suffix": self.output_suffix_edit,
+            "output_overwrite": self.output_overwrite_check,
             "default_signature_reason": self.signature_reason_edit,
             "default_signature_location": self.signature_location_edit,
             "default_signature_contact": self.signature_contact_edit,
@@ -2147,6 +2164,7 @@ class SettingsDialog(QDialog):
                 "qr_position",
                 "signature_template",
                 "output_suffix",
+                "output_overwrite",
                 "default_signature_reason",
                 "default_signature_location",
                 "default_signature_contact",
@@ -2460,6 +2478,7 @@ class SettingsDialog(QDialog):
             "qr_position": self._combo_value(self.qr_position_combo, "left"),
             "signature_template": template_name,
             "output_suffix": self.output_suffix_edit.text(),
+            "output_overwrite": self.output_overwrite_check.isChecked(),
             "default_signature_reason": self.signature_reason_edit.text(),
             "default_signature_location": self.signature_location_edit.text(),
             "default_signature_contact": self.signature_contact_edit.text(),
@@ -2573,8 +2592,24 @@ class SettingsDialog(QDialog):
         self.status_label.setObjectName("errorText" if error else "caption")
         repolish(self.status_label)
 
+    def _validate_output_suffix(self) -> bool:
+        suffix = self.output_suffix_edit.text()
+        if not suffix.strip():
+            self._set_dialog_status(_("Output suffix cannot be empty"), error=True)
+            self.output_suffix_edit.setFocus()
+            return False
+        try:
+            sanitize_output_suffix(suffix)
+        except PathTraversalError as exc:
+            self._set_dialog_status(_("Invalid output suffix: {}").format(exc), error=True)
+            self.output_suffix_edit.setFocus()
+            return False
+        return True
+
     def save(self) -> bool:
         """Persist dialog values and emit ``settings_saved``. Returns success."""
+        if not self._validate_output_suffix():
+            return False
         try:
             updates = self.collect_updates()
             settings_store.update_config_file(updates, self._config_path)
