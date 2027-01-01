@@ -1322,3 +1322,110 @@ class TestPDFSignerAtomicOutput:
         assert "already exists" in (result.error or "")
         assert final.read_bytes() == b"foreign appeared during signing"
         assert not list(sample_pdf.parent.glob(".*.tmp.*"))
+
+
+class TestExistingSignatureFieldSigning:
+    """Tests for the existing signature field mode contract."""
+
+    def test_signature_appearance_replace_field_appearance_defaults_false(self):
+        appearance = SignatureAppearance()
+
+        assert appearance.replace_field_appearance is False
+
+    def test_sign_pdf_existing_field_skips_creation_and_preprocessing(
+        self, mock_nss_handler, sample_pdf: Path, tmp_path: Path, monkeypatch
+    ):
+        signer = PDFSigner(mock_nss_handler)
+        output_path = tmp_path / "signed_existing.pdf"
+        captured: dict[str, object] = {}
+
+        def forbidden_create(*args, **kwargs):
+            raise AssertionError("create_signature_field_with_stamps must not run")
+
+        def forbidden_preprocess(*args, **kwargs):
+            raise AssertionError("preprocess_pdf_with_stamps must not run")
+
+        def fake_prepare(self, input_path, cert_id, password=None, **kwargs):
+            captured["create_new_field"] = kwargs.get("create_new_field", True)
+            return MagicMock(signing_cert=None), None, "Signer", "Org", 0
+
+        def fake_execute(self, pdf_to_sign, target, input_path, field_result, *args, **kwargs):
+            captured["field_result"] = field_result
+            captured["field_name"] = kwargs.get("field_name")
+            Path(target).write_bytes(b"%PDF-1.4 signed")
+
+        monkeypatch.setattr(
+            "pdfsigner.core.signer.signature_field.create_signature_field_with_stamps",
+            forbidden_create,
+        )
+        monkeypatch.setattr(PDFSigner, "_preprocess_pdf_with_stamps", forbidden_preprocess)
+        monkeypatch.setattr(PDFSigner, "_prepare_signing_context", fake_prepare)
+        monkeypatch.setattr(PDFSigner, "_validate_existing_signature_field", lambda *a, **k: None)
+        monkeypatch.setattr(PDFSigner, "_execute_signing", fake_execute)
+        monkeypatch.setattr(PDFSigner, "_log_signing_success", lambda self, *a, **k: None)
+        monkeypatch.setattr(PDFSigner, "_log_signing_failure", lambda self, *a, **k: None)
+
+        result = signer.sign_pdf(
+            sample_pdf,
+            output_path=output_path,
+            field_name="ExistingSig",
+            embed_ltv=False,
+        )
+
+        assert result.success is True, result.error
+        assert output_path.read_bytes() == b"%PDF-1.4 signed"
+        assert captured["field_result"] is None
+        assert captured["field_name"] == "ExistingSig"
+        assert captured["create_new_field"] is False
+
+    def test_sign_pdf_missing_existing_field_fails_without_output_or_fallback(
+        self, mock_nss_handler, sample_pdf: Path, tmp_path: Path, monkeypatch
+    ):
+        signer = PDFSigner(mock_nss_handler)
+        output_path = tmp_path / "missing_field.pdf"
+        original = sample_pdf.read_bytes()
+
+        def forbidden(*args, **kwargs):
+            raise AssertionError("Missing field must not fall back to creating a field")
+
+        monkeypatch.setattr(
+            "pdfsigner.core.signer.signature_field.create_signature_field_with_stamps",
+            forbidden,
+        )
+        monkeypatch.setattr(PDFSigner, "_preprocess_pdf_with_stamps", forbidden)
+        monkeypatch.setattr(PDFSigner, "_log_signing_failure", lambda self, *a, **k: None)
+
+        result = signer.sign_pdf(
+            sample_pdf,
+            output_path=output_path,
+            field_name="MissingField",
+            embed_ltv=False,
+        )
+
+        assert result.success is False
+        assert result.output_path is None
+        assert "not found" in (result.error or "").lower()
+        assert "missingfield" in (result.error or "").lower()
+        assert not output_path.exists()
+        assert not (sample_pdf.parent / "test_signed.pdf").exists()
+        assert sample_pdf.read_bytes() == original
+
+    def test_batch_manager_forwards_field_name(
+        self, mock_nss_handler, sample_pdf: Path, monkeypatch
+    ):
+        from pdfsigner.core.signer.batch_manager import BatchManager
+
+        manager = BatchManager(mock_nss_handler)
+        mock_signer = MagicMock()
+        mock_signer.sign_pdf.return_value = SigningResult(
+            success=True,
+            input_path=sample_pdf,
+            output_path=sample_pdf.with_name("out.pdf"),
+        )
+        monkeypatch.setattr(manager, "_get_signer", lambda: mock_signer)
+
+        result = manager.sign_batch([sample_pdf], field_name="ExistingSig")
+
+        assert result.successful == 1
+        call_kwargs = mock_signer.sign_pdf.call_args.kwargs
+        assert call_kwargs["field_name"] == "ExistingSig"

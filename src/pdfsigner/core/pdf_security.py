@@ -186,7 +186,7 @@ def check_signing_permissions(
     ):
         raise PDFPermissionError(
             "filling an existing signature field requires "
-            "ALLOW_FORM_FILLING or ALLOW_ANNOTS_FORM_FILLING"
+            "the ALLOW_FORM_FILLING or ALLOW_ANNOTS_FORM_FILLING permission"
         )
 
 

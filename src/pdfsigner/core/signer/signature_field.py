@@ -9,6 +9,7 @@ Handles signature field positioning and creation for PDF signing.
 from dataclasses import dataclass
 from pathlib import Path
 
+from pyhanko.pdf_utils.reader import PdfFileReader
 from pyhanko.sign.fields import SigFieldSpec
 
 from pdfsigner.core.pdf_analyzer.content_analyzer import ContentAnalyzer
@@ -17,6 +18,8 @@ from pdfsigner.core.pdf_analyzer.position_finder import (
     PositionFinder,
     PositionPreference,
 )
+from pdfsigner.core.pdf_security import authenticate_reader
+from pdfsigner.core.signer.signature_fields import next_free_signature_field_name
 
 
 @dataclass
@@ -207,8 +210,12 @@ def create_signature_field_with_stamps(
     if not visible:
         return SignatureFieldResult(field_spec=None, visual_stamps=[])
 
-    # Generate unique field name based on existing signatures
-    next_sig_num = existing_signature_count + 1
+    # Generate a unique field name considering both signed and empty fields.
+    with Path(pdf_path).open("rb") as stream:
+        reader = PdfFileReader(stream, strict=False)
+        authenticate_reader(reader, password)
+        field_name = next_free_signature_field_name(reader)
+
     field_spec = None
     visual_stamps: list[StampPosition] = []
 
@@ -239,7 +246,7 @@ def create_signature_field_with_stamps(
                     position.y + position.height,
                 )
                 field_spec = SigFieldSpec(
-                    sig_field_name=f"Signature{next_sig_num}",
+                    sig_field_name=field_name,
                     on_page=page_num,
                     box=box,
                 )
