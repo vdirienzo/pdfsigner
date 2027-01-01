@@ -621,3 +621,59 @@ msgstr "Enviar a senha digitada"
 
 msgid "Token error"
 msgstr "Erro de token"
+
+# PDF password preflight and encrypted preview
+
+msgid "Checking PDF files…"
+msgstr "Verificando arquivos PDF…"
+
+msgid "Could not inspect PDF files"
+msgstr "Não foi possível inspecionar os arquivos PDF"
+
+msgid "Enter the owner password for {}:"
+msgstr "Digite a senha do proprietário para {}:"
+
+msgid "Incorrect PDF password for {}."
+msgstr "Senha incorreta do PDF para {}."
+
+msgid "Incorrect password for encrypted PDF: {}"
+msgstr "Senha incorreta para o PDF criptografado: {}"
+
+msgid "Incorrect password. Try again."
+msgstr "Senha incorreta. Tente novamente."
+
+msgid "Owner Password Required"
+msgstr "Senha do proprietário obrigatória"
+
+msgid "Owner password"
+msgstr "Senha do proprietário"
+
+msgid "PDF Password Required"
+msgstr "Senha do PDF obrigatória"
+
+msgid "PDF password"
+msgstr "Senha do PDF"
+
+msgid "Password required"
+msgstr "Senha obrigatória"
+
+msgid "The PDF password is incorrect. Choose a named position to continue."
+msgstr "A senha do PDF está incorreta. Escolha uma posição nomeada para continuar."
+
+msgid "The PDF password is incorrect. Other options can still be changed."
+msgstr "A senha do PDF está incorreta. As outras opções ainda podem ser alteradas."
+
+msgid "The password for {} does not allow signing."
+msgstr "A senha de {} não permite assinar."
+
+msgid "The password for {} does not allow signing. Enter the owner password:"
+msgstr "A senha de {} não permite assinar. Digite a senha do proprietário:"
+
+msgid "This PDF is encrypted and requires a password. Choose a named position to continue."
+msgstr "Este PDF está criptografado e requer uma senha. Escolha uma posição nomeada para continuar."
+
+msgid "This PDF is encrypted and requires a password. Other options can still be changed."
+msgstr "Este PDF está criptografado e requer uma senha. As outras opções ainda podem ser alteradas."
+
+msgid "This password does not allow signing. Enter the owner password."
+msgstr "Esta senha não permite assinar. Digite a senha do proprietário."

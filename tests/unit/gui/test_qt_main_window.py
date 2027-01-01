@@ -31,6 +31,7 @@ from pdfsigner.core.validator.pdf_validator import (
     ValidationResult,
 )
 from pdfsigner.gui.dialogs.conflict_dialog import ConflictChoice, ConflictDialog
+from pdfsigner.gui.dialogs.password_dialog import PasswordDialog
 from pdfsigner.gui.dialogs.progress_dialog import ProgressDialog
 from pdfsigner.gui.models import CertificateChoice
 from pdfsigner.gui.recent_files import RecentFilesStore
@@ -46,6 +47,20 @@ def _make_pdf(path: Path, pages: int = 1) -> Path:
         page = doc.new_page(width=400, height=600)
         page.insert_text((72, 72), f"PDF page {index + 1}")
     doc.save(path)
+    doc.close()
+    return path
+
+
+def _make_encrypted_pdf(path: Path, password: str = "pdf-secret") -> Path:  # noqa: S107
+    doc = fitz.open()
+    page = doc.new_page(width=400, height=600)
+    page.insert_text((72, 72), "Encrypted PDF")
+    doc.save(
+        path,
+        encryption=fitz.PDF_ENCRYPT_AES_256,
+        owner_pw="owner-secret",
+        user_pw=password,
+    )
     doc.close()
     return path
 
@@ -716,6 +731,7 @@ class TestMainWindowSigning:
         assert _wait_until(
             qapp,
             lambda: not window._signing_active
+            and not window._preflight_active
             and not any(t.isRunning() for t in list(window._threads)),
             timeout=8.0,
         )
@@ -733,6 +749,65 @@ class TestMainWindowSigning:
         assert window.job_panel.progress_bar.isHidden()
         window.job_panel.open_folder_button.click()
         assert opened_urls == [QUrl.fromLocalFile(str(tmp_path))]
+
+    def test_encrypted_preflight_prompts_before_options_and_clears_secret(
+        self, make_window, gui_env, tmp_path, monkeypatch
+    ):
+        _settings, _store, qapp = gui_env
+        window = make_window()
+        pdf = _make_encrypted_pdf(tmp_path / "encrypted.pdf")
+        window.add_files([str(pdf)])
+        calls: list[str] = []
+        captured: dict[str, object] = {}
+
+        def fake_ask_password(parent, *, title, message, placeholder="", error=None):
+            calls.append(title)
+            return "pdf-secret"
+
+        monkeypatch.setattr(PasswordDialog, "ask_password", staticmethod(fake_ask_password))
+        options = self._patch_options(monkeypatch)
+
+        def fake_sign(request, *, progress_callback=None, cancel_event=None):
+            import copy
+
+            from pdfsigner.gui.models import SignFileResult, SignOutcome
+
+            snapshot = copy.copy(request)
+            snapshot.pdf_passwords = dict(request.pdf_passwords)
+            captured["request"] = snapshot
+            return SignOutcome(
+                total=1,
+                successful=1,
+                failed=0,
+                results=[
+                    SignFileResult(
+                        success=True,
+                        input_path=pdf,
+                        output_path=tmp_path / "encrypted_signed.pdf",
+                    )
+                ],
+                dry_run=True,
+            )
+
+        monkeypatch.setattr("pdfsigner.gui.workers.sign_files", fake_sign)
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", lambda *a, **k: "1234")
+        window.sign_files()
+        assert _wait_until(
+            qapp,
+            lambda: "request" in captured
+            and not window._signing_active
+            and not window._preflight_active
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=8.0,
+        )
+
+        assert calls == ["PDF Password Required"]
+        request = captured["request"]
+        assert request.pdf_passwords == {pdf.resolve(): "pdf-secret"}
+        assert "pdf-secret" not in repr(request)
+        assert options.template == request.template
+        assert window._pdf_passwords == {}
+        assert window.file_list.get_status(pdf) == "signed"
 
     def test_conflict_save_copy_names_numbered_output(
         self, make_window, gui_env, tmp_path, monkeypatch
@@ -774,6 +849,7 @@ class TestMainWindowSigning:
         assert _wait_until(
             qapp,
             lambda: not window._signing_active
+            and not window._preflight_active
             and not any(t.isRunning() for t in list(window._threads)),
             timeout=8.0,
         )
@@ -826,6 +902,7 @@ class TestMainWindowSigning:
         assert _wait_until(
             qapp,
             lambda: not window._signing_active
+            and not window._preflight_active
             and not any(t.isRunning() for t in list(window._threads)),
             timeout=8.0,
         )
@@ -864,7 +941,7 @@ class TestMainWindowSigning:
         window._pending_sign = (MagicMock(), None)
 
         window.sign_files()
-        qapp.processEvents()
+        assert _wait_until(qapp, lambda: bool(asked))
 
         assert asked == [[existing]]
         assert sign_calls == []
@@ -916,6 +993,7 @@ class TestMainWindowSigning:
         assert _wait_until(
             qapp,
             lambda: not window._signing_active
+            and not window._preflight_active
             and not any(t.isRunning() for t in list(window._threads)),
             timeout=10.0,
         )
@@ -970,6 +1048,7 @@ class TestMainWindowSigning:
         assert _wait_until(
             qapp,
             lambda: not window._signing_active
+            and not window._preflight_active
             and not any(t.isRunning() for t in list(window._threads)),
             timeout=6.0,
         )
@@ -1013,6 +1092,7 @@ class TestMainWindowSigning:
         assert _wait_until(
             qapp,
             lambda: not window._signing_active
+            and not window._preflight_active
             and not any(t.isRunning() for t in list(window._threads)),
             timeout=6.0,
         )
@@ -1064,6 +1144,7 @@ class TestMainWindowSigning:
         assert _wait_until(
             qapp,
             lambda: not window._signing_active
+            and not window._preflight_active
             and not any(t.isRunning() for t in list(window._threads)),
             timeout=5.0,
         )
@@ -1165,6 +1246,7 @@ class TestMainWindowSigning:
         assert _wait_until(
             qapp,
             lambda: not window._signing_active
+            and not window._preflight_active
             and not any(t.isRunning() for t in list(window._threads)),
             timeout=6.0,
         )
@@ -1219,7 +1301,7 @@ class TestMainWindowSigning:
             window._session_pin = None
 
     def test_clear_files_aborts_pending_sign_and_clears_session_pin(
-        self, make_window, monkeypatch, tmp_path
+        self, make_window, monkeypatch, tmp_path, qapp
     ):
         window = make_window()
         pdf = _make_pdf(tmp_path / "pending.pdf")
@@ -1233,6 +1315,7 @@ class TestMainWindowSigning:
         sign_spy = MagicMock()
         monkeypatch.setattr("pdfsigner.gui.workers.sign_files", sign_spy)
         window.sign_files()
+        assert _wait_until(qapp, lambda: window._pending_sign is not None)
         assert window._pending_sign is not None
         assert window._session_pin == "2468"
         assert window._start_certificate_load.call_count == 1
@@ -1305,6 +1388,7 @@ class TestMainWindowSigning:
         assert _wait_until(
             qapp,
             lambda: not window._signing_active
+            and not window._preflight_active
             and not any(t.isRunning() for t in list(window._threads)),
             timeout=6.0,
         )
@@ -1454,6 +1538,7 @@ class TestMainWindowSigning:
             qapp,
             lambda: "request" in captured
             and not window._signing_active
+            and not window._preflight_active
             and not any(t.isRunning() for t in list(window._threads)),
             timeout=6.0,
         )
@@ -1530,6 +1615,7 @@ class TestMainWindowSigning:
                 lambda: "request" in captured
                 and not window._signing_active
                 and not window._cert_loading
+                and not window._preflight_active
                 and not any(t.isRunning() for t in list(window._threads)),
                 timeout=8.0,
             )
@@ -1599,6 +1685,7 @@ class TestMainWindowValidation:
         assert _wait_until(
             qapp,
             lambda: not window._validation_active
+            and not window._preflight_active
             and not any(t.isRunning() for t in list(window._threads)),
             timeout=6.0,
         )
@@ -1723,6 +1810,7 @@ class TestMainWindowValidation:
         assert _wait_until(
             qapp,
             lambda: not window._validation_active
+            and not window._preflight_active
             and not any(t.isRunning() for t in list(window._threads)),
             timeout=6.0,
         )

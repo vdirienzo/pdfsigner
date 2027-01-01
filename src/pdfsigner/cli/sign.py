@@ -12,7 +12,7 @@ from pathlib import Path
 
 from loguru import logger
 
-from pdfsigner.cli.utils import collect_pdf_files, get_pin_from_user
+from pdfsigner.cli.utils import collect_pdf_files, collect_pdf_passwords, get_pin_from_user
 from pdfsigner.config.settings import get_settings
 from pdfsigner.core.audit import AuditEventType, get_audit_logger
 from pdfsigner.core.phi import get_phi_scanner
@@ -104,17 +104,22 @@ def _sign_dry_run(args: argparse.Namespace, pdf_files: list[Path]) -> int:
         print(f"\r[DRY-RUN] [{pct:5.1f}%] {current:<40} {status}", end="", flush=True)
 
     overwrite = True if getattr(args, "overwrite", False) else None
+    passwords, password_failures = collect_pdf_passwords(pdf_files)
+    signable_files = [path for path in pdf_files if path not in password_failures]
 
     print()
     result = batch_manager.sign_batch(
-        files=pdf_files,
+        files=signable_files,
         pin=pin,
         visible=visible,
         page=page,
         qr_enabled=qr_enabled,
         progress_callback=progress_callback,
+        field_name=getattr(args, "field", None),
+        passwords=passwords,
         overwrite=overwrite,
     )
+    _merge_password_failures(result, password_failures)
     print()
 
     nss_handler.close()
@@ -308,18 +313,23 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
         print(f"\r[{pct:5.1f}%] {current:<50}", end="", flush=True)
 
     overwrite = True if getattr(args, "overwrite", False) else None
+    passwords, password_failures = collect_pdf_passwords(pdf_files)
+    signable_files = [path for path in pdf_files if path not in password_failures]
 
     print()
     result = batch_manager.sign_batch(
-        pdf_files=pdf_files,
+        pdf_files=signable_files,
         appearance=appearance,
         cert_id=cert.info.pkcs11_id,
         progress_callback=progress_callback,
         reason=reason,
         location=location,
         contact_info=contact_info,
+        field_name=getattr(args, "field", None),
+        passwords=passwords,
         overwrite=overwrite,
     )
+    _merge_password_failures(result, password_failures)
     print()
 
     nss_handler.close()
@@ -332,6 +342,30 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
         for path, error in result.get_failed_files():
             print(f"  ✗ {path.name}: {error}")
         return 1
+
+
+def _merge_password_failures(result, failures: dict[Path, str]) -> None:
+    """Append preflight password failures to a batch result (in place)."""
+    if not failures or result is None:
+        return
+    from pdfsigner.core.mock.mock_batch import MockSigningResult
+    from pdfsigner.core.signer.pdf_signer import SigningResult
+
+    is_mock = hasattr(result, "errors")
+    for path, error in failures.items():
+        entry = (
+            MockSigningResult(success=False, input_path=path, output_path=None, error=error)
+            if is_mock
+            else SigningResult(success=False, input_path=path, output_path=None, error=error)
+        )
+        result.results.append(entry)
+        result.failed += 1
+        if is_mock:
+            result.errors[path] = error
+        if hasattr(result, "all_successful"):
+            result.all_successful = False
+        if hasattr(result, "total"):
+            result.total += 1
 
 
 def _parse_page(page: str) -> str | int:

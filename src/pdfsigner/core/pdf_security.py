@@ -8,6 +8,7 @@ the standard PDF permission flags. Passwords are never stored or logged.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from pyhanko.pdf_utils import misc
@@ -187,6 +188,132 @@ def check_signing_permissions(
         raise PDFPermissionError(
             "filling an existing signature field requires "
             "ALLOW_FORM_FILLING or ALLOW_ANNOTS_FORM_FILLING"
+        )
+
+
+@dataclass(frozen=True)
+class PdfAccessInfo:
+    """Result of a read-only PDF password/permission probe.
+
+    ``state`` is one of:
+
+    - ``ok``: the document can be opened and signed with the supplied password
+      (or no password is needed).
+    - ``password_required``: an encrypted document needs a password and none
+      was supplied (the empty password was tried first).
+    - ``password_incorrect``: a password was supplied but did not authenticate.
+    - ``owner_required``: the supplied user password opened the document but
+      its permissions do not allow signing; the owner password is needed.
+    - ``unsupported``: public-key or non-standard security handler.
+    - ``unreadable``: the file is missing, corrupt or not a PDF.
+    """
+
+    path: Path
+    encrypted: bool
+    state: str
+    auth_status: str | None = None
+    detail: str = ""
+
+    @property
+    def needs_password_prompt(self) -> bool:
+        """True when the user should be asked for a password or owner password."""
+        return self.state in ("password_required", "password_incorrect", "owner_required")
+
+
+def probe_pdf_access(
+    pdf_path: Path | str,
+    password: str | None = None,
+    *,
+    create_new_field: bool = True,
+) -> PdfAccessInfo:
+    """Inspect a PDF's encryption, authentication and signing permission state.
+
+    The probe is read-only and never modifies the document. ``password=None``
+    automatically tries the empty password so encrypted files with an empty
+    user password are usable without prompting. Passwords are never logged or
+    stored in the returned object.
+    """
+    path = Path(pdf_path)
+    try:
+        with path.open("rb") as stream:
+            reader = PdfFileReader(stream, strict=False)
+            try:
+                encrypted = bool(reader.encrypted) or "/Encrypt" in reader.trailer
+            except (misc.PdfError, KeyError, ValueError) as exc:
+                return PdfAccessInfo(
+                    path=path,
+                    encrypted=True,
+                    state="unsupported",
+                    detail=str(exc),
+                )
+
+            if not encrypted:
+                try:
+                    if reader.root is None:
+                        return PdfAccessInfo(
+                            path=path,
+                            encrypted=False,
+                            state="unreadable",
+                            detail="PDF has no document catalog",
+                        )
+                except (misc.PdfError, KeyError, ValueError) as exc:
+                    return PdfAccessInfo(
+                        path=path,
+                        encrypted=False,
+                        state="unreadable",
+                        detail=str(exc),
+                    )
+                return PdfAccessInfo(path=path, encrypted=False, state="ok")
+
+            try:
+                auth_result = authenticate_reader(reader, password)
+            except PDFPasswordRequiredError:
+                state = "password_required" if password is None else "password_incorrect"
+                return PdfAccessInfo(path=path, encrypted=True, state=state)
+            except PDFProtectedError as exc:
+                return PdfAccessInfo(
+                    path=path,
+                    encrypted=True,
+                    state="unsupported",
+                    detail=str(exc),
+                )
+
+            try:
+                check_signing_permissions(auth_result, create_new_field=create_new_field)
+            except PDFPermissionError as exc:
+                auth_status = None
+                if auth_result is not None:
+                    auth_status = getattr(auth_result.status, "name", str(auth_result.status))
+                return PdfAccessInfo(
+                    path=path,
+                    encrypted=True,
+                    state="owner_required",
+                    auth_status=auth_status,
+                    detail=str(exc),
+                )
+
+            auth_status = None
+            if auth_result is not None:
+                auth_status = getattr(auth_result.status, "name", str(auth_result.status))
+            return PdfAccessInfo(
+                path=path,
+                encrypted=True,
+                state="ok",
+                auth_status=auth_status,
+            )
+    except OSError as exc:
+        return PdfAccessInfo(
+            path=path,
+            encrypted=False,
+            state="unreadable",
+            detail=str(exc),
+        )
+    except Exception as exc:  # noqa: BLE001 - probe must classify malformed files
+        return PdfAccessInfo(
+            path=path,
+            encrypted=False,
+            state="unreadable",
+            detail=str(exc),
         )
 
 

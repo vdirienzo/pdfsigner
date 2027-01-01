@@ -59,8 +59,10 @@ def format_preview_error(error: PdfPreviewError) -> str:
     kind = getattr(error, "kind", "")
     if kind == "encrypted":
         return _(
-            "This PDF is encrypted and cannot be previewed. Choose a named position to continue."
+            "This PDF is encrypted and requires a password. Choose a named position to continue."
         )
+    if kind == "password_incorrect":
+        return _("The PDF password is incorrect. Choose a named position to continue.")
     if kind == "corrupt":
         return _(
             "This PDF is invalid or corrupt and cannot be previewed. "
@@ -159,6 +161,7 @@ class PositionPreviewDialog(QDialog):
         on_apply: Callable[[CustomPosition], None] | None = None,
         on_cancel: Callable[[], None] | None = None,
         file_count: int = 1,
+        password: str | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(_("Choose Signature Position"))
@@ -166,6 +169,7 @@ class PositionPreviewDialog(QDialog):
         self.resize(900, 700)
 
         self._pdf_path = Path(pdf_path)
+        self._password = password
         self._page_spec = page_spec.strip() if isinstance(page_spec, str) else "last"
         if not self._page_spec:
             self._page_spec = "last"
@@ -362,7 +366,11 @@ class PositionPreviewDialog(QDialog):
         generation = self._generation
         self._submit_task(
             "determine",
-            lambda: determine_preview_page(self._pdf_path, self._page_spec),
+            lambda: determine_preview_page(
+                self._pdf_path,
+                self._page_spec,
+                password=self._password,
+            ),
             generation,
         )
 
@@ -400,6 +408,7 @@ class PositionPreviewDialog(QDialog):
                 target,
                 max_width_px=self.MAX_RENDER_WIDTH,
                 max_height_px=self.MAX_RENDER_HEIGHT,
+                password=self._password,
             ),
             generation,
         )

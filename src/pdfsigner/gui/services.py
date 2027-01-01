@@ -22,6 +22,7 @@ from pdfsigner.core.certificate.pkcs12_certificate import (
     inspect_pkcs12,
 )
 from pdfsigner.core.mock import MockBatchManager, MockNSSHandler
+from pdfsigner.core.pdf_security import probe_pdf_access
 from pdfsigner.core.signer.batch_manager import BatchManager
 from pdfsigner.core.signer.output_paths import resolve_output_path
 from pdfsigner.core.token.cert_selector import CertificateSelector
@@ -39,10 +40,12 @@ from pdfsigner.exceptions import (
 )
 from pdfsigner.gui.models import (
     CertificateChoice,
+    PdfInspection,
     ProgressInfo,
     SignFileResult,
     SignOutcome,
     SignRequest,
+    normalize_pdf_passwords,
 )
 
 
@@ -310,6 +313,38 @@ def _normalize_results(raw_results: list[Any]) -> list[SignFileResult]:
     return results
 
 
+def inspect_pdf(path: Path, password: str | None = None) -> PdfInspection:
+    """Probe one PDF's encryption, authentication and signing permissions.
+
+    Blocking file I/O: always call from a worker thread, never the GUI thread.
+    The returned inspection never contains the password.
+    """
+    info = probe_pdf_access(Path(path), password)
+    return PdfInspection(
+        path=Path(path),
+        state=info.state,
+        encrypted=info.encrypted,
+        error=info.detail or None,
+    )
+
+
+def inspect_pdfs(
+    files: list[Path],
+    passwords: dict[Path, str] | None = None,
+) -> list[PdfInspection]:
+    """Probe all selected PDFs with per-file passwords (blocking, worker-only)."""
+    normalized = normalize_pdf_passwords(passwords)
+    inspections: list[PdfInspection] = []
+    for raw_path in files:
+        path = Path(raw_path)
+        try:
+            key = path.resolve()
+        except OSError:
+            key = path
+        inspections.append(inspect_pdf(path, normalized.get(key)))
+    return inspections
+
+
 def _sign_batch_kwargs(
     request: SignRequest,
     files: list[Path],
@@ -325,6 +360,7 @@ def _sign_batch_kwargs(
         "reason": request.reason,
         "location": request.location,
         "contact_info": request.contact_info,
+        "passwords": normalize_pdf_passwords(request.pdf_passwords),
         "overwrite": request.overwrite,
     }
 
@@ -382,6 +418,7 @@ def sign_files(
                     reason=request.reason,
                     location=request.location,
                     contact_info=request.contact_info,
+                    passwords=normalize_pdf_passwords(request.pdf_passwords),
                     overwrite=request.overwrite,
                 )
             except SigningCancelledError:

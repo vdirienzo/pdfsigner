@@ -36,11 +36,16 @@ class RenderedPage:
     display_height: float
 
 
-def _open_pdf(pdf_path: Path) -> fitz.Document:
-    """Open a PDF document, translating PyMuPDF errors to typed preview errors."""
+def _open_pdf(pdf_path: Path, password: str | None = None) -> fitz.Document:
+    """Open a PDF document, translating PyMuPDF errors to typed preview errors.
+
+    When the document is encrypted, ``password`` is used to authenticate it.
+    A missing password reports ``kind="encrypted"``; a supplied password that
+    does not authenticate reports ``kind="password_incorrect"``.
+    """
     path = Path(pdf_path)
     try:
-        return fitz.open(path)
+        doc = fitz.open(path)
     except fitz.FileNotFoundError as exc:
         raise PdfPreviewError(
             "unreadable",
@@ -74,26 +79,59 @@ def _open_pdf(pdf_path: Path) -> fitz.Document:
             kind,
             _("Could not open PDF file: {}").format(path),
         ) from exc
+    try:
+        _require_readable_document(doc, path, password)
+    except Exception:
+        doc.close()
+        raise
+    return doc
 
 
-def _require_readable_document(doc: fitz.Document, pdf_path: Path) -> None:
-    """Reject password-protected documents before accessing pages."""
-    if doc.needs_pass:
+def _require_readable_document(
+    doc: fitz.Document,
+    pdf_path: Path,
+    password: str | None = None,
+) -> None:
+    """Authenticate an encrypted document before accessing pages.
+
+    The empty password is attempted automatically when no password is
+    supplied so encrypted PDFs with an empty user password can be previewed.
+    """
+    if not getattr(doc, "needs_pass", False):
+        return
+    candidate = password if password is not None else ""
+    try:
+        authenticated = bool(doc.authenticate(candidate))
+    except Exception:
+        authenticated = False
+    if authenticated:
+        return
+    if password is None:
         raise PdfPreviewError(
             "encrypted",
             _("PDF is encrypted: {}").format(pdf_path),
         )
+    raise PdfPreviewError(
+        "password_incorrect",
+        _("Incorrect password for encrypted PDF: {}").format(pdf_path),
+    )
 
 
-def get_pdf_page_count(pdf_path: Path) -> int:
+def get_pdf_page_count(pdf_path: Path, password: str | None = None) -> int:
     """Return the number of pages in a PDF.
 
+    Args:
+        pdf_path: Path to the PDF document.
+        password: Optional password for encrypted PDFs.
+
     Raises:
-        PdfPreviewError: If the file is encrypted, corrupt or unreadable.
+        PdfPreviewError: If the file is encrypted, the password is incorrect,
+            or the file is corrupt/unreadable.
     """
-    doc = _open_pdf(pdf_path)
+    path = Path(pdf_path)
+    doc = _open_pdf(path, password)
     try:
-        _require_readable_document(doc, Path(pdf_path))
+        _require_readable_document(doc, path, password)
         try:
             return int(doc.page_count)
         except Exception as exc:
@@ -105,7 +143,9 @@ def get_pdf_page_count(pdf_path: Path) -> int:
         doc.close()
 
 
-def determine_preview_page(pdf_path: Path, page_spec: str) -> tuple[int, int]:
+def determine_preview_page(
+    pdf_path: Path, page_spec: str, password: str | None = None
+) -> tuple[int, int]:
     """Determine the initial preview page for a page specification.
 
     Uses the same page selection semantics as signing via
@@ -113,7 +153,7 @@ def determine_preview_page(pdf_path: Path, page_spec: str) -> tuple[int, int]:
     (0-based) and the total page count. Invalid or empty specifications fall
     back to the last page.
     """
-    total_pages = get_pdf_page_count(pdf_path)
+    total_pages = get_pdf_page_count(pdf_path, password=password)
     if total_pages <= 0:
         return 0, 0
 
@@ -141,6 +181,7 @@ def render_pdf_page(
     page_index: int,
     max_width_px: int,
     max_height_px: int,
+    password: str | None = None,
 ) -> RenderedPage:
     """Render a PDF page to RGB pixels fitted within the requested bounds.
 
@@ -149,6 +190,7 @@ def render_pdf_page(
         page_index: 0-based page index to render.
         max_width_px: Maximum output width in pixels (must be positive).
         max_height_px: Maximum output height in pixels (must be positive).
+        password: Optional password for encrypted PDFs.
 
     Returns:
         A :class:`RenderedPage` with copied pixel bytes that remain valid after
@@ -156,16 +198,16 @@ def render_pdf_page(
 
     Raises:
         ValueError: If the maximum dimensions are not positive.
-        PdfPreviewError: For encrypted, corrupt, unreadable or out-of-range
-            documents/pages.
+        PdfPreviewError: For encrypted, incorrect-password, corrupt, unreadable
+            or out-of-range documents/pages.
     """
     if max_width_px <= 0 or max_height_px <= 0:
         raise ValueError("max_width_px and max_height_px must be positive")
 
     path = Path(pdf_path)
-    doc = _open_pdf(path)
+    doc = _open_pdf(path, password)
     try:
-        _require_readable_document(doc, path)
+        _require_readable_document(doc, path, password)
         page_count = int(doc.page_count)
         if (
             not isinstance(page_index, int)

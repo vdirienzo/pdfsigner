@@ -22,7 +22,7 @@ from pdfsigner.exceptions import (
     CertificatePasswordError,
 )
 from pdfsigner.gui import services, workers
-from pdfsigner.gui.models import CertificateChoice, SignRequest
+from pdfsigner.gui.models import CertificateChoice, SignRequest, normalize_pdf_path
 from tests.fixtures.test_certificates import DEFAULT_P12_PASSWORD, create_basic_pkcs12
 
 pytestmark = pytest.mark.gui
@@ -335,7 +335,7 @@ class TestSignFilesPkcs12:
         assert batch_kwargs["pdf_files"] == [pdf_one, pdf_two]
         assert batch_kwargs["overwrite"] is True
         assert batch_kwargs["reason"] == "Approval"
-        assert "passwords" not in batch_kwargs
+        assert batch_kwargs["passwords"] == {normalize_pdf_path(pdf_one): "pdf-secret"}
 
         assert request.pin == ""
         assert request.p12_password == ""
@@ -624,7 +624,7 @@ class TestPkcs12Workers:
         assert request.certificate_source == "pkcs12"
         assert captured["p12_path"] == p12
         assert captured["overwrite"] is True
-        assert captured["pdf_passwords"] == {pdf: "pdf-secret"}
+        assert captured["pdf_passwords"] == {normalize_pdf_path(pdf): "pdf-secret"}
         assert rejected.count() == 1
         assert "Wrong PKCS#12 password" in rejected.at(0)[0]
         assert finished.count() == 0
@@ -652,7 +652,7 @@ class TestPkcs12Workers:
 
         def fake_sign_files(req: SignRequest, *, progress_callback, cancel_event):
             assert req.p12_password == "p12-secret"  # noqa: S105
-            assert req.pdf_passwords == {pdf: "pdf-secret"}
+            assert req.pdf_passwords == {normalize_pdf_path(pdf): "pdf-secret"}
             raise RuntimeError("signing exploded")
 
         monkeypatch.setattr(workers, "sign_files", fake_sign_files)

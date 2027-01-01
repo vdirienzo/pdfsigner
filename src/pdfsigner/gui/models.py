@@ -2,12 +2,58 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
 from pdfsigner.core.signer.pdf_signer import SignatureAppearance
+
+
+class PdfPasswordMap(dict):
+    """Mapping of resolved PDF paths to passwords with a secret-free repr."""
+
+    def __repr__(self) -> str:
+        return "{...: <redacted>}"
+
+    __str__ = __repr__
+
+
+def normalize_pdf_path(path: Path | str) -> Path:
+    """Return a canonical key for per-file PDF password mappings."""
+    candidate = Path(path)
+    try:
+        return candidate.resolve()
+    except OSError:
+        return candidate
+
+
+def normalize_pdf_passwords(
+    passwords: Mapping[Path, str] | None,
+) -> dict[Path, str]:
+    """Copy a password mapping with canonical ``resolve()`` keys."""
+    normalized: PdfPasswordMap = PdfPasswordMap()
+    if not passwords:
+        return normalized
+    for path, password in passwords.items():
+        normalized[normalize_pdf_path(path)] = password
+    return normalized
+
+
+@dataclass(frozen=True)
+class PdfInspection:
+    """Normalized preflight result for one selected PDF."""
+
+    path: Path
+    state: str
+    encrypted: bool = False
+    error: str | None = None
+
+    @property
+    def needs_password_prompt(self) -> bool:
+        """True when the user should be prompted for a password or owner password."""
+        return self.state in ("password_required", "password_incorrect", "owner_required")
 
 
 @dataclass(frozen=True)
@@ -83,6 +129,9 @@ class SignRequest:
     p12_password: str = field(default="", repr=False)
     field_name: str | None = None
     pdf_passwords: dict[Path, str] = field(default_factory=dict, repr=False)
+
+    def __post_init__(self) -> None:
+        self.pdf_passwords = normalize_pdf_passwords(self.pdf_passwords)
 
 
 @dataclass(frozen=True)

@@ -621,3 +621,59 @@ msgstr "Valider le mot de passe saisi"
 
 msgid "Token error"
 msgstr "Erreur de jeton"
+
+# PDF password preflight and encrypted preview
+
+msgid "Checking PDF files…"
+msgstr "Vérification des fichiers PDF…"
+
+msgid "Could not inspect PDF files"
+msgstr "Impossible d'inspecter les fichiers PDF"
+
+msgid "Enter the owner password for {}:"
+msgstr "Saisissez le mot de passe propriétaire pour {} :"
+
+msgid "Incorrect PDF password for {}."
+msgstr "Mot de passe PDF incorrect pour {}."
+
+msgid "Incorrect password for encrypted PDF: {}"
+msgstr "Mot de passe incorrect pour le PDF chiffré : {}"
+
+msgid "Incorrect password. Try again."
+msgstr "Mot de passe incorrect. Réessayez."
+
+msgid "Owner Password Required"
+msgstr "Mot de passe propriétaire requis"
+
+msgid "Owner password"
+msgstr "Mot de passe propriétaire"
+
+msgid "PDF Password Required"
+msgstr "Mot de passe PDF requis"
+
+msgid "PDF password"
+msgstr "Mot de passe PDF"
+
+msgid "Password required"
+msgstr "Mot de passe requis"
+
+msgid "The PDF password is incorrect. Choose a named position to continue."
+msgstr "Le mot de passe PDF est incorrect. Choisissez une position nommée pour continuer."
+
+msgid "The PDF password is incorrect. Other options can still be changed."
+msgstr "Le mot de passe PDF est incorrect. Les autres options peuvent encore être modifiées."
+
+msgid "The password for {} does not allow signing."
+msgstr "Le mot de passe de {} n'autorise pas la signature."
+
+msgid "The password for {} does not allow signing. Enter the owner password:"
+msgstr "Le mot de passe de {} n'autorise pas la signature. Saisissez le mot de passe propriétaire :"
+
+msgid "This PDF is encrypted and requires a password. Choose a named position to continue."
+msgstr "Ce PDF est chiffré et nécessite un mot de passe. Choisissez une position nommée pour continuer."
+
+msgid "This PDF is encrypted and requires a password. Other options can still be changed."
+msgstr "Ce PDF est chiffré et nécessite un mot de passe. Les autres options peuvent encore être modifiées."
+
+msgid "This password does not allow signing. Enter the owner password."
+msgstr "Ce mot de passe n'autorise pas la signature. Saisissez le mot de passe propriétaire."

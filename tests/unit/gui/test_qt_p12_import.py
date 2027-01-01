@@ -39,7 +39,9 @@ def _wait_until(qapp, predicate, timeout: float = 6.0) -> bool:
 
 
 def _threads_idle(window) -> bool:
-    return not any(thread.isRunning() for thread in list(window._threads))
+    return not window._preflight_active and not any(
+        thread.isRunning() for thread in list(window._threads)
+    )
 
 
 def _make_pdf(path: Path, pages: int = 1) -> Path:

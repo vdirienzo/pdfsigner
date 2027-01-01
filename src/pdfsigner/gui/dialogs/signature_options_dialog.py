@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,7 @@ from pdfsigner.core.signature import get_builtin_templates_dir, load_template, r
 from pdfsigner.core.signer.pdf_signer import SignatureAppearance
 from pdfsigner.gui import icons
 from pdfsigner.gui.dialogs.position_preview_dialog import PositionPreviewDialog
+from pdfsigner.gui.models import normalize_pdf_passwords, normalize_pdf_path
 from pdfsigner.gui.signature_options import (
     CUSTOM_POSITION_ID,
     SignatureOptionsResult,
@@ -65,6 +67,7 @@ class SignatureOptionsDialog(QDialog):
         default_appearance: SignatureAppearance | None = None,
         preview_files: list[Path] | None = None,
         settings: Any = None,
+        pdf_passwords: Mapping[Path, str] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(_("Signature Options"))
@@ -72,6 +75,7 @@ class SignatureOptionsDialog(QDialog):
 
         self.default_appearance = default_appearance or SignatureAppearance()
         self.preview_files: list[Path] = list(preview_files) if preview_files else []
+        self._pdf_passwords: dict[Path, str] = normalize_pdf_passwords(pdf_passwords)
 
         if self._first_preview_path() is not None:
             self.resize(880, 600)
@@ -110,6 +114,11 @@ class SignatureOptionsDialog(QDialog):
         self._connect_signals()
         self._update_position_options_visibility()
         self._refresh_live_preview()
+
+    @property
+    def pdf_passwords(self) -> dict[Path, str]:
+        """Copy of the in-memory PDF passwords used for preview and fields."""
+        return normalize_pdf_passwords(self._pdf_passwords)
 
     # -- UI construction -------------------------------------------------
 
@@ -282,7 +291,7 @@ class SignatureOptionsDialog(QDialog):
         preview_layout.addWidget(self.preview_title)
 
         self.preview_panel = SignaturePreviewPanel(preview_card)
-        self.preview_panel.set_files(self.preview_files)
+        self.preview_panel.set_files(self.preview_files, passwords=self._pdf_passwords)
         preview_layout.addWidget(self.preview_panel, 1)
 
         stamp_row = QHBoxLayout()
@@ -538,6 +547,9 @@ class SignatureOptionsDialog(QDialog):
             return None
         return path
 
+    def _password_for_path(self, path: Path) -> str | None:
+        return self._pdf_passwords.get(normalize_pdf_path(path))
+
     def _build_preview_appearance(self) -> SignatureAppearance:
         template_id = self.get_selected_template()
         width_mm, height_mm = self._effective_dimensions(template_id)
@@ -667,6 +679,7 @@ class SignatureOptionsDialog(QDialog):
                 on_apply=self._on_preview_applied,
                 on_cancel=self._on_preview_cancelled,
                 file_count=len(self.preview_files),
+                password=self._password_for_path(pdf_path),
             )
         except Exception as exc:
             logger.debug(f"Could not create position preview dialog: {exc}")
@@ -751,6 +764,7 @@ class SignatureOptionsDialog(QDialog):
         preview_files: list[Path] | None = None,
         default_appearance: SignatureAppearance | None = None,
         settings: Any = None,
+        pdf_passwords: Mapping[Path, str] | None = None,
     ) -> SignatureOptionsResult | None:
         """Show the dialog and return the collected result on accept."""
         dialog = cls(
@@ -758,6 +772,7 @@ class SignatureOptionsDialog(QDialog):
             default_appearance=default_appearance,
             preview_files=preview_files,
             settings=settings,
+            pdf_passwords=pdf_passwords,
         )
         if dialog.exec() == QDialog.DialogCode.Accepted:
             return dialog.get_result()

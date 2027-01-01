@@ -13,8 +13,8 @@ waiting for the event loop.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -54,6 +54,7 @@ from pdfsigner.core.signer.pdf_signer import SignatureAppearance
 from pdfsigner.gui import theme
 from pdfsigner.gui.components import repolish
 from pdfsigner.gui.dialogs.position_preview_dialog import render_template_qimage
+from pdfsigner.gui.models import normalize_pdf_passwords, normalize_pdf_path
 from pdfsigner.gui.pdf_preview import (
     PdfPreviewError,
     determine_preview_page,
@@ -72,8 +73,10 @@ def format_preview_panel_error(error: PdfPreviewError) -> str:
     kind = getattr(error, "kind", "")
     if kind == "encrypted":
         return _(
-            "This PDF is encrypted and cannot be previewed. Other options can still be changed."
+            "This PDF is encrypted and requires a password. Other options can still be changed."
         )
+    if kind == "password_incorrect":
+        return _("The PDF password is incorrect. Other options can still be changed.")
     if kind == "corrupt":
         return _(
             "This PDF is invalid or corrupt and cannot be previewed. "
@@ -252,6 +255,7 @@ class _PreviewSnapshot:
     height_mm: float
     preference: PositionPreference
     custom_position: CustomPosition | None
+    password: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -276,12 +280,17 @@ def render_preview_snapshot(
     The PDF helpers only touch ``fitz`` and ``QImage``; this function is safe
     to call from a ``QThreadPool`` worker as well as from the GUI thread.
     """
-    page_index, total_pages = determine_preview_page(snapshot.path, snapshot.page_spec)
+    page_index, total_pages = determine_preview_page(
+        snapshot.path,
+        snapshot.page_spec,
+        password=snapshot.password,
+    )
     rendered = render_pdf_page(
         snapshot.path,
         page_index,
         max_width_px=max_width_px,
         max_height_px=max_height_px,
+        password=snapshot.password,
     )
     page_image = image_from_rendered_page(rendered)
     composite = compose_page_preview(
@@ -362,7 +371,12 @@ class SignaturePreviewPanel(QWidget):
     DISPLAY_MAX_WIDTH = 340
     DISPLAY_MAX_HEIGHT = 420
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        pdf_passwords: Mapping[Path, str] | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("signaturePreviewPanel")
         self.setAccessibleName(_("Signature preview"))
@@ -372,6 +386,7 @@ class SignaturePreviewPanel(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         self._files: list[Path] = []
+        self._pdf_passwords: dict[Path, str] = normalize_pdf_passwords(pdf_passwords)
         self._template = ""
         self._page_spec = "last"
         self._visible = False
@@ -449,11 +464,29 @@ class SignaturePreviewPanel(QWidget):
         return list(self._files)
 
     @property
+    def pdf_passwords(self) -> dict[Path, str]:
+        """Copy of the in-memory PDF passwords used for preview rendering."""
+        return normalize_pdf_passwords(self._pdf_passwords)
+
+    @property
     def state(self) -> str:
         """Current preview state: ``empty``, ``loading``, ``ready`` or ``error``."""
         return self._state
 
-    def set_files(self, files: list[Path] | None) -> None:
+    def set_pdf_passwords(self, passwords: Mapping[Path, str] | None) -> None:
+        """Attach in-memory per-file PDF passwords used for preview rendering."""
+        self._pdf_passwords = normalize_pdf_passwords(passwords)
+        if self._files:
+            self._generation += 1
+            self._schedule_refresh()
+
+    def set_files(
+        self,
+        files: list[Path] | None,
+        passwords: Mapping[Path, str] | None = None,
+        *,
+        pdf_passwords: Mapping[Path, str] | None = None,
+    ) -> None:
         """Set the selected files; the first valid PDF is previewed."""
         normalized: list[Path] = []
         for item in files or []:
@@ -466,6 +499,9 @@ class SignaturePreviewPanel(QWidget):
             if not str(path).strip() or str(path).strip() == ".":
                 continue
             normalized.append(path)
+        mapping = pdf_passwords if pdf_passwords is not None else passwords
+        if mapping is not None:
+            self._pdf_passwords = normalize_pdf_passwords(mapping)
         self._generation += 1
         self._files = normalized
         self.page_index = None
@@ -520,6 +556,7 @@ class SignaturePreviewPanel(QWidget):
         self._closed = True
         self._generation += 1
         self._tasks.clear()
+        self._pdf_passwords.clear()
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt override
         if self._refresh_timer.isActive():
@@ -534,8 +571,10 @@ class SignaturePreviewPanel(QWidget):
         if not self._files:
             return None
         width_mm, height_mm, preference, custom = self._resolve_overlay_options()
+        path = self._files[0]
+        password = self._pdf_passwords.get(normalize_pdf_path(path))
         return _PreviewSnapshot(
-            path=self._files[0],
+            path=path,
             page_spec=self._page_spec or "last",
             template=self._template,
             visible=self._visible,
@@ -543,6 +582,7 @@ class SignaturePreviewPanel(QWidget):
             height_mm=height_mm,
             preference=preference,
             custom_position=custom,
+            password=password,
         )
 
     @Slot()
