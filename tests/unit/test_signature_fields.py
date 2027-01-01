@@ -472,3 +472,29 @@ def test_get_page_rotation_reads_effective_page_rotate(tmp_path: Path) -> None:
         assert get_page_rotation(reader, 0) == 0
         assert get_page_rotation(reader, 1) == 270
         assert get_page_rotation(reader, -1) == 270
+
+
+def test_list_and_next_free_decode_byte_string_names_and_titles(
+    tmp_path: Path,
+) -> None:
+    writer = PdfFileWriter()
+    page_ref, page = _make_page(writer)
+    field = _combined_field(page_ref, "placeholder")
+    field[pdf_name("/T")] = generic.ByteStringObject(b"Signature1")
+    field[pdf_name("/TU")] = generic.ByteStringObject("Título".encode())
+    field_ref = _add_field_ref(writer, page_ref, page, field)
+    pdf_path = tmp_path / "byte_strings.pdf"
+    writer.root[pdf_name("/AcroForm")] = generic.DictionaryObject(
+        {pdf_name("/Fields"): ArrayObject([field_ref])}
+    )
+    with pdf_path.open("wb") as output:
+        writer.write(output)
+
+    listed = list_signature_fields(pdf_path)
+    assert len(listed) == 1
+    assert listed[0].name == "Signature1"
+    assert listed[0].title == "Título"
+
+    with pdf_path.open("rb") as stream:
+        reader = PdfFileReader(stream, strict=False)
+        assert next_free_signature_field_name(reader) == "Signature2"

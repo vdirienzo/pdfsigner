@@ -88,17 +88,20 @@ def _raw_reference_key(value) -> tuple[int, int] | None:
 def _to_text(value) -> str | None:
     if value is None:
         return None
+    # PDF strings can be text strings (str subclasses) or byte strings
+    # (bytes subclasses). Decode bytes before falling back to str(), which
+    # would otherwise produce an unhelpful ``"b'...'"`` representation.
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).decode("utf-8", errors="replace") or None
     if isinstance(value, str):
+        return str(value) or None
+    original = getattr(value, "original_bytes", None)
+    if isinstance(original, (bytes, bytearray)):
+        return bytes(original).decode("utf-8", errors="replace") or None
+    try:
         text = str(value)
-    else:
-        try:
-            text = str(value)
-        except Exception:
-            original = getattr(value, "original_bytes", None)
-            if isinstance(original, bytes):
-                text = original.decode("utf-8", errors="replace")
-            else:
-                return None
+    except Exception:
+        return None
     return text or None
 
 
@@ -739,5 +742,10 @@ def find_signature_field_references(handler, field_name: str) -> list:
                             refs.append(kid)
             break
     except Exception as exc:
-        logger.debug(f"Could not collect references for field {field_name}: {exc}")
+        logger.warning(f"Could not collect signature field references for {field_name!r}: {exc}")
+    if not refs:
+        logger.warning(
+            f"No signature field references resolved for {field_name!r}; "
+            "separate widget appearance updates may not be persisted"
+        )
     return refs

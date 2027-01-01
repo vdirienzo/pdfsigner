@@ -1416,3 +1416,38 @@ def test_new_field_name_collision_with_signed_field_retries(tmp_path: Path, p12_
     statuses = _validate_signatures(output_path, p12_signer)
     assert len(statuses) == 2
     assert all(status.intact and status.valid for status in statuses)
+
+
+def test_seed_mandatory_hyphenated_sha512_digest_is_respected(tmp_path: Path, p12_signer) -> None:
+    builder = FormPdfBuilder()
+    builder.add_page()
+    builder.add_field(
+        "HyphenDigest",
+        seed=DictionaryObject(
+            {
+                pdf_name("/Type"): pdf_name("/SV"),
+                pdf_name("/Ff"): NumberObject(SigSeedValFlags.DIGEST_METHOD.value),
+                pdf_name("/DigestMethod"): ArrayObject([pdf_string("SHA-512")]),
+            }
+        ),
+    )
+    input_path = builder.write(tmp_path / "hyphen_digest.pdf")
+    listed = list_signature_fields(input_path)
+    assert listed[0].seed_digests == ("sha-512",)
+    assert listed[0].rejection_reason is None
+
+    output_path = tmp_path / "hyphen_digest_out.pdf"
+    result = PDFSigner(signer=p12_signer).sign_pdf(
+        input_path,
+        output_path=output_path,
+        field_name="HyphenDigest",
+        embed_ltv=False,
+    )
+
+    assert result.success is True, result.error
+    with output_path.open("rb") as stream:
+        reader = PdfFileReader(stream, strict=False)
+        signatures = list(reader.embedded_regular_signatures)
+        assert len(signatures) == 1
+        assert signatures[0].md_algorithm == "sha512"
+    assert _validate_signatures(output_path, p12_signer)[0].valid is True

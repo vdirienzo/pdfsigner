@@ -169,6 +169,47 @@ _SEED_SUBFILTER_MAP = {
 _SUPPORTED_SEED_DIGESTS = {"sha256", "sha384", "sha512"}
 
 
+def _normalize_seed_digest_name(name) -> str:
+    """Normalize PDF seed digest spellings (SHA-512, sha_512, SHA512)."""
+    return str(name).lower().replace("-", "").replace("_", "")
+
+
+def _normalize_seed_spec_digests(sv_spec):
+    """Return a seed spec with canonical digest identifiers for pyHanko checks.
+
+    pyHanko compares the selected ``sha512`` against the raw lower-cased seed
+    values, so mandatory constraints written as ``SHA-512`` would otherwise
+    be rejected even though they denote the same algorithm.
+    """
+    if sv_spec is None or sv_spec.digest_methods is None:
+        return sv_spec
+    normalized = [_normalize_seed_digest_name(item) for item in sv_spec.digest_methods]
+    if normalized == sv_spec.digest_methods:
+        return sv_spec
+    return replace(sv_spec, digest_methods=normalized)
+
+
+class _ExistingFieldPdfSigner(signers.PdfSigner):
+    """PdfSigner that canonicalizes seed digest names before enforcement.
+
+    Uses pinned pyHanko 0.32 ``PdfSigningSession.sv_spec`` internals only for
+    existing-field signing so hyphenated seed digest names remain compatible.
+    """
+
+    def init_signing_session(self, pdf_out, existing_fields_only=False):
+        session = super().init_signing_session(
+            pdf_out,
+            existing_fields_only=existing_fields_only,
+        )
+        if not hasattr(session, "sv_spec"):
+            raise SigningError(
+                "Existing-field signing requires pyHanko 0.32 signing-session "
+                "support for normalized seed values"
+            )
+        session.sv_spec = _normalize_seed_spec_digests(session.sv_spec)
+        return session
+
+
 def _resolve_seed_signing_values(
     field_info: SignatureFieldInfo,
     sv_spec,
@@ -206,7 +247,7 @@ def _resolve_seed_signing_values(
     if sv_spec.digest_methods is not None:
         supported_digests: list[str] = []
         for raw_digest in sv_spec.digest_methods:
-            normalized = str(raw_digest).lower().replace("-", "").replace("_", "")
+            normalized = _normalize_seed_digest_name(raw_digest)
             if normalized in _SUPPORTED_SEED_DIGESTS:
                 supported_digests.append(normalized)
         if not supported_digests:
@@ -216,11 +257,12 @@ def _resolve_seed_signing_values(
             )
         md_algorithm = supported_digests[0]
         if sv_spec.flags & SigSeedValFlags.DIGEST_METHOD:
-            allowed = [str(item).lower() for item in sv_spec.digest_methods]
+            raw_allowed = [str(item) for item in sv_spec.digest_methods]
+            allowed = [item.lower().replace("-", "").replace("_", "") for item in raw_allowed]
             if md_algorithm not in allowed:
                 raise SigningError(
                     f"Signature field '{field_name}' seed value dictionary requires "
-                    f"an incompatible digest algorithm ({', '.join(allowed)})"
+                    f"an incompatible digest algorithm ({', '.join(raw_allowed)})"
                 )
 
     if sv_spec.timestamp_required and timestamper is None:
@@ -233,7 +275,14 @@ def _resolve_seed_signing_values(
 
 
 class _NoAppearanceCMSWriter:
-    """Wrap a PdfCMSEmbedder coroutine and drop the appearance setup."""
+    """Wrap a PdfCMSEmbedder coroutine and drop the appearance setup.
+
+    pyHanko 0.32.0 does not expose an appearance switch in
+    ``PdfSignatureMetadata``. To preserve an existing widget ``/AP`` without
+    overwriting it, we drive the pinned pyHanko signing-session API and wrap
+    its private ``cms_writer`` coroutine so the ``SigObjSetup.appearance_setup``
+    field is cleared before it reaches ``PdfCMSEmbedder``.
+    """
 
     def __init__(self, inner):
         self._inner = inner
@@ -259,12 +308,29 @@ class _NoAppearanceCMSWriter:
         return getattr(self._inner, name)
 
 
+# Guarded use of pinned pyHanko 0.32 internal signing-session API. If pyHanko
+# changes these attributes, surface an actionable error instead of silently
+# overwriting the existing appearance.
+_PYHANKO_SESSION_ATTRS = (
+    "prepare_tbs_document",
+    "cms_writer",
+    "perform_presign_validation",
+    "estimate_signature_container_size",
+)
+
+
 async def _async_sign_without_appearance(
     pdf_signer: signers.PdfSigner,
     writer,
     output_path: Path,
 ) -> None:
     session = pdf_signer.init_signing_session(writer, existing_fields_only=True)
+    missing_attrs = [name for name in _PYHANKO_SESSION_ATTRS if not hasattr(session, name)]
+    if missing_attrs:
+        raise SigningError(
+            "Preserving existing signature appearance requires pyHanko 0.32 "
+            f"signing-session internals (missing: {', '.join(missing_attrs)})"
+        )
     validation_info = await session.perform_presign_validation(writer)
     bytes_reserved = await session.estimate_signature_container_size(
         validation_info,
@@ -284,7 +350,13 @@ async def _async_sign_without_appearance(
             appearance_text_params=appearance_text_params,
         )
 
-    session.prepare_tbs_document = prepare_without_appearance
+    try:
+        session.prepare_tbs_document = prepare_without_appearance
+    except (AttributeError, TypeError) as exc:
+        raise SigningError(
+            "Preserving existing signature appearance requires mutable pyHanko "
+            "0.32 signing-session objects"
+        ) from exc
     tbs_document = session.prepare_tbs_document(
         validation_info=validation_info,
         bytes_reserved=bytes_reserved,
@@ -437,7 +509,7 @@ def execute_signing(
                     page_rotation=page_rotation,
                     stretch_to_rect=True,
                 )
-                pdf_signer = signers.PdfSigner(
+                pdf_signer = _ExistingFieldPdfSigner(
                     sig_metadata,
                     signer=signer,
                     stamp_style=stamp_style,
@@ -447,7 +519,10 @@ def execute_signing(
                     try:
                         writer.mark_update(update_ref)
                     except Exception as exc:
-                        logger.debug(f"Could not mark signature widget for update: {exc}")
+                        logger.warning(
+                            "Could not mark signature widget for update; "
+                            f"replaced appearance may not persist: {exc}"
+                        )
                 with open(output_path, "wb") as out:
                     pdf_signer.sign_pdf(
                         writer,
@@ -458,7 +533,7 @@ def execute_signing(
 
             # Preserve an existing /AP (or leave an invisible field without
             # one): embed the CMS without touching the widget appearance.
-            pdf_signer = signers.PdfSigner(
+            pdf_signer = _ExistingFieldPdfSigner(
                 sig_metadata,
                 signer=signer,
                 timestamper=timestamper,

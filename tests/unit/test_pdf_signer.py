@@ -1345,8 +1345,8 @@ class TestExistingSignatureFieldSigning:
         def forbidden_preprocess(*args, **kwargs):
             raise AssertionError("preprocess_pdf_with_stamps must not run")
 
-        def fake_prepare(self, input_path, cert_id, password=None):
-            captured["existing_mode"] = getattr(self, "_in_existing_field_mode", False)
+        def fake_prepare(self, input_path, cert_id, password=None, **kwargs):
+            captured["create_new_field"] = kwargs.get("create_new_field", True)
             return MagicMock(signing_cert=None), None, "Signer", "Org", 0
 
         def fake_execute(self, pdf_to_sign, target, input_path, field_result, *args, **kwargs):
@@ -1376,7 +1376,7 @@ class TestExistingSignatureFieldSigning:
         assert output_path.read_bytes() == b"%PDF-1.4 signed"
         assert captured["field_result"] is None
         assert captured["field_name"] == "ExistingSig"
-        assert captured["existing_mode"] is True
+        assert captured["create_new_field"] is False
 
     def test_sign_pdf_missing_existing_field_fails_without_output_or_fallback(
         self, mock_nss_handler, sample_pdf: Path, tmp_path: Path, monkeypatch

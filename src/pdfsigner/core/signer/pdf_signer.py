@@ -263,11 +263,9 @@ class PDFSigner:
         cert_id: bytes | None,
         password: str | None = None,
         *,
-        create_new_field: bool | None = None,
+        create_new_field: bool = True,
     ) -> tuple[signers.Signer, object | None, str | None, str | None, int]:
         """Prepare signing context: signer, timestamper, and certificate info."""
-        if create_new_field is None:
-            create_new_field = not getattr(self, "_in_existing_field_mode", False)
         self._validate_pdf(input_path, password, create_new_field=create_new_field)
 
         with open(input_path, "rb") as f:
@@ -394,18 +392,16 @@ class PDFSigner:
 
             # Phase 1: Prepare signing context
             if field_name is not None:
-                self._in_existing_field_mode = True
-                try:
-                    signer, timestamper, signer_name, organization, existing_sig_count = (
-                        self._prepare_signing_context(
-                            input_path,
-                            cert_id,
-                            password=password,
-                        )
+                signer, timestamper, signer_name, organization, existing_sig_count = (
+                    self._prepare_signing_context(
+                        input_path,
+                        cert_id,
+                        password=password,
+                        create_new_field=False,
                     )
-                finally:
-                    self._in_existing_field_mode = False
+                )
             else:
+                # New-field mode uses the explicit default create_new_field=True.
                 signer, timestamper, signer_name, organization, existing_sig_count = (
                     self._prepare_signing_context(input_path, cert_id, password=password)
                 )
