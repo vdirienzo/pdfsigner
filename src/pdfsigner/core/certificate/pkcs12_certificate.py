@@ -36,9 +36,8 @@ from pdfsigner.exceptions import (
 MAX_PKCS12_BYTES = 5 * 1024 * 1024
 EXPIRING_SOON_DAYS = 30
 
-# asn1crypto >= 1.5 exposes ``Pfx``; keep ``PFX`` for compatibility with
-# documentation and older releases that used the upper-case name.
-PFX = getattr(asn1_pkcs12, "PFX", asn1_pkcs12.Pfx)
+# asn1crypto >= 1.5 exposes ``Pfx``; some releases/docs use ``PFX``.
+PFX = asn1_pkcs12.PFX if hasattr(asn1_pkcs12, "PFX") else asn1_pkcs12.Pfx
 
 # Kept as a module-level symbol for dependency injection in tests.
 load_key_and_certificates = crypto_pkcs12.load_key_and_certificates
@@ -46,11 +45,13 @@ _ORIGINAL_LOAD_KEY_AND_CERTIFICATES = load_key_and_certificates
 
 _RSA_MIN_KEY_SIZE = 2048
 _DOCUMENT_SIGNING_OID = x509.ObjectIdentifier("1.3.6.1.5.5.7.3.36")
+_LEGACY_DOCUMENT_SIGNING_OID = x509.ObjectIdentifier("1.3.6.1.4.1.311.10.3.12")
 _ALLOWED_SIGNING_EKU_OIDS = {
     ExtendedKeyUsageOID.CODE_SIGNING,
     ExtendedKeyUsageOID.EMAIL_PROTECTION,
     ExtendedKeyUsageOID.ANY_EXTENDED_KEY_USAGE,
     _DOCUMENT_SIGNING_OID,
+    _LEGACY_DOCUMENT_SIGNING_OID,
 }
 
 
@@ -102,23 +103,26 @@ def _validate_pfx_structure(data: bytes, path: Path) -> None:
         ) from exc
 
 
-def _decrypt_pkcs12(
-    data: bytes, password: str, path: Path
-) -> tuple[object, x509.Certificate | None, list[x509.Certificate], bytes]:
-    """Decrypt and decode a PKCS#12 bundle, mapping crypto errors."""
+def _passphrase_candidates(password: str) -> list[bytes | None]:
+    """Return UTF-8 passphrases to try, including empty-password fallbacks."""
     try:
         encoded_password = password.encode("utf-8")
     except UnicodeEncodeError as exc:
         raise CertificatePasswordError("PKCS#12 password is not valid UTF-8") from exc
 
-    passphrases: list[bytes | None] = [encoded_password]
     if password == "":
         # Empty-password bundles are usually encrypted with b"", but some
         # tools omit encryption entirely, which cryptography expects as None.
-        passphrases = [b"", None]
+        return [b"", None]
+    return [encoded_password]
 
+
+def _decrypt_pkcs12(
+    data: bytes, password: str, path: Path
+) -> tuple[object, x509.Certificate | None, list[x509.Certificate]]:
+    """Decrypt and decode a PKCS#12 bundle, mapping crypto errors."""
     last_error: ValueError | None = None
-    for passphrase in passphrases:
+    for passphrase in _passphrase_candidates(password):
         try:
             private_key, certificate, additional_certs = _load_key_and_certificates(
                 data, passphrase
@@ -130,7 +134,7 @@ def _decrypt_pkcs12(
         except ValueError as exc:
             last_error = exc
             continue
-        return private_key, certificate, list(additional_certs or []), encoded_password
+        return private_key, certificate, list(additional_certs or [])
 
     raise CertificatePasswordError(
         f"Incorrect password or unable to decrypt PKCS#12 file '{path}'"
@@ -253,11 +257,10 @@ def _extract_unique_cert_chain(
     return chain
 
 
-def _inspect_bytes(path: Path, password: str) -> tuple[bytes, Pkcs12CertificateInfo]:
-    """Load, validate and extract metadata from a PKCS#12 file."""
-    data = _read_bounded(path)
+def _inspect_loaded_pkcs12(data: bytes, path: Path, password: str) -> Pkcs12CertificateInfo:
+    """Validate already-loaded PKCS#12 bytes and extract metadata."""
     _validate_pfx_structure(data, path)
-    private_key, certificate, additional_certs, _ = _decrypt_pkcs12(data, password, path)
+    private_key, certificate, additional_certs = _decrypt_pkcs12(data, password, path)
 
     if private_key is None and certificate is None:
         raise CertificateLoadError(
@@ -301,7 +304,7 @@ def _inspect_bytes(path: Path, password: str) -> tuple[bytes, Pkcs12CertificateI
         can_sign=can_sign,
         pkcs11_id=b"",
     )
-    result = Pkcs12CertificateInfo(
+    return Pkcs12CertificateInfo(
         info=certificate_info,
         days_until_expiry=days_until_expiry,
         is_expiring_soon=is_expiring_soon,
@@ -309,7 +312,12 @@ def _inspect_bytes(path: Path, password: str) -> tuple[bytes, Pkcs12CertificateI
         chain_length=chain_length,
         has_chain=has_chain,
     )
-    return data, result
+
+
+def _inspect_bytes(path: Path, password: str) -> tuple[bytes, Pkcs12CertificateInfo]:
+    """Read once and validate the same bytes returned to the caller."""
+    data = _read_bounded(path)
+    return data, _inspect_loaded_pkcs12(data, path, password)
 
 
 def inspect_pkcs12(path: Path, password: str) -> Pkcs12CertificateInfo:
@@ -338,8 +346,8 @@ def inspect_pkcs12(path: Path, password: str) -> Pkcs12CertificateInfo:
 def create_pkcs12_signer(path: Path, password: str) -> signers.SimpleSigner:
     """Create a pyHanko SimpleSigner from a validated PKCS#12 file.
 
-    The bundle is revalidated with :func:`inspect_pkcs12` before loading
-    signing material into pyHanko.
+    The exact bytes that are validated are also passed to pyHanko so the file
+    cannot change between inspection and signer creation.
 
     Raises:
         CertificateLoadError: The PKCS#12 content or certificate is invalid.
@@ -348,21 +356,20 @@ def create_pkcs12_signer(path: Path, password: str) -> signers.SimpleSigner:
         CertificateNotYetValidError: The certificate validity starts in the future.
     """
     path = Path(path)
-    # Revalidate through the public API before creating signing material.
-    inspect_pkcs12(path, password)
-    data = _read_bounded(path)
-    try:
-        passphrase = password.encode("utf-8")
-    except UnicodeEncodeError as exc:
-        raise CertificatePasswordError("PKCS#12 password is not valid UTF-8") from exc
+    # Read and validate the exact bytes then handed to pyHanko.
+    data, _ = _inspect_bytes(path, password)
 
-    try:
-        return signers.SimpleSigner.load_pkcs12_data(
-            data,
-            other_certs=(),
-            passphrase=passphrase,
-        )
-    except ValueError as exc:
-        raise CertificatePasswordError(
-            f"Incorrect password or unable to decrypt PKCS#12 file '{path}'"
-        ) from exc
+    last_error: ValueError | None = None
+    for passphrase in _passphrase_candidates(password):
+        try:
+            return signers.SimpleSigner.load_pkcs12_data(
+                data,
+                other_certs=(),
+                passphrase=passphrase,
+            )
+        except ValueError as exc:
+            last_error = exc
+            continue
+    raise CertificatePasswordError(
+        f"Incorrect password or unable to decrypt PKCS#12 file '{path}'"
+    ) from last_error

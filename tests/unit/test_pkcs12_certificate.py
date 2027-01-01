@@ -375,6 +375,17 @@ class TestInspectPkcs12Errors:
 
         assert result.info.can_sign is True
 
+    def test_legacy_microsoft_document_signing_eku_accepted(self, tmp_path):
+        legacy_oid = x509.ObjectIdentifier("1.3.6.1.4.1.311.10.3.12")
+        key = create_rsa_key()
+        cert = create_x509_certificate(key, extended_key_usage=[legacy_oid])
+        path = tmp_path / "legacy_document_signing_eku.p12"
+        create_pkcs12_file(path, key, cert)
+
+        result = inspect_pkcs12(path, DEFAULT_P12_PASSWORD)
+
+        assert result.info.can_sign is True
+
     def test_rsa_1024_rejected(self, tmp_path):
         key = create_rsa_key(1024)
         path, _, _ = _create_self_signed_p12(tmp_path, key=key)
@@ -522,6 +533,67 @@ class TestCreatePkcs12Signer:
             chain["intermediate_cert"].public_bytes(serialization.Encoding.DER),
             chain["root_cert"].public_bytes(serialization.Encoding.DER),
         }
+
+    def test_signer_with_utf8_password(self, tmp_path):
+        path, _, cert = _create_self_signed_p12(tmp_path, password=UTF8_P12_PASSWORD)
+
+        signer = create_pkcs12_signer(path, UTF8_P12_PASSWORD)
+
+        assert isinstance(signer, SimpleSigner)
+        assert signer.signing_cert.dump() == cert.public_bytes(serialization.Encoding.DER)
+
+    def test_signer_unencrypted_with_empty_password(self, tmp_path):
+        key = create_rsa_key()
+        cert = create_x509_certificate(key)
+        path = tmp_path / "signer_unencrypted.p12"
+        create_pkcs12_file(path, key, cert, password="", encrypted=False)
+
+        signer = create_pkcs12_signer(path, "")
+
+        assert isinstance(signer, SimpleSigner)
+        assert signer.signing_cert.dump() == cert.public_bytes(serialization.Encoding.DER)
+
+    def test_signer_empty_password_retries_none_fallback(self, tmp_path, monkeypatch):
+        key = create_rsa_key()
+        cert = create_x509_certificate(key)
+        path = tmp_path / "signer_empty_password.p12"
+        create_pkcs12_file(path, key, cert, password="", encrypted=False)
+        real_loader = SimpleSigner.load_pkcs12_data
+        calls: list[bytes | None] = []
+
+        def fake_loader(data, *, other_certs, passphrase):
+            calls.append(passphrase)
+            if passphrase == b"":
+                raise ValueError("empty password does not unlock this bundle")
+            return real_loader(data, other_certs=other_certs, passphrase=passphrase)
+
+        monkeypatch.setattr(
+            pkcs12_module.signers.SimpleSigner,
+            "load_pkcs12_data",
+            staticmethod(fake_loader),
+        )
+
+        signer = create_pkcs12_signer(path, "")
+
+        assert calls == [b"", None]
+        assert isinstance(signer, SimpleSigner)
+
+    def test_signer_reads_file_once(self, tmp_path, monkeypatch):
+        path, _, _ = _create_self_signed_p12(tmp_path)
+        real_read = pkcs12_module._read_bounded
+        calls = 0
+
+        def counting_read(target_path):
+            nonlocal calls
+            calls += 1
+            return real_read(target_path)
+
+        monkeypatch.setattr(pkcs12_module, "_read_bounded", counting_read)
+
+        signer = create_pkcs12_signer(path, DEFAULT_P12_PASSWORD)
+
+        assert isinstance(signer, SimpleSigner)
+        assert calls == 1
 
     def test_signer_wrong_password_raises_password_error(self, tmp_path):
         path, _, _ = _create_self_signed_p12(tmp_path, password="right")  # noqa: S106
