@@ -623,3 +623,139 @@ class TestArchiveTimestampAtomicity:
         assert result == output_path
         assert (output_path.stat().st_mode & 0o777) == 0o640
         assert not list(tmp_path.glob(".*.tmp.*"))
+
+
+class TestArchiveTimestampLocalErrors:
+    """Local filesystem OSErrors propagate and are not retried as TSA failures."""
+
+    @staticmethod
+    def _manager() -> ArchiveTimestampManager:
+        return ArchiveTimestampManager(
+            tsa_urls=["https://tsa1.example.com", "https://tsa2.example.com"],
+            timeout=5,
+        )
+
+    def test_mkstemp_oserror_propagates_and_is_not_treated_as_tsa_failure(
+        self, tmp_path: Path, monkeypatch
+    ):
+        pdf_path = tmp_path / "signed.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4 input")
+        output_path = tmp_path / "signed_lta.pdf"
+        output_path.write_bytes(b"previous timestamped copy")
+        manager = self._manager()
+        attempts: list[int] = []
+
+        def fail_mkstemp(*args, **kwargs):
+            attempts.append(1)
+            raise PermissionError("cannot create temp file")
+
+        monkeypatch.setattr("tempfile.mkstemp", fail_mkstemp)
+        mock_stamper = Mock()
+        with patch(
+            "pdfsigner.core.signer.archive_ts_manager.PdfTimeStamper",
+            return_value=mock_stamper,
+        ):
+            with pytest.raises(PermissionError, match="cannot create temp file"):
+                manager.add_archive_timestamp(pdf_path, output_path)
+
+        assert len(attempts) == 1
+        mock_stamper.timestamp_pdf.assert_not_called()
+        assert output_path.read_bytes() == b"previous timestamped copy"
+        assert not list(tmp_path.glob(".*.tmp.*"))
+
+    def test_local_open_permission_error_propagates_and_cleans_temp(
+        self, tmp_path: Path, monkeypatch
+    ):
+        import builtins
+
+        pdf_path = tmp_path / "signed.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4 input")
+        output_path = tmp_path / "signed_lta.pdf"
+        output_path.write_bytes(b"previous timestamped copy")
+        manager = self._manager()
+        attempts: list[int] = []
+        original_open = builtins.open
+
+        def guarded_open(file, *args, **kwargs):
+            path_name = Path(str(file)).name
+            if ".tmp." in path_name:
+                attempts.append(1)
+                raise PermissionError("Permission denied opening temp output")
+            return original_open(file, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", guarded_open)
+        mock_stamper = Mock()
+        with (
+            patch(
+                "pdfsigner.core.signer.archive_ts_manager.PdfTimeStamper",
+                return_value=mock_stamper,
+            ),
+            patch("pdfsigner.core.signer.archive_ts_manager.IncrementalPdfFileWriter"),
+            patch("pdfsigner.core.signer.archive_ts_manager.PdfFileReader"),
+        ):
+            with pytest.raises(PermissionError, match="Permission denied opening temp output"):
+                manager.add_archive_timestamp(pdf_path, output_path)
+
+        assert len(attempts) == 1
+        mock_stamper.timestamp_pdf.assert_not_called()
+        assert output_path.read_bytes() == b"previous timestamped copy"
+        assert not list(tmp_path.glob(".*.tmp.*"))
+
+    def test_chmod_oserror_propagates_and_cleans_temp(self, tmp_path: Path, monkeypatch):
+        import os
+
+        pdf_path = tmp_path / "signed.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4 input")
+        output_path = tmp_path / "signed_lta.pdf"
+        output_path.write_bytes(b"previous timestamped copy")
+        manager = self._manager()
+        mock_stamper = Mock()
+
+        def fail_chmod(path, mode):
+            raise PermissionError("chmod denied")
+
+        monkeypatch.setattr(os, "chmod", fail_chmod)
+        with (
+            patch(
+                "pdfsigner.core.signer.archive_ts_manager.PdfTimeStamper",
+                return_value=mock_stamper,
+            ),
+            patch("pdfsigner.core.signer.archive_ts_manager.IncrementalPdfFileWriter"),
+            patch("pdfsigner.core.signer.archive_ts_manager.PdfFileReader"),
+        ):
+            with pytest.raises(PermissionError, match="chmod denied"):
+                manager.add_archive_timestamp(pdf_path, output_path)
+
+        assert mock_stamper.timestamp_pdf.call_count == 1
+        assert output_path.read_bytes() == b"previous timestamped copy"
+        assert not list(tmp_path.glob(".*.tmp.*"))
+
+    def test_replace_oserror_propagates_and_cleans_temp(self, tmp_path: Path, monkeypatch):
+        import os
+
+        pdf_path = tmp_path / "signed.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4 input")
+        output_path = tmp_path / "signed_lta.pdf"
+        output_path.write_bytes(b"previous timestamped copy")
+        output_path.chmod(0o640)
+        manager = self._manager()
+        mock_stamper = Mock()
+
+        def fail_replace(src, dst):
+            raise PermissionError("replace denied")
+
+        monkeypatch.setattr(os, "replace", fail_replace)
+        with (
+            patch(
+                "pdfsigner.core.signer.archive_ts_manager.PdfTimeStamper",
+                return_value=mock_stamper,
+            ),
+            patch("pdfsigner.core.signer.archive_ts_manager.IncrementalPdfFileWriter"),
+            patch("pdfsigner.core.signer.archive_ts_manager.PdfFileReader"),
+        ):
+            with pytest.raises(PermissionError, match="replace denied"):
+                manager.add_archive_timestamp(pdf_path, output_path)
+
+        assert mock_stamper.timestamp_pdf.call_count == 1
+        assert output_path.read_bytes() == b"previous timestamped copy"
+        assert not list(tmp_path.glob(".*.tmp.*"))
