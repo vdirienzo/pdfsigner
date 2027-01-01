@@ -22,6 +22,7 @@ from pdfsigner.core.pdf_security import (
     PDFPermissionError,
 )
 from pdfsigner.core.signer.batch_manager import BatchManager
+from pdfsigner.core.signer.multi_signer import MultiSignatureHandler
 from pdfsigner.core.signer.pdf_signer import PDFSigner, SignatureAppearance
 from tests.fixtures.test_certificates import create_basic_pkcs12
 
@@ -452,6 +453,69 @@ def test_sign_already_signed_encrypted_preserves_prior_signature(
         reader.decrypt(USER_PASSWORD)
         field_names = [sig.field_name for sig in reader.embedded_regular_signatures]
     assert field_names == ["Signature1", "Signature2"]
+
+
+def test_multi_signature_handler_reads_encrypted_signed_pdf(
+    tmp_path: Path, p12_signer, monkeypatch
+) -> None:
+    _patch_settings(monkeypatch)
+    input_path = _create_encrypted_pdf(tmp_path / "encrypted.pdf")
+    signed_path = tmp_path / "signed.pdf"
+    result = PDFSigner(signer=p12_signer).sign_pdf(
+        input_path,
+        output_path=signed_path,
+        password=USER_PASSWORD,
+        embed_ltv=False,
+    )
+    assert result.success is True, result.error
+
+    handler = MultiSignatureHandler()
+    existing = handler.get_existing_signatures(signed_path, password=USER_PASSWORD)
+
+    assert len(existing) == 1
+    assert existing[0].field_name == "Signature1"
+    assert existing[0].signer_name
+    assert isinstance(existing[0].is_valid, bool)
+    assert (
+        handler.get_next_signature_field_name(signed_path, password=USER_PASSWORD) == "Signature2"
+    )
+
+    spec, field_name = handler.prepare_for_additional_signature(
+        signed_path,
+        SignatureAppearance(visible=True, page="last"),
+        password=USER_PASSWORD,
+    )
+    assert field_name == "Signature2"
+    assert spec is not None
+    assert spec.sig_field_name == "Signature2"
+
+    with pytest.raises(PDFPasswordRequiredError):
+        handler.get_next_signature_field_name(signed_path)
+
+
+def test_archive_timestamp_warning_only_when_auto_enabled(
+    tmp_path: Path, p12_signer, monkeypatch
+) -> None:
+    _patch_settings(
+        monkeypatch,
+        ltv_enabled=False,
+        archive_ts_enabled=True,
+        archive_ts_auto=False,
+        tsa_url="https://tsa.invalid.example",
+    )
+    input_path = _create_encrypted_pdf(tmp_path / "encrypted.pdf")
+    output_path = tmp_path / "signed.pdf"
+
+    result = PDFSigner(signer=p12_signer).sign_pdf(
+        input_path,
+        output_path=output_path,
+        password=USER_PASSWORD,
+        embed_ltv=False,
+    )
+
+    assert result.success is True, result.error
+    assert result.warnings == []
+    _assert_encrypted_signed(output_path, p12_signer, USER_PASSWORD)
 
 
 def test_ltv_and_archive_timestamp_skipped_with_warnings_on_encrypted(

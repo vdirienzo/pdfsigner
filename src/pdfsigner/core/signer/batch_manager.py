@@ -141,8 +141,9 @@ class BatchManager:
         reason: str | None = None,
         location: str | None = None,
         contact_info: str | None = None,
-        overwrite: bool | None = None,
+        field_name: str | None = None,
         passwords: dict[Path, str] | None = None,
+        overwrite: bool | None = None,
     ) -> BatchResult:
         """
         Signs a batch of PDFs.
@@ -156,10 +157,11 @@ class BatchManager:
             reason: Signature reason (e.g., "I approve this document")
             location: Signature location (e.g., "New York, NY")
             contact_info: Contact information (e.g., "email@company.com")
-            overwrite: Whether to replace existing outputs (None = setting default)
+            field_name: Existing signature field name (reserved for Task 12)
             passwords: Per-file PDF passwords keyed by path. Keys are
                 normalized with ``Path.resolve()``; passwords are never
                 reused across files.
+            overwrite: Whether to replace existing outputs (None = setting default)
 
         Returns:
             Batch result with statistics and details

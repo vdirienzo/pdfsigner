@@ -93,15 +93,19 @@ class ContentAnalyzer:
                 raise PDFPasswordRequiredError(self.pdf_path.name)
         except Exception:
             doc.close()
+            self._password = None
             raise
         self._doc = doc
         logger.debug(f"PDF opened: {self.pdf_path.name} ({len(self._doc)} pages)")
 
     def close(self) -> None:
-        """Close PDF document."""
-        if self._doc:
-            self._doc.close()
+        """Close PDF document and clear any in-memory password."""
+        try:
+            if self._doc:
+                self._doc.close()
+        finally:
             self._doc = None
+            self._password = None
 
     def __enter__(self):
         """Context manager entry."""

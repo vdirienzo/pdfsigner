@@ -469,11 +469,15 @@ class PDFSigner:
                         raise
 
             # Phase 6: Add archive timestamp (PAdES B-LTA) on the temp file
-            if getattr(settings, "archive_ts_enabled", False) and input_is_encrypted:
+            archive_ts_requested = bool(
+                getattr(settings, "archive_ts_enabled", False)
+                and getattr(settings, "archive_ts_auto", False)
+            )
+            if archive_ts_requested and input_is_encrypted:
                 message = "Archive timestamp skipped: encrypted PDF"
                 warnings.append(message)
                 logger.warning(message)
-                if getattr(settings, "archive_ts_auto", False) and not ltv_fail_open:
+                if not ltv_fail_open:
                     raise SigningError(message)
             elif settings.archive_ts_enabled and settings.archive_ts_auto:
                 try:

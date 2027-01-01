@@ -101,7 +101,7 @@ def authenticate_reader(
 
     try:
         encrypted = reader.encrypted
-    except misc.PdfError as exc:
+    except (misc.PdfError, KeyError, ValueError) as exc:
         raise _protected_error(
             f"{subject} cannot be opened: unsupported security handler or "
             f"malformed encryption settings ({exc}); only standard password "
@@ -113,11 +113,11 @@ def authenticate_reader(
 
     try:
         auth_result = reader.decrypt(password or "")
-    except misc.PdfError as exc:
+    except (misc.PdfError, KeyError, ValueError) as exc:
         handler = None
         try:
             handler = getattr(reader, "security_handler", None)
-        except misc.PdfError:
+        except (misc.PdfError, KeyError, ValueError):
             handler = None
 
         if isinstance(handler, PubKeySecurityHandler):

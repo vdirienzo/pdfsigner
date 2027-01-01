@@ -17,6 +17,7 @@ from pyhanko.sign.fields import SigFieldSpec
 from pdfsigner.core.pdf_analyzer.content_analyzer import ContentAnalyzer
 from pdfsigner.core.pdf_security import (
     PDFPasswordRequiredError,
+    authenticate_reader,
     count_regular_signatures,
 )
 from pdfsigner.core.signer.batch_manager import BatchManager
@@ -109,6 +110,7 @@ def test_content_analyzer_authenticates_encrypted_pdf_read_only(tmp_path: Path) 
         assert page_info.height == 792
         assert page_info.text_blocks, "expected decrypted text blocks"
 
+    assert analyzer._password is None
     assert pdf_path.read_bytes() == original
 
 
@@ -210,6 +212,51 @@ def test_ensure_indirect_encrypt_keeps_existing_indirect_reference() -> None:
     assert writer.added is None
 
 
+class _MalformedEncryptionReader:
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+
+    @property
+    def encrypted(self) -> bool:
+        raise self._error
+
+
+@pytest.mark.parametrize("error", [KeyError("/V"), ValueError("bad key length")])
+def test_authenticate_reader_wraps_malformed_encryption_settings(error: Exception) -> None:
+    reader = _MalformedEncryptionReader(error)
+
+    with pytest.raises(PDFProtectedError) as exc_info:
+        authenticate_reader(reader, USER_PASSWORD)  # type: ignore[arg-type]
+
+    assert not isinstance(exc_info.value, PDFCorruptedError)
+    assert "malformed encryption settings" in str(exc_info.value).lower()
+    assert not isinstance(exc_info.value, PDFPasswordRequiredError)
+
+
+@pytest.mark.parametrize("error_type", [KeyError, ValueError])
+def test_authenticate_reader_wraps_decrypt_encryption_dict_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error_type: type[Exception],
+) -> None:
+    pdf_path = _create_encrypted_pdf(tmp_path / "encrypted.pdf")
+    from pyhanko.pdf_utils.reader import PdfFileReader
+
+    with pdf_path.open("rb") as handle:
+        reader = PdfFileReader(handle, strict=False)
+
+        def failing_decrypt(self, password):
+            raise error_type("malformed encryption dictionary")
+
+        monkeypatch.setattr(PdfFileReader, "decrypt", failing_decrypt)
+        with pytest.raises(PDFProtectedError) as exc_info:
+            authenticate_reader(reader, USER_PASSWORD)
+
+    assert not isinstance(exc_info.value, PDFCorruptedError)
+    assert not isinstance(exc_info.value, PDFPasswordRequiredError)
+    assert "malformed encryption settings" in str(exc_info.value).lower()
+
+
 def test_validate_pdf_reports_unsupported_handler_as_protected(tmp_path: Path) -> None:
     writer = PdfFileWriter()
     writer.insert_page(_create_page())
@@ -287,3 +334,10 @@ def test_batch_manager_matches_resolved_per_file_passwords_without_reuse(
     assert result.successful == 2
     assert result.failed == 0
     assert captured == [secret, None]
+
+
+def test_batch_manager_sign_batch_keyword_order_matches_contract() -> None:
+    import inspect
+
+    parameters = list(inspect.signature(BatchManager.sign_batch).parameters)
+    assert parameters[-3:] == ["field_name", "passwords", "overwrite"]
