@@ -8,7 +8,6 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QCheckBox,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -98,23 +97,19 @@ class ConflictDialog(QDialog):
         self.path_list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.path_list.setMaximumHeight(120)
         for path in self.paths:
-            item = QListWidgetItem(path.name)
+            item = QListWidgetItem(str(path))
             item.setToolTip(str(path))
             self.path_list.addItem(item)
         layout.addWidget(self.path_list)
 
-        self.apply_to_all_check = QCheckBox(
-            _("Apply this choice to all conflicting files"),
+        self.apply_to_all_label = QLabel(
+            _("This choice applies to all conflicting files in this batch."),
             self,
         )
-        self.apply_to_all_check.setObjectName("conflictApplyAllCheck")
-        self.apply_to_all_check.setAccessibleName(_("Apply this choice to all conflicting files"))
-        self.apply_to_all_check.setAccessibleDescription(
-            _("Use the same decision for every conflicting file in this batch")
-        )
-        self.apply_to_all_check.setChecked(len(self.paths) > 1)
-        self.apply_to_all_check.setVisible(len(self.paths) > 1)
-        layout.addWidget(self.apply_to_all_check)
+        self.apply_to_all_label.setObjectName("caption")
+        self.apply_to_all_label.setWordWrap(True)
+        self.apply_to_all_label.setVisible(len(self.paths) > 1)
+        layout.addWidget(self.apply_to_all_label)
 
         layout.addStretch(1)
 
@@ -166,10 +161,8 @@ class ConflictDialog(QDialog):
 
     @property
     def apply_to_all(self) -> bool:
-        """True when the choice should be applied to every conflicting file."""
-        if self._choice is ConflictChoice.CANCEL or len(self.paths) <= 1:
-            return False
-        return self.apply_to_all_check.isChecked()
+        """True when the choice applies to every conflicting file in the batch."""
+        return self._choice is not ConflictChoice.CANCEL
 
     def _choose(self, choice: ConflictChoice) -> None:
         self._choice = choice

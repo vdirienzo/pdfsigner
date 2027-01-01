@@ -882,7 +882,7 @@ class MainWindow(QMainWindow):
             conflicts = find_output_conflicts(files, suffix=suffix)
             if conflicts:
                 # The signer takes a single batch-wide overwrite flag, so the
-                # choice confirmed with apply-to-all governs every conflict.
+                # dialog informs the user that its choice covers every conflict.
                 choice, _apply_to_all = ConflictDialog.ask(self, conflicts)
                 if choice is ConflictChoice.CANCEL:
                     self._clear_pending_sign()

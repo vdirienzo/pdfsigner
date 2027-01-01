@@ -593,17 +593,21 @@ class TestMainWindowCertificates:
 
 
 class TestConflictDialog:
-    def test_defaults_apply_all_and_accessible_controls(self, qapp, tmp_path):
+    def test_defaults_batch_note_and_accessible_controls(self, qapp, tmp_path):
         paths = [tmp_path / "a_signed.pdf", tmp_path / "b_signed.pdf"]
         dialog = ConflictDialog(paths=paths)
         try:
             assert dialog.choice is ConflictChoice.SAVE_COPY
             assert dialog.save_copy_button.isDefault() is True
-            assert dialog.apply_to_all_check.isChecked() is True
-            assert dialog.apply_to_all_check.isHidden() is False
+            assert not hasattr(dialog, "apply_to_all_check")
+            assert dialog.apply_to_all_label.isHidden() is False
+            assert dialog.apply_to_all_label.text() == (
+                "This choice applies to all conflicting files in this batch."
+            )
             assert dialog.apply_to_all is True
             assert dialog.path_list.count() == 2
-            assert dialog.path_list.item(0).text() == "a_signed.pdf"
+            assert dialog.path_list.item(0).text() == str(paths[0])
+            assert dialog.path_list.item(1).text() == str(paths[1])
             assert dialog.path_list.item(0).toolTip() == str(paths[0])
             for button in (
                 dialog.save_copy_button,
@@ -622,11 +626,11 @@ class TestConflictDialog:
         finally:
             dialog.deleteLater()
 
-    def test_single_conflict_hides_apply_all_and_cancel_rejects(self, qapp, tmp_path):
+    def test_single_conflict_hides_batch_note_and_cancel_rejects(self, qapp, tmp_path):
         dialog = ConflictDialog(paths=[tmp_path / "only_signed.pdf"])
         try:
-            assert dialog.apply_to_all_check.isHidden() is True
-            assert dialog.apply_to_all is False
+            assert dialog.apply_to_all_label.isHidden() is True
+            assert dialog.apply_to_all is True
             dialog.cancel_button.click()
             assert dialog.choice is ConflictChoice.CANCEL
             assert dialog.apply_to_all is False
@@ -643,6 +647,13 @@ class TestConflictDialog:
 
         monkeypatch.setattr(ConflictDialog, "exec", accept_replace)
         assert ConflictDialog.ask(None, paths) == (ConflictChoice.REPLACE, True)
+
+        def accept_save_copy(self):
+            self._choose(ConflictChoice.SAVE_COPY)
+            return QDialog.DialogCode.Accepted
+
+        monkeypatch.setattr(ConflictDialog, "exec", accept_save_copy)
+        assert ConflictDialog.ask(None, paths) == (ConflictChoice.SAVE_COPY, True)
 
         def reject_dialog(self):
             self.reject()

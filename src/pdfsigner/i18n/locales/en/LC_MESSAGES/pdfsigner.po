@@ -500,11 +500,8 @@ msgstr "Existing files ({})"
 msgid "Files that already exist and would be kept or replaced"
 msgstr "Files that already exist and would be kept or replaced"
 
-msgid "Apply this choice to all conflicting files"
-msgstr "Apply this choice to all conflicting files"
-
-msgid "Use the same decision for every conflicting file in this batch"
-msgstr "Use the same decision for every conflicting file in this batch"
+msgid "This choice applies to all conflicting files in this batch."
+msgstr "This choice applies to all conflicting files in this batch."
 
 msgid "Cancel signing"
 msgstr "Cancel signing"

@@ -501,11 +501,8 @@ msgstr "Vorhandene Dateien ({})"
 msgid "Files that already exist and would be kept or replaced"
 msgstr "Dateien, die bereits existieren und beibehalten oder ersetzt würden"
 
-msgid "Apply this choice to all conflicting files"
-msgstr "Diese Auswahl auf alle betroffenen Dateien anwenden"
-
-msgid "Use the same decision for every conflicting file in this batch"
-msgstr "Dieselbe Entscheidung für jede betroffene Datei in diesem Stapel verwenden"
+msgid "This choice applies to all conflicting files in this batch."
+msgstr "Diese Auswahl gilt für alle betroffenen Dateien in diesem Stapel."
 
 msgid "Cancel signing"
 msgstr "Signieren abbrechen"
