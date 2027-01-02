@@ -321,6 +321,8 @@ class TestAPISigningAppearance:
         import asyncio
         from unittest.mock import Mock
 
+        from pydantic import SecretStr
+
         from pdfsigner.api.schemas.sign import SignRequest
         from pdfsigner.api.services.signing_service import SigningService
         from pdfsigner.core.signer.pdf_signer import SigningResult
@@ -335,10 +337,36 @@ class TestAPISigningAppearance:
             qr_enabled=True,
             qr_position="right",
             signature_template="corporate",
+            tsa_url="",
+            tsa_username=None,
+            tsa_password=None,
+            archive_ts_enabled=False,
+            archive_ts_auto=False,
+            archive_ts_tsa_urls=[],
+        )
+        p12 = tmp_path / "dummy.p12"
+        p12.write_bytes(b"dummy")
+        p12.chmod(0o600)
+        api_settings = SimpleNamespace(
+            signing_backend="pkcs12",
+            pkcs12_path=p12,
+            pkcs12_password=SecretStr("x"),
+            pkcs11_pin=None,
+            pkcs11_pin_file=None,
+            signing_max_concurrency=1,
+            allow_request_pin=False,
         )
         monkeypatch.setattr(
             "pdfsigner.api.services.signing_service.get_settings",
             lambda: settings,
+        )
+        monkeypatch.setattr(
+            "pdfsigner.api.services.signing_service.get_api_settings",
+            lambda: api_settings,
+        )
+        monkeypatch.setattr(
+            "pdfsigner.api.services.signing_service.create_pkcs12_signer",
+            lambda path, password: Mock(),
         )
         service = SigningService()
         captured: list[SignatureAppearance] = []
@@ -365,7 +393,7 @@ class TestAPISigningAppearance:
             input_path.write_bytes(b"%PDF-1.4")
             job_id = service.create_job(input_path.name, input_path, "user")
             try:
-                await service.sign_pdf_background(job_id, request, Mock())
+                await service.sign_pdf_background(job_id, request)
             finally:
                 service._jobs.pop(job_id, None)
 
@@ -424,7 +452,6 @@ def test_render_stamp_image_raw_text_uses_raw_appearance_without_template(
     assert isinstance(image, Image.Image)
     assert image.width == pytest.approx(60 / 25.4 * 300, abs=2)
     assert image.height == pytest.approx(12 / 25.4 * 300, abs=2)
-
 
 def _create_two_page_pdf(path: Path) -> Path:
     import fitz

@@ -7,15 +7,86 @@ Settings can be loaded from:
 3. Defaults defined here
 """
 
+import ipaddress
+import os
+import stat
 import tempfile
 import warnings
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from pdfsigner.core.platform import set_secure_permissions
+
+_LOOPBACK_HOSTNAMES = {"localhost", "localhost.localdomain", "ip6-localhost"}
+
+
+def _is_loopback_host(host: str) -> bool:
+    """Return True when a configured server host is a loopback address/name."""
+    normalized = host.strip().lower()
+    if normalized in _LOOPBACK_HOSTNAMES or normalized.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(normalized.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def _secret_file_validator(value: Path | None) -> Path | None:
+    """Validate a file containing signing secrets is present and mode 0600."""
+    if value is None:
+        return None
+    path = Path(value)
+    if not path.exists():
+        raise ValueError(f"Secret file '{path}' does not exist")
+    if not path.is_file():
+        raise ValueError(f"Secret file '{path}' is not a regular file")
+    if os.name != "nt":
+        mode = stat.S_IMODE(path.stat().st_mode)
+        if mode & 0o077:
+            raise ValueError(
+                f"Secret file '{path}' has insecure permissions {mode:04o}; "
+                "restrict it to owner-only (chmod 600)"
+            )
+    return path
+
+
+def _secret_file_ready(value: Any, *, require_nonempty: bool = False) -> bool:
+    """Return True when a path-like secret file exists, is safe, and usable."""
+    if not value:
+        return False
+    try:
+        path = Path(value)
+        if not path.is_file():
+            return False
+        if require_nonempty and path.stat().st_size <= 0:
+            return False
+        if os.name != "nt" and stat.S_IMODE(path.stat().st_mode) & 0o077:
+            return False
+    except (TypeError, ValueError, OSError):
+        return False
+    return True
+
+
+def signing_status(settings: Any) -> dict[str, Any]:
+    """Return non-secret signing backend status for health/diagnostics."""
+    backend = getattr(settings, "signing_backend", "pkcs11")
+    if not isinstance(backend, str) or backend not in ("pkcs11", "pkcs12"):
+        backend = "pkcs11"
+    configured = False
+    if backend == "pkcs12":
+        path = getattr(settings, "pkcs12_path", None)
+        password = getattr(settings, "pkcs12_password", None)
+        configured = _secret_file_ready(path, require_nonempty=True) and password is not None
+    else:
+        pin = getattr(settings, "pkcs11_pin", None)
+        pin_file = getattr(settings, "pkcs11_pin_file", None)
+        has_pin = bool(pin.get_secret_value()) if isinstance(pin, SecretStr) else bool(pin)
+        has_pin_file = _secret_file_ready(pin_file, require_nonempty=True)
+        configured = has_pin or has_pin_file or bool(getattr(settings, "allow_request_pin", False))
+    return {"backend": backend, "configured": bool(configured)}
 
 
 class APISettings(BaseSettings):
@@ -101,6 +172,50 @@ class APISettings(BaseSettings):
         ge=1,
         le=10000,
         description="Maximum requests per minute per client",
+    )
+
+    # --- Signing Credentials (server-side) ---
+    signing_backend: Literal["pkcs11", "pkcs12"] = Field(
+        default="pkcs11",
+        description="Server-side signing backend (PKCS#11 token/NSS or PKCS#12 file)",
+    )
+    pkcs12_path: Path | None = Field(
+        default=None,
+        description="Path to server-side PKCS#12 (.p12/.pfx) signing bundle (mode 0600)",
+    )
+    pkcs12_password: SecretStr | None = Field(
+        default=None,
+        description="Password for the server-side PKCS#12 bundle (never returned/logged)",
+    )
+    pkcs11_pin: SecretStr | None = Field(
+        default=None,
+        description="PIN for the server-side PKCS#11 token (never returned/logged)",
+    )
+    pkcs11_pin_file: Path | None = Field(
+        default=None,
+        description="Path to a file containing the PKCS#11 token PIN (mode 0600)",
+    )
+    pkcs11_token_label: str | None = Field(
+        default=None,
+        description="PKCS#11 token label to connect to (None = first available token)",
+    )
+    pkcs11_cert_label: str | None = Field(
+        default=None,
+        description="PKCS#11 signing certificate label to select",
+    )
+    pkcs11_cert_id_hex: str | None = Field(
+        default=None,
+        description="PKCS#11 signing certificate ID as hexadecimal bytes",
+    )
+    signing_max_concurrency: int = Field(
+        default=1,
+        ge=1,
+        le=32,
+        description="Maximum concurrent signing jobs",
+    )
+    allow_request_pin: bool = Field(
+        default=False,
+        description="Allow per-request token PIN (opt-in; requires loopback host or TLS)",
     )
 
     # --- Upload Limits ---
@@ -278,6 +393,22 @@ class APISettings(BaseSettings):
         # Don't validate at model creation - will be validated at runtime by validate_tls_config()
         # This allows the settings to be loaded even if files don't exist yet
         return v
+
+    @field_validator("pkcs12_path", "pkcs11_pin_file", mode="after")
+    @classmethod
+    def validate_signing_secret_file(cls, v: Path | None) -> Path | None:
+        """Secret-bearing signing files must exist and be owner-only (0600)."""
+        return _secret_file_validator(v)
+
+    @model_validator(mode="after")
+    def validate_request_pin_transport(self) -> "APISettings":
+        """Per-request PINs are only allowed on loopback or TLS deployments."""
+        if self.allow_request_pin and not self.tls_enabled and not _is_loopback_host(self.host):
+            raise ValueError(
+                "allow_request_pin=True requires a loopback host or TLS enabled "
+                "to protect the PIN in transit"
+            )
+        return self
 
     @field_validator("cors_origins")
     @classmethod

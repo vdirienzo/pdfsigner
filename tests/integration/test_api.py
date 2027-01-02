@@ -19,6 +19,7 @@ import httpx
 import pytest
 from fastapi import status
 from httpx import ASGITransport
+from pydantic import SecretStr
 
 from pdfsigner.api.config import get_api_settings
 from pdfsigner.api.main import app
@@ -38,6 +39,27 @@ def api_settings():
     # Override for testing
     settings.api_keys = ["test-api-key-123"]
     return settings
+
+
+@pytest.fixture(autouse=True)
+def _configure_api_signing(tmp_path, monkeypatch):
+    """Provide configured PKCS#12 settings and avoid parsing dummy P12 files."""
+    p12 = tmp_path / "dummy.p12"
+    p12.write_bytes(b"dummy")
+    p12.chmod(0o600)
+    temp_dir = tmp_path / "api-tmp"
+    temp_dir.mkdir()
+    settings = get_api_settings()
+    monkeypatch.setattr(settings, "signing_backend", "pkcs12")
+    monkeypatch.setattr(settings, "pkcs12_path", p12)
+    monkeypatch.setattr(settings, "pkcs12_password", SecretStr("test"))
+    monkeypatch.setattr(settings, "signing_max_concurrency", 1)
+    monkeypatch.setattr(settings, "allow_request_pin", False)
+    monkeypatch.setattr(settings, "temp_dir", temp_dir)
+    monkeypatch.setattr(
+        "pdfsigner.api.services.signing_service.create_pkcs12_signer",
+        lambda path, password: Mock(),
+    )
 
 
 @pytest.fixture
@@ -101,45 +123,15 @@ def sample_pdf():
 
     Returns PDF bytes that can be used with files parameter.
     """
-    # Minimal valid PDF structure
-    pdf_content = b"""%PDF-1.4
-1 0 obj
-<< /Type /Catalog /Pages 2 0 R >>
-endobj
-2 0 obj
-<< /Type /Pages /Kids [3 0 R] /Count 1 >>
-endobj
-3 0 obj
-<< /Type /Page /Parent 2 0 R /Resources 4 0 R /MediaBox [0 0 612 792] /Contents 5 0 R >>
-endobj
-4 0 obj
-<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>
-endobj
-5 0 obj
-<< /Length 44 >>
-stream
-BT
-/F1 12 Tf
-100 700 Td
-(Test PDF) Tj
-ET
-endstream
-endobj
-xref
-0 6
-0000000000 65535 f
-0000000009 00000 n
-0000000058 00000 n
-0000000115 00000 n
-0000000230 00000 n
-0000000330 00000 n
-trailer
-<< /Size 6 /Root 1 0 R >>
-startxref
-422
-%%EOF
-"""
-    return pdf_content
+    import fitz
+
+    doc = fitz.open()
+    try:
+        page = doc.new_page(width=612, height=792)
+        page.insert_text((72, 72), "Test PDF")
+        return doc.tobytes()
+    finally:
+        doc.close()
 
 
 @pytest.fixture
@@ -492,15 +484,8 @@ async def test_sign_returns_job_id(client, auth_headers, sample_pdf):
     # Arrange
     files = {"file": ("document.pdf", sample_pdf, "application/pdf")}
 
-    # Act - Mock NSS and LTA handlers
-    with (
-        patch("pdfsigner.api.routes.sign.NSSHandler") as mock_nss_class,
-        patch("pdfsigner.api.routes.sign.LTAHandler") as mock_lta_class,
-    ):
-        mock_nss_class.return_value = Mock()
-        mock_lta_class.return_value = None
-
-        response = await client.post("/api/v1/sign/", files=files, headers=auth_headers)
+    # Act
+    response = await client.post("/api/v1/sign/", files=files, headers=auth_headers)
 
     # Assert
     assert response.status_code == status.HTTP_200_OK
@@ -517,21 +502,12 @@ async def test_sign_with_parameters(client, auth_headers, sample_pdf):
     params = {
         "reason": "Approval",
         "location": "New York, NY",
-        "visible_signature": True,
-        "embed_ltv": True,
+        "visible_signature": "true",
+        "embed_ltv": "false",
     }
 
-    # Act - Mock dependencies
-    with (
-        patch("pdfsigner.api.routes.sign.NSSHandler") as mock_nss_class,
-        patch("pdfsigner.api.routes.sign.LTAHandler") as mock_lta_class,
-    ):
-        mock_nss_class.return_value = Mock()
-        mock_lta_class.return_value = None
-
-        response = await client.post(
-            "/api/v1/sign/", files=files, params=params, headers=auth_headers
-        )
+    # Act
+    response = await client.post("/api/v1/sign/", files=files, data=params, headers=auth_headers)
 
     # Assert
     assert response.status_code == status.HTTP_200_OK
@@ -544,15 +520,8 @@ async def test_sign_invalid_file_type(client, auth_headers):
     # Arrange
     files = {"file": ("document.txt", b"Not a PDF", "text/plain")}
 
-    # Act - Mock handlers even though validation should fail before they're used
-    with (
-        patch("pdfsigner.api.routes.sign.NSSHandler") as mock_nss_class,
-        patch("pdfsigner.api.routes.sign.LTAHandler") as mock_lta_class,
-    ):
-        mock_nss_class.return_value = Mock()
-        mock_lta_class.return_value = None
-
-        response = await client.post("/api/v1/sign/", files=files, headers=auth_headers)
+    # Act
+    response = await client.post("/api/v1/sign/", files=files, headers=auth_headers)
 
     # Assert
     assert response.status_code == status.HTTP_400_BAD_REQUEST
@@ -563,15 +532,8 @@ async def test_sign_no_filename(client, auth_headers):
     # Arrange
     files = {"file": ("", b"%PDF-1.4", "application/pdf")}
 
-    # Act - Mock handlers
-    with (
-        patch("pdfsigner.api.routes.sign.NSSHandler") as mock_nss_class,
-        patch("pdfsigner.api.routes.sign.LTAHandler") as mock_lta_class,
-    ):
-        mock_nss_class.return_value = Mock()
-        mock_lta_class.return_value = None
-
-        response = await client.post("/api/v1/sign/", files=files, headers=auth_headers)
+    # Act
+    response = await client.post("/api/v1/sign/", files=files, headers=auth_headers)
 
     # Assert - FastAPI validates file before business logic
     assert response.status_code in [
@@ -586,15 +548,8 @@ async def test_sign_file_too_large(client, auth_headers, api_settings):
     large_content = b"x" * (api_settings.max_upload_size_mb * 1024 * 1024 + 1)
     files = {"file": ("large.pdf", large_content, "application/pdf")}
 
-    # Act - Mock handlers
-    with (
-        patch("pdfsigner.api.routes.sign.NSSHandler") as mock_nss_class,
-        patch("pdfsigner.api.routes.sign.LTAHandler") as mock_lta_class,
-    ):
-        mock_nss_class.return_value = Mock()
-        mock_lta_class.return_value = None
-
-        response = await client.post("/api/v1/sign/", files=files, headers=auth_headers)
+    # Act
+    response = await client.post("/api/v1/sign/", files=files, headers=auth_headers)
 
     # Assert
     assert response.status_code == status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
@@ -617,18 +572,11 @@ async def test_get_sign_status_success(client, auth_headers, sample_pdf):
     # Arrange - Create a job first
     files = {"file": ("document.pdf", sample_pdf, "application/pdf")}
 
-    with (
-        patch("pdfsigner.api.routes.sign.NSSHandler") as mock_nss_class,
-        patch("pdfsigner.api.routes.sign.LTAHandler") as mock_lta_class,
-    ):
-        mock_nss_class.return_value = Mock()
-        mock_lta_class.return_value = None
+    create_response = await client.post("/api/v1/sign/", files=files, headers=auth_headers)
+    job_id = create_response.json()["job_id"]
 
-        create_response = await client.post("/api/v1/sign/", files=files, headers=auth_headers)
-        job_id = create_response.json()["job_id"]
-
-        # Act
-        status_response = await client.get(f"/api/v1/sign/{job_id}/status", headers=auth_headers)
+    # Act
+    status_response = await client.get(f"/api/v1/sign/{job_id}/status", headers=auth_headers)
 
     # Assert
     assert status_response.status_code == status.HTTP_200_OK
@@ -655,20 +603,11 @@ async def test_download_signed_pdf_not_completed(client, auth_headers, sample_pd
     # Arrange - Create a job
     files = {"file": ("document.pdf", sample_pdf, "application/pdf")}
 
-    with (
-        patch("pdfsigner.api.routes.sign.NSSHandler") as mock_nss_class,
-        patch("pdfsigner.api.routes.sign.LTAHandler") as mock_lta_class,
-    ):
-        mock_nss_class.return_value = Mock()
-        mock_lta_class.return_value = None
+    create_response = await client.post("/api/v1/sign/", files=files, headers=auth_headers)
+    job_id = create_response.json()["job_id"]
 
-        create_response = await client.post("/api/v1/sign/", files=files, headers=auth_headers)
-        job_id = create_response.json()["job_id"]
-
-        # Act - Try to download immediately (job is pending)
-        download_response = await client.get(
-            f"/api/v1/sign/{job_id}/download", headers=auth_headers
-        )
+    # Act - Try to download immediately (job is not completed)
+    download_response = await client.get(f"/api/v1/sign/{job_id}/download", headers=auth_headers)
 
     # Assert
     assert download_response.status_code == status.HTTP_400_BAD_REQUEST
@@ -985,7 +924,6 @@ async def test_signing_service_generate_output_path_uses_suffix_and_collisions(
 
 async def test_signing_service_background_forces_overwrite_false(tmp_path: Path, monkeypatch):
     from types import SimpleNamespace
-    from unittest.mock import Mock
 
     from pdfsigner.api.schemas.sign import SignRequest
     from pdfsigner.api.services.signing_service import SigningService
@@ -1016,7 +954,7 @@ async def test_signing_service_background_forces_overwrite_false(tmp_path: Path,
     monkeypatch.setattr("pdfsigner.api.services.signing_service.PDFSigner", FakePDFSigner)
 
     try:
-        await service.sign_pdf_background(job_id, SignRequest(), Mock())
+        await service.sign_pdf_background(job_id, SignRequest())
     finally:
         service._jobs.pop(job_id, None)
 
@@ -1116,7 +1054,6 @@ async def test_signing_service_background_verifies_output_and_reports_fields(
 ):
     import asyncio
     from types import SimpleNamespace
-    from unittest.mock import Mock
 
     from pdfsigner.api.schemas.sign import SignRequest
     from pdfsigner.api.services.signing_service import SigningService
@@ -1150,7 +1087,7 @@ async def test_signing_service_background_verifies_output_and_reports_fields(
 
     monkeypatch.setattr("pdfsigner.api.services.signing_service.PDFSigner", FakePDFSigner)
     try:
-        await service.sign_pdf_background(job_id, SignRequest(), Mock())
+        await service.sign_pdf_background(job_id, SignRequest())
         job = service.get_job(job_id)
     finally:
         service._jobs.pop(job_id, None)
@@ -1171,7 +1108,6 @@ async def test_signing_service_failed_verification_marks_job_failed_and_deletes_
     tmp_path: Path, monkeypatch, sample_pdf
 ):
     from types import SimpleNamespace
-    from unittest.mock import Mock
 
     from pdfsigner.api.schemas.sign import SignRequest
     from pdfsigner.api.services.signing_service import SigningService
@@ -1203,7 +1139,7 @@ async def test_signing_service_failed_verification_marks_job_failed_and_deletes_
 
     monkeypatch.setattr("pdfsigner.api.services.signing_service.PDFSigner", FakePDFSigner)
     try:
-        await service.sign_pdf_background(job_id, SignRequest(), Mock())
+        await service.sign_pdf_background(job_id, SignRequest())
         job = service.get_job(job_id)
     finally:
         service._jobs.pop(job_id, None)
@@ -1225,7 +1161,6 @@ async def test_sign_status_exposes_warnings_error_code_verified_and_failed_downl
     client, auth_headers, tmp_path, monkeypatch
 ):
     from types import SimpleNamespace
-    from unittest.mock import Mock
 
     import fitz
 
@@ -1268,7 +1203,7 @@ async def test_sign_status_exposes_warnings_error_code_verified_and_failed_downl
 
     monkeypatch.setattr("pdfsigner.api.services.signing_service.PDFSigner", UnsignedPDFSigner)
     try:
-        await service.sign_pdf_background(job_id, SignRequest(), Mock())
+        await service.sign_pdf_background(job_id, SignRequest())
         status_response = await client.get(f"/api/v1/sign/{job_id}/status", headers=auth_headers)
         download_response = await client.get(
             f"/api/v1/sign/{job_id}/download", headers=auth_headers
@@ -1296,7 +1231,6 @@ async def test_signing_service_reuses_result_verification_without_rerun(
     tmp_path: Path, monkeypatch
 ):
     from types import SimpleNamespace
-    from unittest.mock import Mock
 
     from pdfsigner.api.schemas.sign import SignRequest
     from pdfsigner.api.services.signing_service import SigningService
@@ -1350,7 +1284,7 @@ async def test_signing_service_reuses_result_verification_without_rerun(
 
     monkeypatch.setattr("pdfsigner.api.services.signing_service.PDFSigner", VerifiedPDFSigner)
     try:
-        await service.sign_pdf_background(job_id, SignRequest(), Mock())
+        await service.sign_pdf_background(job_id, SignRequest())
         job = service.get_job(job_id)
     finally:
         service._jobs.pop(job_id, None)

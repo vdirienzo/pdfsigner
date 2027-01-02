@@ -55,16 +55,17 @@ from pdfsigner.core.token.nss_handler import NSSHandler
 from pdfsigner.core.validator import post_sign as _post_sign_module
 from pdfsigner.core.validator.post_sign import (
     VERIFICATION_SKIP_DISABLED,
-    VERIFICATION_SKIP_ENCRYPTED,
     SignedOutputVerification,
     verify_signed_output,
 )
 from pdfsigner.core.validator.validator_types import PAdESLevel, SignatureStatus
 from pdfsigner.exceptions import (
+    CertificateError,
     ConfigurationError,
     PDFCorruptedError,
     PDFProtectedError,
     SigningError,
+    TimestampError,
 )
 from pdfsigner.i18n import _
 
@@ -92,6 +93,31 @@ def _is_timestamp_request_error(exc: BaseException) -> bool:
         seen.add(id(current))
         current = current.__cause__ or current.__context__
     return False
+
+
+def _classify_signing_error(
+    exc: BaseException,
+    timestamp_monitor: "_TimestampFailureMonitor | None" = None,
+) -> str:
+    """Map a PDFSigner failure to a stable machine-readable error code."""
+    if (
+        isinstance(exc, _SignatureTimestampError)
+        or (timestamp_monitor is not None and timestamp_monitor.failure is not None)
+        or _is_timestamp_request_error(exc)
+    ):
+        return "tsa_failed"
+    if isinstance(exc, CertificateError):
+        return "signing_credentials_invalid"
+    if isinstance(exc, (PDFCorruptedError, PDFProtectedError)):
+        return "pdf_error"
+    if isinstance(exc, TimestampError):
+        return "tsa_failed"
+    message = str(exc).lower()
+    if "timestamp" in message or "tsa" in message:
+        return "tsa_failed"
+    if "password" in message or "encrypt" in message:
+        return "pdf_error"
+    return "signing_failed"
 
 
 class _TimestampFailureMonitor:
@@ -181,6 +207,7 @@ class SigningResult:
     input_path: Path
     output_path: Path | None
     error: str | None = None
+    error_code: str | None = None
     signed_at: datetime | None = None
     warnings: list[str] = field(default_factory=list)
     verification: SignedOutputVerification | None = None
@@ -535,7 +562,6 @@ class PDFSigner:
         pdf_path: Path,
         field_name: str | None,
         password: str | None,
-        input_is_encrypted: bool,
         settings: Any,
         warnings: list[str],
     ) -> tuple[SignedOutputVerification | None, PAdESLevel | None, str | None]:
@@ -549,18 +575,6 @@ class PDFSigner:
                 _("Verification skipped: automatic post-sign verification is disabled"),
             )
             return None, None, VERIFICATION_SKIP_DISABLED
-        if input_is_encrypted:
-            reason = _("Verification skipped: encrypted PDF")
-            _append_warning(warnings, reason)
-            return (
-                self._skipped_verification(
-                    field_name,
-                    reason,
-                    VERIFICATION_SKIP_ENCRYPTED,
-                ),
-                None,
-                VERIFICATION_SKIP_ENCRYPTED,
-            )
 
         try:
             verifier = verify_signed_output
@@ -693,6 +707,7 @@ class PDFSigner:
         auto_output = not explicit_output
         warnings: list[str] = []
         applied_visual_stamps = 0
+        timestamp_monitor: _TimestampFailureMonitor | None = None
         if not tsa_configured:
             _append_warning(
                 warnings,
@@ -944,7 +959,6 @@ class PDFSigner:
                 pdf_path=target_path,
                 field_name=resolved_field_name,
                 password=password,
-                input_is_encrypted=input_is_encrypted,
                 settings=settings,
                 warnings=warnings,
             )
@@ -971,12 +985,18 @@ class PDFSigner:
                 input_path=input_path,
                 output_path=None,
                 error=str(e),
+                error_code=_classify_signing_error(e, timestamp_monitor),
                 warnings=warnings,
             )
         except Exception as e:
-            import traceback
-
-            logger.error(f"Error signing PDF: {e}\n{traceback.format_exc()}")
+            safe_message = str(e)
+            secret_candidates = [password]
+            handler_config = getattr(effective_lta_handler, "tsa_config", None)
+            secret_candidates.append(getattr(handler_config, "password", None))
+            for secret in secret_candidates:
+                if secret:
+                    safe_message = safe_message.replace(str(secret), "[REDACTED]")
+            logger.error(f"Error signing PDF: {type(e).__name__}: {safe_message}")
 
             self._log_signing_failure(input_path, e, signer=signer, signer_name=signer_name)
 
@@ -984,7 +1004,8 @@ class PDFSigner:
                 success=False,
                 input_path=input_path,
                 output_path=None,
-                error=str(e),
+                error=safe_message,
+                error_code=_classify_signing_error(e, timestamp_monitor),
                 warnings=warnings,
             )
         finally:

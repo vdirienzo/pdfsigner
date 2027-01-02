@@ -27,6 +27,8 @@ from pdfsigner.core.signer.signing_pipeline import (
     extract_cert_chain,
     is_certificate_chain_complete,
 )
+from pdfsigner.core.validator.post_sign import verify_signed_output
+from pdfsigner.core.validator.validator_types import PAdESLevel
 from pdfsigner.exceptions import ConfigurationError
 from tests.fixtures.test_certificates import (
     DEFAULT_P12_PASSWORD,
@@ -483,6 +485,7 @@ class TestSigningWarningsAndArchiveOverrides:
         assert result.success is False
         assert result.output_path is None
         assert not output_path.exists()
+        assert result.error_code == "tsa_failed"
         assert "timestamp" in (result.error or "").lower()
         assert any(
             "signature timestamp (tsa) failed" in warning.lower() for warning in result.warnings
@@ -694,6 +697,7 @@ class TestSigningWarningsAndArchiveOverrides:
         assert result.success is False
         assert result.output_path is None
         assert not output_path.exists()
+        assert result.error_code == "tsa_failed"
         assert "signature timestamp" in (result.error or "").lower()
         assert "cannot initialize tsa client" in (result.error or "").lower()
         assert any(
@@ -826,9 +830,7 @@ class TestPostSignAutoVerification:
             for warning in result.warnings
         )
 
-    def test_encrypted_pdf_skips_verification_with_warning(
-        self, tmp_path: Path, p12_signer, monkeypatch
-    ):
+    def test_encrypted_pdf_is_verified_with_password(self, tmp_path: Path, p12_signer, monkeypatch):
         import fitz
 
         _patch_settings(monkeypatch)
@@ -845,11 +847,20 @@ class TestPostSignAutoVerification:
             )
         finally:
             doc.close()
+        captured: dict[str, object] = {}
+
+        def spy_verify(pdf_path, *, signature_field=None, policy=None, password=None):
+            captured["password"] = password
+            return verify_signed_output(
+                pdf_path,
+                signature_field=signature_field,
+                policy=policy,
+                password=password,
+            )
+
         monkeypatch.setattr(
             "pdfsigner.core.signer.pdf_signer.verify_signed_output",
-            lambda *args, **kwargs: (_ for _ in ()).throw(
-                AssertionError("encrypted verification is skipped until password support")
-            ),
+            spy_verify,
         )
         output_path = tmp_path / "encrypted_signed.pdf"
 
@@ -862,12 +873,18 @@ class TestPostSignAutoVerification:
 
         assert result.success is True, result.error
         assert output_path.exists()
+        assert captured["password"] == PDF_SECRET
         assert result.verification is not None
-        assert result.verification.checked is False
-        assert result.verification.valid is False
-        assert result.pades_level is None
-        assert result.verification_skipped_reason == "encrypted_pdf"
-        assert "Verification skipped: encrypted PDF" in result.warnings
+        assert result.verification.checked is True
+        assert result.verification.valid is True
+        assert result.verification.trusted is False
+        assert result.pades_level == PAdESLevel.B_B
+        assert result.verification_skipped_reason is None
+        assert not any("Verification skipped" in warning for warning in result.warnings)
+        assert any(
+            "untrusted" in warning.lower() or "not trusted" in warning.lower()
+            for warning in result.warnings
+        )
 
     def test_verification_receives_password_and_resolved_field(
         self, sample_pdf: Path, p12_signer, tmp_path: Path, monkeypatch
