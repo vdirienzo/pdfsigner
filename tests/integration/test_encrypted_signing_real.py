@@ -120,10 +120,16 @@ def _create_fitz_encrypted_pdf(
     owner_password: str = OWNER_PASSWORD,
     user_password: str = USER_PASSWORD,
     text: str = "Encrypted document content",
+    pages: int = 1,
+    rotations: list[int | None] | None = None,
 ) -> Path:
     doc = fitz.open()
-    page = doc.new_page(width=612, height=792)
-    page.insert_text((72, 72), text)
+    for index in range(pages):
+        page = doc.new_page(width=612, height=792)
+        page.insert_text((72, 72), f"{text} {index + 1}")
+        rotation = rotations[index] if rotations else 0
+        if rotation:
+            page.set_rotation(rotation)
     doc.save(
         str(path),
         encryption=fitz.PDF_ENCRYPT_AES_256,
@@ -417,6 +423,50 @@ def test_sign_pymupdf_direct_encrypt_preserves_encryption_and_content(
         assert "Sensitive encrypted content" in doc[0].get_text()
 
 
+def test_sign_multipage_pymupdf_direct_encrypt_preserves_encryption_and_stamps(
+    tmp_path: Path, p12_signer, monkeypatch
+) -> None:
+    _patch_settings(monkeypatch)
+    input_path = _create_fitz_encrypted_pdf(
+        tmp_path / "fitz_encrypted_multipage.pdf",
+        text="Sensitive encrypted content",
+        pages=3,
+        rotations=[0, 90, 180],
+    )
+    original = input_path.read_bytes()
+    with input_path.open("rb") as handle:
+        raw_reader = PdfFileReader(handle, strict=False)
+        raw_encrypt = raw_reader.trailer.raw_get("/Encrypt")
+    assert isinstance(raw_encrypt, generic.DictionaryObject)
+    assert not isinstance(raw_encrypt, IndirectObject)
+    input_flags = _auth_flags(input_path, USER_PASSWORD)
+    output_path = tmp_path / "signed.pdf"
+
+    result = PDFSigner(signer=p12_signer).sign_pdf(
+        input_path,
+        output_path=output_path,
+        appearance=SignatureAppearance(visible=True, page="all"),
+        password=USER_PASSWORD,
+        embed_ltv=False,
+    )
+
+    assert result.success is True, result.error
+    assert any("visual-only" in warning.lower() for warning in result.warnings)
+    assert input_path.read_bytes() == original
+    assert output_path.read_bytes().startswith(original)
+    _assert_encrypted_signed(output_path, p12_signer, USER_PASSWORD)
+    assert _auth_flags(output_path, USER_PASSWORD) == input_flags
+    owner_status, _flags = _auth_flags(output_path, OWNER_PASSWORD)
+    assert owner_status is AuthStatus.OWNER
+    with fitz.open(output_path) as doc:
+        assert doc.needs_pass
+        assert doc.authenticate(USER_PASSWORD)
+        assert doc.page_count == 3
+        assert doc[1].get_image_info()
+        assert doc[2].get_image_info()
+    _assert_no_temp_outputs(tmp_path)
+
+
 def test_sign_already_signed_encrypted_preserves_prior_signature(
     tmp_path: Path, p12_signer, monkeypatch
 ) -> None:
@@ -588,7 +638,7 @@ def test_ltv_skip_respects_fail_closed_on_encrypted(
     _assert_no_temp_outputs(tmp_path)
 
 
-def test_multipage_visual_stamps_rejected_for_encrypted_pdf(
+def test_multipage_visual_stamps_succeed_for_encrypted_pdf(
     tmp_path: Path, p12_signer, monkeypatch
 ) -> None:
     _patch_settings(monkeypatch)
@@ -597,6 +647,7 @@ def test_multipage_visual_stamps_rejected_for_encrypted_pdf(
         rotations=[0, 90],
     )
     original = input_path.read_bytes()
+    input_flags = _auth_flags(input_path, USER_PASSWORD)
     output_path = tmp_path / "signed.pdf"
     appearance = SignatureAppearance(visible=True, page="all")
 
@@ -608,14 +659,20 @@ def test_multipage_visual_stamps_rejected_for_encrypted_pdf(
         embed_ltv=False,
     )
 
-    assert result.success is False
-    assert result.output_path is None
-    error = (result.error or "").lower()
-    assert "encrypted" in error
-    assert "multi-page" in error
-    assert not output_path.exists()
-    assert not (tmp_path / "two_pages_signed.pdf").exists()
+    assert result.success is True, result.error
+    assert result.output_path == output_path
+    assert any("visual-only" in warning.lower() for warning in result.warnings)
     assert input_path.read_bytes() == original
+    assert output_path.read_bytes().startswith(original)
+    _assert_encrypted_signed(output_path, p12_signer, USER_PASSWORD)
+    assert _auth_flags(output_path, USER_PASSWORD) == input_flags
+    owner_status, _owner_flags = _auth_flags(output_path, OWNER_PASSWORD)
+    assert owner_status is AuthStatus.OWNER
+    with fitz.open(output_path) as doc:
+        assert doc.needs_pass
+        assert doc.authenticate(USER_PASSWORD)
+        assert doc.page_count == 2
+        assert doc[1].get_images()
     _assert_no_temp_outputs(tmp_path)
 
 

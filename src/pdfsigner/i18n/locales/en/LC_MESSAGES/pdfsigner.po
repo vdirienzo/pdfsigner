@@ -945,3 +945,9 @@ msgstr "This PDF is encrypted. A password is required to validate its signatures
 
 msgid "File: {} (encrypted)"
 msgstr "File: {} (encrypted)"
+
+msgid "One digital signature is applied; stamps on other pages are visual-only copies."
+msgstr "One digital signature is applied; stamps on other pages are visual-only copies."
+
+msgid "Multi-page signing notice"
+msgstr "Multi-page signing notice"

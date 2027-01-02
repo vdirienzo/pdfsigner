@@ -24,7 +24,38 @@ from pdfsigner.core.signer.signature_field import (
     create_signature_field_specs,
     create_signature_field_with_stamps,
 )
-from pdfsigner.core.signer.stamp_builder import add_visual_stamps_to_pdf
+
+
+def _apply_incremental_test_stamp(
+    input_path: Path,
+    output_path: Path,
+    stamp_positions: list[StampPosition],
+    stamp_image: Image.Image,
+) -> None:
+    from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
+
+    from pdfsigner.core.signer import signing_pipeline
+
+    appearance = SignatureAppearance(visible=True, template="", page="all")
+    with input_path.open("rb") as stream:
+        writer = IncrementalPdfFileWriter(stream, strict=False)
+        with patch.object(
+            signing_pipeline,
+            "render_stamp_image",
+            return_value=stamp_image,
+        ):
+            signing_pipeline._apply_incremental_visual_stamps(
+                writer,
+                writer.prev,
+                stamp_positions,
+                appearance,
+                input_path,
+                "Test Signer",
+                "Test Org",
+                "test-template",
+            )
+        with output_path.open("wb") as output:
+            writer.write(output)
 
 
 def _expected_pdf_box(
@@ -398,7 +429,12 @@ def test_add_visual_stamps_rotated_cropbox_lands_in_expected_display_rect(
     stamp_image.save(stamp_png)
     output_path = tmp_path / f"stamped_{rotation}.pdf"
 
-    add_visual_stamps_to_pdf(input_path, output_path, [stamp_position], stamp_png)
+    _apply_incremental_test_stamp(
+        input_path,
+        output_path,
+        [stamp_position],
+        stamp_image,
+    )
 
     with fitz.open(output_path) as output_doc:
         output_page = output_doc[0]
@@ -476,7 +512,12 @@ def test_add_visual_stamps_aspect_mismatch_contains_bottom_left(
     stamp_image.save(stamp_png)
     output_path = tmp_path / f"visual_aspect_out_{rotation}.pdf"
 
-    add_visual_stamps_to_pdf(input_path, output_path, [stamp_position], stamp_png)
+    _apply_incremental_test_stamp(
+        input_path,
+        output_path,
+        [stamp_position],
+        stamp_image,
+    )
 
     with fitz.open(output_path) as output_doc:
         pixmap = output_doc[0].get_pixmap(alpha=False)

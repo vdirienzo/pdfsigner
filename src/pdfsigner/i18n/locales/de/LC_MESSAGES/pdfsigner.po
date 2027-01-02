@@ -946,3 +946,9 @@ msgstr "Dieses PDF ist verschlüsselt. Zur Validierung der Signaturen ist ein Pa
 
 msgid "File: {} (encrypted)"
 msgstr "Datei: {} (verschlüsselt)"
+
+msgid "One digital signature is applied; stamps on other pages are visual-only copies."
+msgstr "Es wird eine einzige digitale Signatur angewendet; die Stempel auf den anderen Seiten sind reine visuelle Kopien."
+
+msgid "Multi-page signing notice"
+msgstr "Hinweis zur mehrseitigen Signatur"

@@ -1094,3 +1094,9 @@ msgstr "Este PDF está cifrado. Se requiere una contraseña para validar sus fir
 
 msgid "File: {} (encrypted)"
 msgstr "Archivo: {} (cifrado)"
+
+msgid "One digital signature is applied; stamps on other pages are visual-only copies."
+msgstr "Se aplica una única firma digital; los sellos de las demás páginas son copias solo visuales."
+
+msgid "Multi-page signing notice"
+msgstr "Aviso de firma multipágina"

@@ -54,6 +54,21 @@ def format_position_readout(position: CustomPosition) -> str:
     )
 
 
+def multipage_visual_copy_warning(page_spec: str, total_pages: int) -> str | None:
+    """Return the visual-copy notice when the selection covers several pages."""
+    if total_pages <= 1:
+        return None
+    try:
+        from pdfsigner.core.signer.signature_field import get_pages_to_sign
+
+        pages = get_pages_to_sign(total_pages, page_spec)
+    except Exception:
+        return None
+    if len(pages) <= 1:
+        return None
+    return _("One digital signature is applied; stamps on other pages are visual-only copies.")
+
+
 def format_preview_error(error: PdfPreviewError) -> str:
     """Translate a typed preview failure into a localized inline message."""
     kind = getattr(error, "kind", "")
@@ -332,6 +347,16 @@ class PositionPreviewDialog(QDialog):
         )
         info_layout.addWidget(self.readout_label, 0, Qt.AlignmentFlag.AlignLeft)
 
+        self.visual_copy_warning = QLabel(footer)
+        self.visual_copy_warning.setObjectName("caption")
+        self.visual_copy_warning.setWordWrap(True)
+        self.visual_copy_warning.setVisible(False)
+        self.visual_copy_warning.setAccessibleName(_("Multi-page signing notice"))
+        self.visual_copy_warning.setAccessibleDescription(
+            _("One digital signature is applied; stamps on other pages are visual-only copies.")
+        )
+        info_layout.addWidget(self.visual_copy_warning)
+
         self.hint_label = QLabel(
             _("Click or drag the stamp. Arrow keys nudge 1 mm (Shift: 10 mm)."),
             footer,
@@ -391,6 +416,9 @@ class PositionPreviewDialog(QDialog):
         else:
             clamped_index = 0
         self._page_index = clamped_index
+        warning = multipage_visual_copy_warning(self._page_spec, self._total_pages)
+        self.visual_copy_warning.setText(warning or "")
+        self.visual_copy_warning.setVisible(bool(warning))
         self._update_page_label()
         self._update_navigation()
         self._load_page(clamped_index)

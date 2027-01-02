@@ -913,6 +913,145 @@ class TestPostSignAutoVerification:
         assert captured["password"] == PDF_SECRET
 
 
+def test_incremental_visual_stamps_apply_once_per_page_on_same_writer(monkeypatch):
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from pdfsigner.core.signer import signing_pipeline
+
+    render_calls: list[object] = []
+    style_rotations: list[int] = []
+    applied: list[dict[str, object]] = []
+
+    def fake_render_stamp_image(*args, **kwargs):
+        render_calls.append((args, kwargs))
+        return Image.new("RGB", (100, 50), "white")
+
+    class FakeStamp:
+        def __init__(self, writer, box, text_params):
+            self.writer = writer
+            self.box = box
+            self.text_params = text_params
+
+        def apply(self, page_index, x, y):
+            applied.append(
+                {
+                    "page": page_index,
+                    "x": x,
+                    "y": y,
+                    "width": self.box.width,
+                    "height": self.box.height,
+                }
+            )
+            self.writer.add_stream_to_page(page_index, object())
+
+    class FakeStyle:
+        def __init__(self, rotation):
+            self.rotation = rotation
+
+        def create_stamp(self, writer, box, text_params):
+            return FakeStamp(writer, box, text_params)
+
+    def fake_build_style(image, page_rotation=0, **kwargs):
+        style_rotations.append(page_rotation)
+        return FakeStyle(page_rotation)
+
+    class FakeWriter:
+        def __init__(self):
+            self.stream_pages: list[int] = []
+
+        def add_stream_to_page(self, page_index, stream_ref, resources=None, prepend=False):
+            self.stream_pages.append(page_index)
+
+    class FakeReader:
+        root = {"/Pages": {"/Count": 3}}
+
+    monkeypatch.setattr(signing_pipeline, "render_stamp_image", fake_render_stamp_image)
+    monkeypatch.setattr(signing_pipeline, "build_image_stamp_style", fake_build_style)
+    rotations = {1: 90, 2: 270}
+    monkeypatch.setattr(
+        signing_pipeline,
+        "get_page_rotation",
+        lambda reader, page_index: rotations.get(page_index, 0),
+    )
+
+    writer = FakeWriter()
+    positions = [
+        SimpleNamespace(page=1, x=10, y=20, width=100, height=50),
+        SimpleNamespace(page=2, x=30, y=40, width=120, height=60),
+        SimpleNamespace(page=1, x=50, y=60, width=100, height=50),
+    ]
+    applied_count = signing_pipeline._apply_incremental_visual_stamps(
+        writer,
+        FakeReader(),
+        positions,
+        SimpleNamespace(visible=True),
+        Path("input.pdf"),
+        "Signer",
+        "Org",
+        None,
+    )
+
+    assert applied_count == 2
+    assert len(render_calls) == 1
+    assert style_rotations == [90, 270]
+    assert writer.stream_pages == [1, 2]
+    assert applied == [
+        {"page": 1, "x": 10.0, "y": 20.0, "width": 100.0, "height": 50.0},
+        {"page": 2, "x": 30.0, "y": 40.0, "width": 120.0, "height": 60.0},
+    ]
+
+
+def test_incremental_visual_stamps_skip_invisible_and_excluded_pages(monkeypatch):
+    from types import SimpleNamespace
+
+    from pdfsigner.core.signer import signing_pipeline
+
+    def forbidden_render(*args, **kwargs):
+        raise AssertionError("invisible appearance must not render a stamp")
+
+    monkeypatch.setattr(signing_pipeline, "render_stamp_image", forbidden_render)
+
+    assert (
+        signing_pipeline._apply_incremental_visual_stamps(
+            object(),
+            object(),
+            [SimpleNamespace(page=1, x=0, y=0, width=10, height=10)],
+            SimpleNamespace(visible=False),
+            Path("input.pdf"),
+            None,
+            None,
+            None,
+        )
+        == 0
+    )
+
+    monkeypatch.setattr(
+        signing_pipeline,
+        "render_stamp_image",
+        lambda *args, **kwargs: __import__("PIL.Image", fromlist=["Image"]).new(
+            "RGB", (10, 10), "white"
+        ),
+    )
+    monkeypatch.setattr(signing_pipeline, "build_image_stamp_style", lambda *a, **k: None)
+
+    assert (
+        signing_pipeline._apply_incremental_visual_stamps(
+            object(),
+            object(),
+            [SimpleNamespace(page=0, x=0, y=0, width=10, height=10)],
+            SimpleNamespace(visible=True),
+            Path("input.pdf"),
+            None,
+            None,
+            None,
+            excluded_pages={0},
+        )
+        == 0
+    )
+
+
 def test_auto_verification_performs_no_nss_or_pkcs11_calls(
     sample_pdf: Path, p12_signer, tmp_path: Path, monkeypatch
 ):

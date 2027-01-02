@@ -24,6 +24,7 @@ from pdfsigner.gui.dialogs.position_preview_dialog import (
     format_position_readout,
     format_preview_error,
     format_scope_label,
+    multipage_visual_copy_warning,
     qimage_from_pil,
     render_template_qimage,
 )
@@ -202,6 +203,18 @@ class TestHelpers:
         readout = format_position_readout(CustomPosition(0.25, 0.5))
         assert "25%" in readout
         assert "50%" in readout
+
+    def test_multipage_visual_copy_warning_only_for_multi_page_selection(self):
+        assert multipage_visual_copy_warning("all", 1) is None
+        assert multipage_visual_copy_warning("last", 3) is None
+        assert multipage_visual_copy_warning("2", 3) is None
+        all_pages = multipage_visual_copy_warning("all", 3)
+        assert all_pages is not None
+        assert "visual-only" in all_pages.lower()
+        assert "one digital signature" in all_pages.lower()
+        ranged = multipage_visual_copy_warning("1-3", 3)
+        assert ranged is not None
+        assert "visual-only" in ranged.lower()
 
     def test_format_preview_error_all_kinds(self):
         messages = {
@@ -732,6 +745,24 @@ class TestPositionPreviewDialogWiring:
         apply_dialog.placement_view.set_position(CustomPosition(0.5, 0.5))
         apply_dialog._handle_apply()
         assert apply_dialog.result() == QDialog.DialogCode.Accepted
+
+    def test_multipage_preview_shows_visual_copy_warning(self, qapp):
+        dialog = self._make_dialog(page_spec="all")
+        try:
+            dialog._load_page = lambda *_args, **_kwargs: None
+            dialog._begin_page(dialog._generation, 0, 3)
+            assert not dialog.visual_copy_warning.isHidden()
+            assert "visual-only" in dialog.visual_copy_warning.text().lower()
+        finally:
+            dialog.deleteLater()
+
+        single_dialog = self._make_dialog(page_spec="last")
+        try:
+            single_dialog._load_page = lambda *_args, **_kwargs: None
+            single_dialog._begin_page(single_dialog._generation, 2, 3)
+            assert single_dialog.visual_copy_warning.isHidden()
+        finally:
+            single_dialog.deleteLater()
 
     def test_get_position_and_position_property(self, qapp):
         initial = CustomPosition(0.2, 0.3)

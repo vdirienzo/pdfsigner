@@ -946,3 +946,9 @@ msgstr "Ce PDF est chiffré. Un mot de passe est requis pour valider ses signatu
 
 msgid "File: {} (encrypted)"
 msgstr "Fichier : {} (chiffré)"
+
+msgid "One digital signature is applied; stamps on other pages are visual-only copies."
+msgstr "Une seule signature numérique est appliquée ; les tampons des autres pages sont des copies purement visuelles."
+
+msgid "Multi-page signing notice"
+msgstr "Avis de signature multipage"
