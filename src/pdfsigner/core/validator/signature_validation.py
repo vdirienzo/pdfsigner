@@ -214,11 +214,12 @@ def check_dss_present(reader: PdfFileReader) -> tuple[bool, bool, bool]:
         return False, False, False
 
 
-def get_archive_timestamps(pdf_path: Path) -> list:
+def get_archive_timestamps(pdf_path: Path, password: str | None = None) -> list:
     """Get archive timestamps from PDF.
 
     Args:
         pdf_path: Path to PDF
+        password: Optional user or owner password for encrypted PDFs
 
     Returns:
         List of archive timestamps
@@ -227,7 +228,7 @@ def get_archive_timestamps(pdf_path: Path) -> list:
         from pdfsigner.core.signer.archive_ts_manager import ArchiveTimestampManager
 
         ts_manager = ArchiveTimestampManager(tsa_urls=[])
-        return ts_manager.get_archive_timestamps(pdf_path)
+        return ts_manager.get_archive_timestamps(pdf_path, password=password)
     except Exception as e:
         logger.debug(f"Error getting archive timestamps: {e}")
         return []
@@ -237,6 +238,7 @@ def detect_pades_level(
     pdf_path: Path,
     reader: PdfFileReader,
     has_timestamp: bool,
+    password: str | None = None,
 ) -> LTVInfo:
     """Deprecated legacy helper that delegates to per-signature assessment.
 
@@ -251,6 +253,13 @@ def detect_pades_level(
         DeprecationWarning,
         stacklevel=2,
     )
+    if password is not None:
+        try:
+            from pdfsigner.core.pdf_security import authenticate_reader
+
+            authenticate_reader(reader, password)
+        except Exception as exc:
+            logger.debug(f"Could not authenticate reader for legacy PAdES detection: {exc}")
     try:
         signatures = list(reader.embedded_regular_signatures)
     except Exception as exc:
@@ -322,6 +331,7 @@ def detect_pades_level(
             signature,
             status=status,
             doc_timestamps=None,
+            password=password,
         )
 
     info = LTVInfo(

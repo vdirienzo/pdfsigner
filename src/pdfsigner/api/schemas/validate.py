@@ -105,6 +105,8 @@ class ValidateResponse(BaseModel):
     ltv_info: LTVInfo | None = None
     pades_level: str = Field(default="unknown", max_length=64)
     errors: list[str] = Field(default_factory=list)
+    error_code: str | None = Field(None, max_length=64)
+    encrypted: bool = False
 
 
 class BatchValidateResponse(BaseModel):

@@ -244,6 +244,8 @@ class ValidationReportGenerator:
                 "all_valid": result.all_valid,
                 "all_trusted": result.all_trusted,
                 "error": result.error,
+                "error_code": result.error_code,
+                "encrypted": result.encrypted,
                 "signatures": signatures_list,
                 "document_timestamps": [
                     {

@@ -131,3 +131,5 @@ class ValidationResult:
     error: str | None = None
     all_trusted: bool = False
     document_timestamps: list[DocumentTimestampValidation] = field(default_factory=list)
+    error_code: str | None = None
+    encrypted: bool = False

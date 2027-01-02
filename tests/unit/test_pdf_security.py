@@ -29,6 +29,7 @@ from pdfsigner.core.pdf_security import (
     PDFPermissionError,
     authenticate_reader,
     check_signing_permissions,
+    probe_pdf_access,
 )
 from pdfsigner.exceptions import PDFCorruptedError, PDFError, PDFProtectedError
 
@@ -458,3 +459,32 @@ def test_authenticated_restricted_user_cannot_sign_real_pdf() -> None:
         check_signing_permissions(user_auth, create_new_field=False)
     with pytest.raises(PDFPermissionError):
         check_signing_permissions(user_auth, create_new_field=True)
+
+
+def test_probe_pdf_access_read_only_accepts_restricted_user_password(tmp_path) -> None:
+    path = tmp_path / "restricted.pdf"
+    path.write_bytes(_encrypted_pdf_bytes("owner-secret", "user-secret", StandardPermissions(0)))
+
+    signing_probe = probe_pdf_access(path, "user-secret")
+    read_probe = probe_pdf_access(path, "user-secret", read_only=True)
+
+    assert signing_probe.state == "owner_required"
+    assert read_probe.state == "ok"
+    assert read_probe.auth_status == "USER"
+    assert read_probe.encrypted is True
+    assert read_probe.can_fill_existing_field is False
+    assert read_probe.can_create_new_field is False
+
+
+def test_probe_pdf_access_read_only_still_requires_password(tmp_path) -> None:
+    path = tmp_path / "locked.pdf"
+    path.write_bytes(_encrypted_pdf_bytes("owner-secret", "user-secret"))
+
+    missing = probe_pdf_access(path, read_only=True)
+    wrong = probe_pdf_access(path, "wrong-secret", read_only=True)
+    owner = probe_pdf_access(path, "owner-secret", read_only=True)
+
+    assert missing.state == "password_required"
+    assert wrong.state == "password_incorrect"
+    assert owner.state == "ok"
+    assert owner.auth_status == "OWNER"

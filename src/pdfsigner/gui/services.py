@@ -8,7 +8,7 @@ dataclasses consumed by Qt workers and widgets.
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -53,6 +53,7 @@ from pdfsigner.gui.models import (
     SignOutcome,
     SignRequest,
     normalize_pdf_passwords,
+    normalize_pdf_path,
 )
 from pdfsigner.i18n import _
 
@@ -649,30 +650,40 @@ def sign_files(
 def validate_files(
     files: list[Path],
     *,
+    passwords: Mapping[Path, str] | None = None,
     result_callback: Callable[[ValidationResult], None] | None = None,
 ) -> list[ValidationResult]:
     """Validate PDF signatures using the existing PDFValidator.
 
-    Blocking: always call from a worker thread.
+    ``passwords`` maps resolved PDF paths to in-memory passwords for encrypted
+    files; values are never logged or stored. Blocking: always call from a
+    worker thread.
     """
     validator = PDFValidator()
+    normalized_passwords = normalize_pdf_passwords(passwords)
     results: list[ValidationResult] = []
-    for file_path in files:
-        try:
-            result = validator.validate(Path(file_path))
-        except Exception as exc:  # defensive: core normally catches all
-            logger.warning(f"Validation failed for {file_path}: {exc}")
-            result = ValidationResult(
-                file_path=Path(file_path),
-                is_signed=False,
-                signature_count=0,
-                all_valid=False,
-                signatures=[],
-                error=str(exc),
-            )
-        results.append(result)
-        if result_callback is not None:
-            result_callback(result)
+    try:
+        for file_path in files:
+            path = Path(file_path)
+            password = normalized_passwords.get(normalize_pdf_path(path))
+            try:
+                result = validator.validate(path, password=password)
+            except Exception as exc:  # defensive: core normally catches all
+                logger.warning(f"Validation failed for {path}: {exc}")
+                result = ValidationResult(
+                    file_path=path,
+                    is_signed=False,
+                    signature_count=0,
+                    all_valid=False,
+                    signatures=[],
+                    error=str(exc),
+                    error_code="validation_error",
+                )
+            results.append(result)
+            if result_callback is not None:
+                result_callback(result)
+    finally:
+        normalized_passwords.clear()
     return results
 
 

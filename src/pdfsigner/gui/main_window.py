@@ -129,9 +129,16 @@ class MainWindow(QMainWindow):
         self._pdf_inspections: dict[Path, PdfInspection] = {}
 
         self._validation_active = False
+        self._validation_user_initiated = False
         self._validation_cache: dict[Path, ValidationResult] = {}
         self._validation_total = 0
         self._validation_done = 0
+        self._validation_results_map: dict[Path, ValidationResult] = {}
+        self._validation_results_order: list[Path] = []
+        self._validation_retry_pending: list[Path] = []
+        self._validation_retry_current: Path | None = None
+        self._validation_retry_result: ValidationResult | None = None
+        self._file_details_target: Path | None = None
         self._scan_queue: list[Path] = []
         self._scan_running = False
 
@@ -630,6 +637,10 @@ class MainWindow(QMainWindow):
         else:
             self.info_label.setText(_("{} file(s) selected").format(count))
         current = set(self.file_list.get_files())
+        current_canonical = {normalize_pdf_path(path) for path in current}
+        for key in list(self._pdf_passwords):
+            if key not in current_canonical:
+                self._pdf_passwords.pop(key, None)
         self._validation_cache = {
             path: result for path, result in self._validation_cache.items() if path in current
         }
@@ -1750,8 +1761,10 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(_("No PDF files to validate"), 3000)
             return
         self._validation_active = True
+        self._validation_user_initiated = True
         self._validation_total = len(files)
         self._validation_done = 0
+        self._reset_validation_retry_state()
         self._update_action_states()
         self.job_panel.start(
             _("Validating {} file(s)").format(len(files)),
@@ -1761,7 +1774,7 @@ class MainWindow(QMainWindow):
         self.status_label.setText(_("Validating {} file(s)…").format(len(files)))
         self.statusBar().showMessage(_("Validating {} file(s)…").format(len(files)))
 
-        worker = ValidateWorker(files)
+        worker = ValidateWorker(files, passwords=dict(self._pdf_passwords))
         worker.file_validated.connect(self._on_validation_file_result)
         worker.finished.connect(self._on_validation_finished)
         worker.failed.connect(self._on_validation_failed)
@@ -1802,6 +1815,26 @@ class MainWindow(QMainWindow):
     def _apply_validation_result(self, result: ValidationResult) -> None:
         self._validation_cache[result.file_path] = result
         if result.error:
+            error_code = getattr(result, "error_code", None)
+            if error_code == "password_required":
+                self.file_list.update_file_status(
+                    result.file_path,
+                    "warning",
+                    _("Encrypted PDF — password required"),
+                )
+                return
+            if error_code == "password_incorrect":
+                self.file_list.update_file_status(
+                    result.file_path,
+                    "warning",
+                    _("Encrypted PDF — incorrect password"),
+                )
+                return
+            if error_code == "unsupported_encryption":
+                self.file_list.update_file_status(
+                    result.file_path, "error", _("Unsupported encryption")
+                )
+                return
             self.file_list.update_file_status(
                 result.file_path, "error", _("Error: {}").format(result.error)
             )
@@ -1833,13 +1866,147 @@ class MainWindow(QMainWindow):
         else:
             self.file_list.update_file_status(result.file_path, "pending", _("No signatures"))
 
+    @staticmethod
+    def _is_password_validation_error(result: ValidationResult) -> bool:
+        return getattr(result, "error_code", None) in (
+            "password_required",
+            "password_incorrect",
+        )
+
+    def _reset_validation_retry_state(self) -> None:
+        self._validation_results_map.clear()
+        self._validation_results_order.clear()
+        self._validation_retry_pending.clear()
+        self._validation_retry_current = None
+        self._validation_retry_result = None
+
+    def _prompt_validation_password(
+        self,
+        path: Path,
+        *,
+        error: str | None = None,
+    ) -> str | None:
+        return PasswordDialog.ask_password(
+            self,
+            title=_("PDF Password Required"),
+            message=_("Enter the password for {} to validate its signatures:").format(path.name),
+            placeholder=_("PDF password"),
+            error=error,
+        )
+
     def _on_validation_finished(self, results: object) -> None:
         validated = (
             [r for r in results if isinstance(r, ValidationResult)]
             if isinstance(results, (list, tuple))
             else []
         )
+        if self._validation_user_initiated and any(
+            self._is_password_validation_error(result) for result in validated
+        ):
+            self._begin_validation_password_retries(validated)
+            return
+        self._finalize_validation(validated)
+
+    def _begin_validation_password_retries(self, validated: list[ValidationResult]) -> None:
+        self._reset_validation_retry_state()
+        self._validation_results_map = {result.file_path: result for result in validated}
+        self._validation_results_order = [result.file_path for result in validated]
+        self._validation_retry_pending = [
+            result.file_path for result in validated if self._is_password_validation_error(result)
+        ]
+        self._advance_validation_password_retries()
+
+    def _advance_validation_password_retries(self) -> None:
+        while self._validation_retry_pending:
+            path = self._validation_retry_pending[0]
+            result = self._validation_results_map.get(path)
+            if result is None or not self._is_password_validation_error(result):
+                self._validation_retry_pending.pop(0)
+                continue
+            error = (
+                _("Incorrect password. Try again.")
+                if result.error_code == "password_incorrect"
+                else None
+            )
+            if result.error_code == "password_incorrect":
+                self._pdf_passwords.pop(normalize_pdf_path(path), None)
+            password = self._prompt_validation_password(path, error=error)
+            self._validation_retry_pending.pop(0)
+            if password is None:
+                continue
+            self._pdf_passwords[normalize_pdf_path(path)] = password
+            self._validation_retry_current = path
+            self._validation_retry_result = None
+            worker = ValidateWorker([path], passwords=dict(self._pdf_passwords))
+            worker.file_validated.connect(self._on_validation_retry_result)
+            worker.finished.connect(self._on_validation_retry_finished)
+            worker.failed.connect(self._on_validation_retry_failed)
+            start_worker(worker, self, self._threads)
+            return
+        self._finish_validation_password_retries()
+
+    def _on_validation_retry_result(self, result: object) -> None:
+        if isinstance(result, ValidationResult):
+            self._validation_retry_result = result
+            self._apply_validation_result(result)
+
+    def _on_validation_retry_finished(self, results: object) -> None:
+        current = self._validation_retry_current
+        retry_result = self._validation_retry_result
+        if retry_result is None and isinstance(results, (list, tuple)):
+            retry_result = next(
+                (item for item in results if isinstance(item, ValidationResult)),
+                None,
+            )
+        self._validation_retry_current = None
+        self._validation_retry_result = None
+        if current is not None:
+            if retry_result is None:
+                retry_result = ValidationResult(
+                    file_path=current,
+                    is_signed=False,
+                    signature_count=0,
+                    all_valid=False,
+                    signatures=[],
+                    error=_("Validation failed"),
+                    error_code="validation_error",
+                )
+            self._validation_results_map[current] = retry_result
+            self._apply_validation_result(retry_result)
+            if self._is_password_validation_error(retry_result):
+                self._validation_retry_pending.insert(0, current)
+        self._advance_validation_password_retries()
+
+    def _on_validation_retry_failed(self, message: str) -> None:
+        current = self._validation_retry_current
+        self._validation_retry_current = None
+        self._validation_retry_result = None
+        if current is not None:
+            result = ValidationResult(
+                file_path=current,
+                is_signed=False,
+                signature_count=0,
+                all_valid=False,
+                signatures=[],
+                error=message,
+                error_code="validation_error",
+            )
+            self._validation_results_map[current] = result
+            self._apply_validation_result(result)
+        self._advance_validation_password_retries()
+
+    def _finish_validation_password_retries(self) -> None:
+        ordered = [
+            self._validation_results_map[path]
+            for path in self._validation_results_order
+            if path in self._validation_results_map
+        ]
+        self._reset_validation_retry_state()
+        self._finalize_validation(ordered)
+
+    def _finalize_validation(self, validated: list[ValidationResult]) -> None:
         self._validation_active = False
+        self._validation_user_initiated = False
         self._update_action_states()
         errors = [result for result in validated if result.error]
         signed_results = [
@@ -1849,9 +2016,17 @@ class MainWindow(QMainWindow):
         ]
         total_signatures = sum(result.signature_count for result in signed_results)
         if errors and len(errors) == len(validated):
-            message = _("Validation failed: could not read {} file(s)").format(len(errors))
-            toast_tone = "error"
-            status = "failed"
+            password_errors = [
+                result for result in errors if self._is_password_validation_error(result)
+            ]
+            if len(password_errors) == len(errors):
+                message = _("Validation complete: {} file(s) need a password").format(len(errors))
+                toast_tone = "warning"
+                status = "warning"
+            else:
+                message = _("Validation failed: could not read {} file(s)").format(len(errors))
+                toast_tone = "error"
+                status = "failed"
         elif errors:
             if total_signatures > 0:
                 message = _("Validation complete: {} error(s), {} signature(s)").format(
@@ -1911,6 +2086,8 @@ class MainWindow(QMainWindow):
 
     def _on_validation_failed(self, message: str) -> None:
         self._validation_active = False
+        self._validation_user_initiated = False
+        self._reset_validation_retry_state()
         self._update_action_states()
         message_text = _("Validation failed")
         self.job_panel.finish("error", message, status="failed")
@@ -1924,27 +2101,55 @@ class MainWindow(QMainWindow):
             return
         target = self._match_file_path(Path(path)) or Path(path)
         cached = self._validation_cache.get(target)
-        if cached is not None:
+        if cached is not None and not self._is_password_validation_error(cached):
             self._show_validation_dialog(cached)
             return
         if not target.is_file():
             return
-        worker = ValidateWorker([target])
-        worker.file_validated.connect(self._on_validation_file_result)
-        worker.finished.connect(
-            functools.partial(self._show_validation_results_from_worker, target)
-        )
+        self._start_file_details_validation(target)
+
+    def _start_file_details_validation(self, target: Path) -> None:
+        self._file_details_target = target
+        worker = ValidateWorker([target], passwords=dict(self._pdf_passwords))
+        worker.finished.connect(self._on_file_details_worker_finished)
         worker.failed.connect(self._on_validation_failed)
         start_worker(worker, self, self._threads)
 
+    def _on_file_details_worker_finished(self, results: object) -> None:
+        path = self._file_details_target
+        self._file_details_target = None
+        if path is not None:
+            self._on_file_details_finished(path, results)
+
+    def _on_file_details_finished(self, path: Path, results: object) -> None:
+        result = None
+        if isinstance(results, (list, tuple)):
+            result = next(
+                (item for item in results if isinstance(item, ValidationResult)),
+                None,
+            )
+        if result is None:
+            result = self._validation_cache.get(path)
+        if result is None:
+            return
+        if self._is_password_validation_error(result):
+            error = (
+                _("Incorrect password. Try again.")
+                if result.error_code == "password_incorrect"
+                else None
+            )
+            if result.error_code == "password_incorrect":
+                self._pdf_passwords.pop(normalize_pdf_path(path), None)
+            password = self._prompt_validation_password(path, error=error)
+            if password is not None:
+                self._pdf_passwords[normalize_pdf_path(path)] = password
+                self._start_file_details_validation(path)
+                return
+        self._apply_validation_result(result)
+        self._show_validation_dialog(result)
+
     def _show_validation_results_from_worker(self, path: Path, results: object) -> None:
-        result = self._validation_cache.get(path)
-        if result is None and isinstance(results, (list, tuple)) and results:
-            first = results[0]
-            if isinstance(first, ValidationResult):
-                result = first
-        if result is not None:
-            self._show_validation_dialog(result)
+        self._on_file_details_finished(path, results)
 
     def _show_validation_dialog(self, result: ValidationResult) -> None:
         dialog = ValidationDialog(self, result=result)
@@ -1964,7 +2169,7 @@ class MainWindow(QMainWindow):
         batch = list(self._scan_queue)
         self._scan_queue.clear()
         self._scan_running = True
-        worker = ValidateWorker(batch)
+        worker = ValidateWorker(batch, passwords=dict(self._pdf_passwords))
         worker.file_validated.connect(self._on_scan_result)
         worker.finished.connect(self._on_scan_finished)
         worker.failed.connect(self._on_scan_failed)
