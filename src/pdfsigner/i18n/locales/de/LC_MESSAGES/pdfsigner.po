@@ -1138,3 +1138,6 @@ msgstr "gültig"
 
 msgid "error"
 msgstr "Fehler"
+
+msgid "{}; legacy QR codes are unverifiable offline. Re-sign the document to generate a version 1 payload."
+msgstr "{}; Legacy-QR-Codes sind offline nicht verifizierbar. Signieren Sie das Dokument erneut, um eine Nutzlast der Version 1 zu erzeugen."
