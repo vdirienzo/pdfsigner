@@ -1939,3 +1939,30 @@ class TestSignatureOptionsAppearanceDefaults:
         )
         assert explicit.visible is True
         assert explicit.page == "all"
+
+
+def test_preview_dialog_receives_qr_preview_options(qapp, preview_dialog_cls):
+    default = SignatureAppearance(
+        visible=True,
+        template="minimal",
+        qr_enabled=True,
+        qr_position="right",
+    )
+    dialog = SignatureOptionsDialog(
+        settings=_settings(
+            default_visible=True,
+            signature_template="minimal",
+            qr_enabled=True,
+            qr_position="right",
+        ),
+        default_appearance=default,
+        preview_files=[Path("/files/doc.pdf")],
+    )
+    try:
+        dialog.position_combo.setCurrentIndex(dialog.position_combo.findData("custom"))
+        assert len(preview_dialog_cls) == 1
+        assert preview_dialog_cls[0].kwargs["qr_enabled"] is True
+        assert preview_dialog_cls[0].kwargs["qr_position"] == "right"
+    finally:
+        dialog.close()
+        dialog.deleteLater()

@@ -37,6 +37,7 @@ from pdfsigner.core.validator.validator_types import (
     PAdESLevel,
     SignatureStatus,
 )
+from pdfsigner.i18n import _
 
 _ENCRYPTED_CODES = frozenset(
     {
@@ -49,13 +50,13 @@ _INTACT_STATUSES = frozenset(
     {
         SignatureStatus.VALID,
         SignatureStatus.INTACT_UNTRUSTED,
-        SignatureStatus.EXPIRED,
-        SignatureStatus.REVOKED,
     }
 )
 _FAILED_STATUSES = frozenset(
     {
         SignatureStatus.INVALID,
+        SignatureStatus.REVOKED,
+        SignatureStatus.EXPIRED,
         SignatureStatus.UNKNOWN,
         SignatureStatus.INDETERMINATE,
     }
@@ -81,8 +82,15 @@ class QRVerificationReport:
     certificate_matches: bool = False
     qr_matches_signature: bool = False
     signature_valid: bool = False
+    signature_intact: bool = False
     signature_trusted: bool = False
     status: SignatureStatus | None = None
+    status_message: str | None = None
+    revocation_status: str | None = None
+    revocation_message: str | None = None
+    revocation_source: str | None = None
+    trust_problem: str | None = None
+    trust_anchor: str | None = None
     pades_level: PAdESLevel | None = None
     encrypted: bool = False
     error_code: str | None = None
@@ -188,13 +196,39 @@ def _normalize_pades(value: Any) -> PAdESLevel | None:
         return None
 
 
-def _integrity_valid(signature: Any, status: SignatureStatus) -> bool:
-    integrity_ok = bool(getattr(signature, "integrity_ok", False))
+def _signature_is_intact(signature: Any, status: SignatureStatus) -> bool:
     if status in _INTACT_STATUSES:
         return True
     if status in _FAILED_STATUSES:
         return False
-    return integrity_ok
+    return bool(getattr(signature, "integrity_ok", False))
+
+
+def _status_failure_reason(status: SignatureStatus) -> str:
+    if status == SignatureStatus.REVOKED:
+        return _("Signature certificate is revoked")
+    if status == SignatureStatus.EXPIRED:
+        return _("Signer certificate is expired or not yet valid")
+    if status == SignatureStatus.INTACT_UNTRUSTED:
+        return _("Signature is intact but signer certificate is not trusted")
+    if status == SignatureStatus.INVALID:
+        return _("Signature is invalid or document was modified")
+    if status == SignatureStatus.INDETERMINATE:
+        return _("Signature status could not be determined")
+    if status == SignatureStatus.UNKNOWN:
+        return _("Signature validity is unknown")
+    return _("Embedded signature is not valid")
+
+
+def _status_failure_code(status: SignatureStatus) -> str:
+    return {
+        SignatureStatus.REVOKED: "signature_revoked",
+        SignatureStatus.EXPIRED: "signature_expired",
+        SignatureStatus.INTACT_UNTRUSTED: "signature_untrusted",
+        SignatureStatus.INVALID: "signature_invalid",
+        SignatureStatus.INDETERMINATE: "signature_indeterminate",
+        SignatureStatus.UNKNOWN: "signature_unknown",
+    }.get(status, "signature_invalid")
 
 
 def verify_qr_payload(
@@ -229,13 +263,13 @@ def verify_qr_payload(
             return _base_report(
                 path,
                 error_code="invalid_qr_payload",
-                reasons=[f"Invalid QR payload: {exc}"],
+                reasons=[_("Invalid QR payload: {}").format(exc)],
             )
         except Exception as exc:  # pragma: no cover - defensive
             return _base_report(
                 path,
                 error_code="invalid_qr_payload",
-                reasons=[f"Invalid QR payload: {exc}"],
+                reasons=[_("Invalid QR payload: {}").format(exc)],
             )
         if isinstance(parsed_result, LegacyQR):
             return _legacy_report(path, parsed_result)
@@ -255,38 +289,40 @@ def verify_qr_payload(
                     path,
                     payload=parsed,
                     error_code="invalid_qr_payload",
-                    reasons=["Prefix-scoped QR payload is missing the prefix length"],
+                    reasons=[_("Prefix-scoped QR payload is missing the prefix length")],
                 )
             size = path.stat().st_size
             if size < prefix_len:
                 prefix_matches = False
                 reasons.append(
-                    f"File length {size} is shorter than the QR prefix length {prefix_len}"
+                    _("File length {} is shorter than the QR prefix length {}").format(
+                        size, prefix_len
+                    )
                 )
                 error_code = "prefix_length_mismatch"
             else:
                 digest = hash_file_prefix(path, prefix_len)
                 prefix_matches = hmac.compare_digest(digest, expected_digest)
                 if not prefix_matches:
-                    reasons.append("File prefix SHA-256 does not match the QR payload")
+                    reasons.append(_("File prefix SHA-256 does not match the QR payload"))
                     error_code = "prefix_hash_mismatch"
         else:
             _size, digest = hash_full_file(path)
             file_hash_matches = hmac.compare_digest(digest, expected_digest)
             if not file_hash_matches:
-                reasons.append("File SHA-256 does not match the QR payload")
+                reasons.append(_("File SHA-256 does not match the QR payload"))
                 error_code = "file_hash_mismatch"
     except QRPayloadError as exc:
-        reasons.append(str(exc))
+        reasons.append(_("File hash could not be computed: {}").format(exc))
         error_code = error_code or "file_hash_mismatch"
         prefix_matches = False if parsed.scope == SCOPE_PREFIX else None
         file_hash_matches = False if parsed.scope != SCOPE_PREFIX else None
-    except OSError as exc:
+    except OSError:
         return _base_report(
             path,
             payload=parsed,
             error_code="file_unreadable",
-            reasons=[str(exc) or "PDF file could not be read"],
+            reasons=[_("PDF file could not be read")],
         )
     hash_matches = bool(prefix_matches if parsed.scope == SCOPE_PREFIX else file_hash_matches)
 
@@ -294,20 +330,20 @@ def verify_qr_payload(
     if access.state != "ok":
         if access.state == "unreadable":
             code = "file_unreadable"
-            reason = access.detail or "PDF file could not be read"
+            reason = _("PDF file could not be read")
         elif access.state in ("password_required", "password_incorrect"):
             code = access.state
             reason = (
-                "PDF password is incorrect"
+                _("PDF password is incorrect")
                 if code == "password_incorrect"
-                else "PDF is encrypted and requires a password"
+                else _("PDF is encrypted and requires a password")
             )
         elif access.state == "unsupported":
             code = "unsupported_encryption"
-            reason = access.detail or "Unsupported PDF encryption"
+            reason = _("Unsupported PDF encryption")
         else:
             code = "file_unreadable"
-            reason = access.detail or "PDF file could not be read"
+            reason = _("PDF file could not be read")
         return _base_report(
             path,
             payload=parsed,
@@ -328,28 +364,28 @@ def verify_qr_payload(
             payload=parsed,
             error_code=code,
             reasons=[
-                "PDF password is incorrect"
+                _("PDF password is incorrect")
                 if code == "password_incorrect"
-                else "PDF is encrypted and requires a password"
+                else _("PDF is encrypted and requires a password")
             ],
             encrypted=True,
             prefix_matches=prefix_matches,
             file_hash_matches=file_hash_matches,
             hash_matches=hash_matches,
         )
-    except PDFProtectedError as exc:
+    except PDFProtectedError:
         return _base_report(
             path,
             payload=parsed,
             error_code="unsupported_encryption",
-            reasons=[str(exc) or "Unsupported PDF encryption"],
+            reasons=[_("Unsupported PDF encryption")],
             encrypted=True,
             prefix_matches=prefix_matches,
             file_hash_matches=file_hash_matches,
             hash_matches=hash_matches,
         )
     except Exception as exc:
-        reasons.append(f"Signature fields could not be inspected: {exc}")
+        reasons.append(_("Signature fields could not be inspected: {}").format(exc))
         return _base_report(
             path,
             payload=parsed,
@@ -364,7 +400,9 @@ def verify_qr_payload(
     if matching_field is None:
         available = ", ".join(info.name for info in fields) or "none"
         reasons.append(
-            f"Signature field '{parsed.field_name}' not found in PDF (available: {available})"
+            _("Signature field '{}' not found in PDF (available: {})").format(
+                parsed.field_name, available
+            )
         )
         return _base_report(
             path,
@@ -378,7 +416,7 @@ def verify_qr_payload(
             field_signed=False,
         )
     if not matching_field.is_signed:
-        reasons.append(f"Signature field '{parsed.field_name}' is not signed")
+        reasons.append(_("Signature field '{}' is not signed").format(parsed.field_name))
         return _base_report(
             path,
             payload=parsed,
@@ -399,7 +437,7 @@ def verify_qr_payload(
             field_names={parsed.field_name},
         )
     except Exception as exc:
-        reasons.append(f"Signature validation failed: {exc}")
+        reasons.append(_("Signature validation failed: {}").format(exc))
         return _base_report(
             path,
             payload=parsed,
@@ -415,7 +453,12 @@ def verify_qr_payload(
 
     result_error_code = getattr(result, "error_code", None)
     if result_error_code in _ENCRYPTED_CODES:
-        reasons.append(str(getattr(result, "error", None) or result_error_code))
+        encrypted_reason = {
+            "password_incorrect": _("PDF password is incorrect"),
+            "password_required": _("PDF is encrypted and requires a password"),
+            "unsupported_encryption": _("Unsupported PDF encryption"),
+        }.get(str(result_error_code), _("PDF is encrypted and requires a password"))
+        reasons.append(encrypted_reason)
         return _base_report(
             path,
             payload=parsed,
@@ -429,7 +472,7 @@ def verify_qr_payload(
             field_signed=True,
         )
     if getattr(result, "error", None):
-        reasons.append(str(result.error))
+        reasons.append(_("Signature validation failed: {}").format(result.error))
         return _base_report(
             path,
             payload=parsed,
@@ -450,7 +493,9 @@ def verify_qr_payload(
     )
     if signature is None:
         reasons.append(
-            f"Signed signature field '{parsed.field_name}' could not be read from the PDF"
+            _("Signed signature field '{}' could not be read from the PDF").format(
+                parsed.field_name
+            )
         )
         return _base_report(
             path,
@@ -466,8 +511,19 @@ def verify_qr_payload(
         )
 
     status = _normalize_status(getattr(signature, "status", None))
-    signature_valid = _integrity_valid(signature, status)
     signature_trusted = bool(getattr(signature, "trusted", False))
+    if status == SignatureStatus.VALID and not signature_trusted:
+        status = SignatureStatus.INTACT_UNTRUSTED
+    signature_intact = _signature_is_intact(signature, status)
+    # Project validator semantics: only SignatureStatus.VALID counts as valid;
+    # intact-but-untrusted, revoked, expired and invalid signatures are failures.
+    signature_valid = status == SignatureStatus.VALID
+    status_message = str(getattr(signature, "status_message", "") or "").strip() or None
+    revocation_status = getattr(signature, "revocation_status", None)
+    revocation_message = getattr(signature, "revocation_message", None)
+    revocation_source = getattr(signature, "revocation_source", None)
+    trust_problem = getattr(signature, "trust_problem", None)
+    trust_anchor = getattr(signature, "trust_anchor", None)
     ltv_info = getattr(signature, "ltv_info", None)
     pades_level = _normalize_pades(getattr(ltv_info, "pades_level", None))
     cert_bytes = getattr(signature, "certificate_bytes", None)
@@ -483,17 +539,20 @@ def verify_qr_payload(
         except QRPayloadError:
             certificate_matches = False
     if not certificate_matches:
-        reasons.append("Signer certificate fingerprint does not match the QR payload")
+        reasons.append(_("Signer certificate fingerprint does not match the QR payload"))
         if error_code is None:
             error_code = "certificate_fingerprint_mismatch"
 
     if not signature_valid:
-        status_message = str(getattr(signature, "status_message", "") or "").strip()
-        reasons.append(status_message or "Embedded signature is not cryptographically valid")
+        reasons.append(_status_failure_reason(status))
+        if status == SignatureStatus.REVOKED and revocation_message:
+            detail = _("Revocation details: {}").format(revocation_message)
+            if detail not in reasons:
+                reasons.append(detail)
         if error_code is None:
-            error_code = "signature_invalid"
+            error_code = _status_failure_code(status)
     elif not signature_trusted:
-        reasons.append("Signer certificate is not trusted")
+        reasons.append(_("Signer certificate is not trusted"))
 
     # field_found and field_signed are already guaranteed by reaching here, so
     # QR-to-signature matching depends on the document hash and certificate.
@@ -516,21 +575,32 @@ def verify_qr_payload(
         certificate_matches=certificate_matches,
         qr_matches_signature=qr_matches_signature,
         signature_valid=signature_valid,
+        signature_intact=signature_intact,
         signature_trusted=signature_trusted,
         status=status,
+        status_message=status_message,
+        revocation_status=revocation_status,
+        revocation_message=revocation_message,
+        revocation_source=revocation_source,
+        trust_problem=trust_problem,
+        trust_anchor=trust_anchor,
         pades_level=pades_level,
     )
 
 
 def _legacy_report(pdf_path: Path, legacy: LegacyQR) -> QRVerificationReport:
-    detail = "Legacy QR payload is truncated JSON" if legacy.truncated else "Legacy QR payload"
+    detail = (
+        _("Legacy QR payload is truncated JSON") if legacy.truncated else _("Legacy QR payload")
+    )
     return _base_report(
         pdf_path,
         legacy=True,
         error_code="legacy_qr_unverifiable",
         reasons=[
-            f"{detail}; legacy QR codes are unverifiable offline. "
-            "Re-sign the document to generate a version 1 payload."
+            _(
+                "{}; legacy QR codes are unverifiable offline. "
+                "Re-sign the document to generate a version 1 payload."
+            ).format(detail)
         ],
     )
 

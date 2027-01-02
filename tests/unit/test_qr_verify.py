@@ -28,6 +28,13 @@ from pdfsigner.core.stamp.qr_payload import (
     parse_qr_payload,
 )
 from pdfsigner.core.validator.validation_context import ValidationPolicy
+from pdfsigner.core.validator.validator_types import (
+    LTVInfo,
+    PAdESLevel,
+    SignatureInfo,
+    SignatureStatus,
+    ValidationResult,
+)
 from tests.fixtures.form_pdf import create_pdf_with_fields
 from tests.fixtures.test_certificates import create_basic_pkcs12
 
@@ -78,6 +85,29 @@ def other_signer(tmp_path_factory):
     directory = tmp_path_factory.mktemp("qr_verify_other_signer")
     path, password = create_basic_pkcs12(directory / "other.p12")
     return create_pkcs12_signer(path, password)
+
+
+@pytest.fixture(autouse=True)
+def _trust_p12_signer(p12_signer, tmp_path_factory, monkeypatch):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+
+    ca_dir = tmp_path_factory.mktemp("qr_verify_trusted_ca")
+    cert = x509.load_der_x509_certificate(p12_signer.signing_cert.dump())
+    (ca_dir / "signer.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    settings = SimpleNamespace(
+        validation_custom_ca_dir=str(ca_dir),
+        validation_use_system_trust_store=False,
+        validation_allow_network=False,
+        validation_revocation_mode="soft-fail",
+        validation_network_timeout=10,
+        eidas_enabled=False,
+        argentine_compliance_enabled=False,
+    )
+    monkeypatch.setattr(
+        "pdfsigner.core.validator.pdf_validator.get_settings",
+        lambda: settings,
+    )
 
 
 def _cert_der(signer) -> bytes:
@@ -176,7 +206,10 @@ def test_sign_generates_prefix_payload_and_verify_valid(
     assert report.valid is True and report.is_verified is True
     assert report.qr_matches_signature is True
     assert report.signature_valid is True
-    assert report.signature_trusted is False
+    assert report.signature_intact is True
+    assert report.signature_trusted is True
+    assert report.status == SignatureStatus.VALID
+    assert report.status_message
     assert report.field_name == result.field_name
     assert report.scope == "prefix"
     assert report.hash_matches is True and report.prefix_matches is True
@@ -599,3 +632,273 @@ def test_verify_accepts_payload_object_and_missing_password_never_leaks(
     assert report.qr_payload == payload
     assert report.path == output
     assert report.signature_status == report.status
+
+
+def _signature_info(
+    field_name: str,
+    cert_der: bytes,
+    status: SignatureStatus,
+    *,
+    trusted: bool = False,
+    integrity_ok: bool = False,
+    status_message: str = "status message",
+    revocation_status: str | None = None,
+    revocation_message: str | None = None,
+    trust_problem: str | None = None,
+) -> SignatureInfo:
+    from datetime import UTC, datetime
+
+    return SignatureInfo(
+        signer_name="Test Signer",
+        signer_email=None,
+        signing_time=datetime.now(UTC),
+        is_timestamp_valid=trusted,
+        certificate_issuer="Test",
+        certificate_serial="01",
+        certificate_valid_from=datetime.now(UTC),
+        certificate_valid_to=datetime.now(UTC),
+        status=status,
+        status_message=status_message,
+        field_name=field_name,
+        covers_whole_document=True,
+        is_modification_allowed=False,
+        page_number=1,
+        certificate_bytes=cert_der,
+        revocation_status=revocation_status,
+        revocation_message=revocation_message,
+        ltv_info=LTVInfo(pades_level=PAdESLevel.B_B),
+        trusted=trusted,
+        integrity_ok=integrity_ok,
+        trust_problem=trust_problem,
+    )
+
+
+def _install_fake_validator(monkeypatch, signature_info: SignatureInfo) -> None:
+    class FakeValidator:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def validate(self, pdf_path, password=None, *, field_names=None):
+            return ValidationResult(
+                file_path=Path(pdf_path),
+                is_signed=True,
+                signature_count=1,
+                all_valid=signature_info.status == SignatureStatus.VALID,
+                all_trusted=signature_info.status == SignatureStatus.VALID,
+                signatures=[signature_info],
+            )
+
+    monkeypatch.setattr(
+        "pdfsigner.core.signer.qr_verify.PDFValidator",
+        FakeValidator,
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "expected_code", "needle"),
+    [
+        (SignatureStatus.REVOKED, "signature_revoked", "revoked"),
+        (SignatureStatus.EXPIRED, "signature_expired", "expired"),
+        (SignatureStatus.INVALID, "signature_invalid", "invalid"),
+    ],
+)
+def test_verify_revoked_expired_invalid_are_failures(
+    tmp_path: Path,
+    p12_signer,
+    monkeypatch,
+    status: SignatureStatus,
+    expected_code: str,
+    needle: str,
+) -> None:
+    pdf = _create_pdf(tmp_path / "status.pdf")
+    output = tmp_path / "status_signed.pdf"
+    _capture_qr_payloads(monkeypatch)
+    result = _sign(p12_signer, pdf, output)
+    assert result.success is True, result.error
+    payload = build_prefix_payload_from_file(result.field_name, _cert_der(p12_signer), pdf)
+    message = f"Signature is {status.value}"
+    info = _signature_info(
+        result.field_name,
+        _cert_der(p12_signer),
+        status,
+        trusted=False,
+        integrity_ok=status != SignatureStatus.INVALID,
+        status_message=message,
+        revocation_status="revoked" if status == SignatureStatus.REVOKED else None,
+        revocation_message="Certificate revoked by CA"
+        if status == SignatureStatus.REVOKED
+        else None,
+    )
+    _install_fake_validator(monkeypatch, info)
+
+    report = verify_qr_payload(output, payload, policy=OFFLINE_POLICY)
+
+    assert report.qr_matches_signature is True
+    assert report.signature_valid is False
+    assert report.verified is False
+    assert report.status == status
+    assert report.status_message == message
+    assert report.error_code == expected_code
+    assert any(needle in reason.lower() for reason in report.reasons)
+    if status == SignatureStatus.REVOKED:
+        assert report.revocation_status == "revoked"
+        assert report.revocation_message == "Certificate revoked by CA"
+        assert any("revoked" in reason.lower() for reason in report.reasons)
+
+
+def test_verify_untrusted_intact_signature_is_separate_failure(
+    tmp_path: Path, other_signer, monkeypatch
+) -> None:
+    # other_signer is not in the trusted CA directory used by this module.
+    pdf = _create_pdf(tmp_path / "untrusted.pdf")
+    output = tmp_path / "untrusted_signed.pdf"
+    _capture_qr_payloads(monkeypatch)
+    result = _sign(other_signer, pdf, output)
+    assert result.success is True, result.error
+    payload = build_prefix_payload_from_file(result.field_name, _cert_der(other_signer), pdf)
+
+    report = verify_qr_payload(output, payload, policy=OFFLINE_POLICY)
+
+    assert report.status == SignatureStatus.INTACT_UNTRUSTED
+    assert report.qr_matches_signature is True
+    assert report.signature_intact is True
+    assert report.signature_trusted is False
+    assert report.signature_valid is False
+    assert report.verified is False
+    assert report.error_code == "signature_untrusted"
+    assert report.status_message
+    assert any(
+        "intact" in reason.lower() or "not trusted" in reason.lower() for reason in report.reasons
+    )
+
+
+def test_verify_qr_matches_while_appended_revision_tampered(
+    tmp_path: Path, p12_signer, monkeypatch
+) -> None:
+    pdf = _create_pdf(tmp_path / "tamper_source.pdf")
+    output = tmp_path / "tamper_signed.pdf"
+    _capture_qr_payloads(monkeypatch)
+    result = _sign(p12_signer, pdf, output)
+    assert result.success is True, result.error
+    payload = build_prefix_payload_from_file(result.field_name, _cert_der(p12_signer), pdf)
+
+    baseline = verify_qr_payload(output, payload, policy=OFFLINE_POLICY)
+    assert baseline.verified is True
+    assert baseline.qr_matches_signature is True
+    assert baseline.signature_valid is True
+
+    # Tamper bytes in the signed revision (beyond the hashed input prefix) so
+    # the QR still matches but the cryptographic signature is invalid.
+    data = output.read_bytes()
+    assert data.endswith(b"%%EOF\n")
+    output.write_bytes(data[:-1] + b" \n")
+    tampered = verify_qr_payload(output, payload, policy=OFFLINE_POLICY)
+    assert tampered.qr_matches_signature is True
+    assert tampered.hash_matches is True
+    assert tampered.certificate_matches is True
+    assert tampered.signature_valid is False
+    assert tampered.verified is False
+    assert tampered.status == SignatureStatus.INVALID
+    assert tampered.status_message
+
+
+def test_existing_field_replace_appearance_generates_qr_payload(
+    tmp_path: Path, p12_signer, monkeypatch
+) -> None:
+    pdf = create_pdf_with_fields(
+        tmp_path / "existing_field.pdf",
+        [{"name": "Sig1", "page": 0, "rect": (72, 72, 272, 132)}],
+        pages=1,
+    )
+    output = tmp_path / "existing_field_signed.pdf"
+    calls = _capture_qr_payloads(monkeypatch)
+    appearance = SignatureAppearance(
+        visible=True,
+        replace_field_appearance=True,
+        qr_enabled=True,
+    )
+
+    result = PDFSigner(signer=p12_signer).sign_pdf(
+        pdf,
+        output_path=output,
+        appearance=appearance,
+        field_name="Sig1",
+        template_override="",
+        embed_ltv=False,
+    )
+
+    assert result.success is True, result.error
+    expected = build_prefix_payload_from_file("Sig1", _cert_der(p12_signer), pdf)
+    assert calls == [expected]
+    report = verify_qr_payload(output, expected, policy=OFFLINE_POLICY)
+    assert report.field_name == "Sig1"
+    assert report.qr_matches_signature is True
+    assert report.signature_valid is True
+    assert report.verified is True
+
+
+@pytest.mark.parametrize("template_override", ["", "with_qr"])
+def test_certificate_extraction_failure_warns_and_omits_qr(
+    tmp_path: Path, p12_signer, monkeypatch, template_override: str
+) -> None:
+    pdf = _create_pdf(tmp_path / "no_cert.pdf")
+    output = tmp_path / "no_cert_signed.pdf"
+    calls = _capture_qr_payloads(monkeypatch)
+    monkeypatch.setattr(
+        "pdfsigner.core.signer.signing_pipeline._signer_certificate_der",
+        lambda signer: None,
+    )
+    appearance = SignatureAppearance(visible=True, qr_enabled=True)
+
+    result = _sign(
+        p12_signer,
+        pdf,
+        output,
+        appearance=appearance,
+        template_override=template_override,
+    )
+
+    assert result.success is True, result.error
+    assert calls == []
+    assert any(
+        "QR code omitted" in warning and "certificate" in warning.lower()
+        for warning in result.warnings
+    )
+
+
+def test_verify_diagnostics_localized_in_spanish(tmp_path: Path, p12_signer, monkeypatch) -> None:
+    from pdfsigner import i18n
+
+    pdf = _create_pdf(tmp_path / "spanish.pdf")
+    output = tmp_path / "spanish_signed.pdf"
+    _capture_qr_payloads(monkeypatch)
+    result = _sign(p12_signer, pdf, output)
+    assert result.success is True, result.error
+    payload = build_prefix_payload_from_file(result.field_name, _cert_der(p12_signer), pdf)
+    data = output.read_bytes()
+    output.write_bytes(data[:-1] + b" \n")
+
+    previous = i18n._current_translation
+    try:
+        i18n.set_language("es")
+        report = verify_qr_payload(output, payload, policy=OFFLINE_POLICY)
+        assert report.signature_valid is False
+        assert any(
+            "válida" in reason.lower() or "modificado" in reason.lower()
+            for reason in report.reasons
+        )
+
+        revoked_info = _signature_info(
+            result.field_name,
+            _cert_der(p12_signer),
+            SignatureStatus.REVOKED,
+            status_message="revoked",
+            revocation_status="revoked",
+            revocation_message="Certificate revoked by CA",
+        )
+        _install_fake_validator(monkeypatch, revoked_info)
+        revoked = verify_qr_payload(output, payload, policy=OFFLINE_POLICY)
+        assert revoked.signature_valid is False
+        assert any("revocado" in reason.lower() for reason in revoked.reasons)
+    finally:
+        i18n._current_translation = previous

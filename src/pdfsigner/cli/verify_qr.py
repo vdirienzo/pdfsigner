@@ -9,6 +9,7 @@ from PIL import Image
 
 from pdfsigner.cli.utils import prompt_validation_password, read_password_from_stdin
 from pdfsigner.core.signer.qr_verify import verify_qr_payload
+from pdfsigner.core.validator.validator_types import SignatureStatus
 from pdfsigner.i18n import _
 
 
@@ -60,6 +61,36 @@ def decode_qr_image(image_path: Path | str) -> str:
     raise QRImageDecodeError(_("No QR code was found in the image."))
 
 
+def localized_status_label(status: SignatureStatus | None) -> str:
+    """Return a localized label for a signature status."""
+    if status == SignatureStatus.VALID:
+        return _("valid and trusted")
+    if status == SignatureStatus.INTACT_UNTRUSTED:
+        return _("intact but not trusted")
+    if status == SignatureStatus.REVOKED:
+        return _("revoked")
+    if status == SignatureStatus.EXPIRED:
+        return _("expired or not yet valid")
+    if status == SignatureStatus.INVALID:
+        return _("invalid")
+    if status == SignatureStatus.INDETERMINATE:
+        return _("indeterminate")
+    return _("unknown")
+
+
+def localized_revocation_label(value: str | None) -> str:
+    """Return a localized label for a revocation status code."""
+    if value == "revoked":
+        return _("revoked")
+    if value == "valid":
+        return _("valid")
+    if value == "unknown":
+        return _("unknown")
+    if value == "error":
+        return _("error")
+    return value or _("unknown")
+
+
 def _print_report(report, pdf_path: Path) -> None:
     if report.legacy:
         print(_("✗ {}: legacy QR payload is unverifiable").format(pdf_path.name))
@@ -80,6 +111,15 @@ def _print_report(report, pdf_path: Path) -> None:
     print(_("QR matches signature: {}").format(yes if report.qr_matches_signature else no))
     print(_("Signature valid: {}").format(yes if report.signature_valid else no))
     print(_("Signature trusted: {}").format(yes if report.signature_trusted else no))
+    if report.status is not None:
+        print(_("Signature status: {}").format(localized_status_label(report.status)))
+    if report.revocation_status or report.revocation_message:
+        detail = report.revocation_status or (
+            "revoked" if report.status is not None and report.status.value == "revoked" else None
+        )
+        print(_("Revocation: {}").format(localized_revocation_label(detail)))
+    if report.trust_problem:
+        print(_("Trust problem: {}").format(report.trust_problem))
     if report.verified:
         print(_("✓ PDF matches the QR payload and its signature is valid"))
     else:
@@ -144,4 +184,6 @@ __all__ = [
     "QRImageDecodeUnavailableError",
     "cmd_verify_qr",
     "decode_qr_image",
+    "localized_revocation_label",
+    "localized_status_label",
 ]

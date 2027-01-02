@@ -1020,6 +1020,11 @@ class SignatureOptionsDialog(QDialog):
 
         page_spec = self._resolve_page_spec()
         width_mm, height_mm = self._effective_dimensions(choice)
+        preview_appearance = self._build_preview_appearance()
+        qr_enabled = bool(getattr(preview_appearance, "qr_enabled", False))
+        qr_position = getattr(preview_appearance, "qr_position", "left")
+        if qr_position not in ("left", "right"):
+            qr_position = "left"
         self._preview_restore_position_id = restore_position_id
         try:
             dialog = PositionPreviewDialog(
@@ -1034,6 +1039,8 @@ class SignatureOptionsDialog(QDialog):
                 on_cancel=self._on_preview_cancelled,
                 file_count=len(self.preview_files),
                 password=self._password_for_path(pdf_path),
+                qr_enabled=qr_enabled,
+                qr_position=qr_position,
             )
         except Exception as exc:
             logger.debug(f"Could not create position preview dialog: {exc}")

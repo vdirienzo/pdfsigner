@@ -59,6 +59,29 @@ def p12_signer(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _trust_p12_signer(p12_signer, tmp_path_factory, monkeypatch):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+
+    ca_dir = tmp_path_factory.mktemp("cli_qr_trusted_ca")
+    cert = x509.load_der_x509_certificate(p12_signer.signing_cert.dump())
+    (ca_dir / "signer.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    settings = SimpleNamespace(
+        validation_custom_ca_dir=str(ca_dir),
+        validation_use_system_trust_store=False,
+        validation_allow_network=False,
+        validation_revocation_mode="soft-fail",
+        validation_network_timeout=10,
+        eidas_enabled=False,
+        argentine_compliance_enabled=False,
+    )
+    monkeypatch.setattr(
+        "pdfsigner.core.validator.pdf_validator.get_settings",
+        lambda: settings,
+    )
+
+
+@pytest.fixture(autouse=True)
 def _patch_signing(monkeypatch):
     settings = _settings()
     monkeypatch.setattr(
@@ -122,13 +145,13 @@ def _signed_and_payload(tmp_path: Path, p12_signer, *, encrypted: bool = False):
     return output, payload
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def signed_fixture(tmp_path_factory, p12_signer):
     directory = tmp_path_factory.mktemp("cli_qr_signed")
     return _signed_and_payload(directory, p12_signer)
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def encrypted_signed_fixture(tmp_path_factory, p12_signer):
     directory = tmp_path_factory.mktemp("cli_qr_encrypted")
     return _signed_and_payload(directory, p12_signer, encrypted=True)
@@ -159,7 +182,8 @@ def test_verify_qr_cli_valid_payload(signed_fixture, capsys):
     assert code == 0
     assert "QR matches signature: yes" in output
     assert "Signature valid: yes" in output
-    assert "Signature trusted: no" in output
+    assert "Signature trusted: yes" in output
+    assert "Signature status: valid and trusted" in output
     assert "Note:" in output
     assert "QR matches signature" in output
 
@@ -529,3 +553,135 @@ def test_sign_cli_dry_run_qr_code_with_template_overlays_payload(
     assert output.exists()
     assert calls and calls[0].startswith("pdfsigner://verify/1?")
     assert not calls[0].startswith("{")
+
+
+def _fake_signature_info(
+    field_name: str,
+    cert_der: bytes,
+    status,
+    *,
+    status_message: str = "status message",
+    revocation_status: str | None = None,
+    revocation_message: str | None = None,
+):
+    from datetime import UTC, datetime
+
+    from pdfsigner.core.validator.validator_types import (
+        LTVInfo,
+        PAdESLevel,
+        SignatureInfo,
+        SignatureStatus,
+    )
+
+    return SignatureInfo(
+        signer_name="Test Signer",
+        signer_email=None,
+        signing_time=datetime.now(UTC),
+        is_timestamp_valid=False,
+        certificate_issuer="Test",
+        certificate_serial="01",
+        certificate_valid_from=datetime.now(UTC),
+        certificate_valid_to=datetime.now(UTC),
+        status=status,
+        status_message=status_message,
+        field_name=field_name,
+        covers_whole_document=True,
+        is_modification_allowed=False,
+        page_number=1,
+        certificate_bytes=cert_der,
+        revocation_status=revocation_status,
+        revocation_message=revocation_message,
+        ltv_info=LTVInfo(pades_level=PAdESLevel.B_B),
+        trusted=False,
+        integrity_ok=status != SignatureStatus.INVALID,
+    )
+
+
+def test_verify_qr_cli_revoked_and_expired_fail_with_clear_message(
+    signed_fixture, p12_signer, monkeypatch, capsys
+):
+    from pdfsigner.core.validator.validator_types import SignatureStatus, ValidationResult
+
+    signed, payload = signed_fixture
+    for status, expected_label, expected_code in (
+        (SignatureStatus.REVOKED, "Signature status: revoked", "signature_revoked"),
+        (
+            SignatureStatus.EXPIRED,
+            "Signature status: expired or not yet valid",
+            "signature_expired",
+        ),
+    ):
+        info = _fake_signature_info(
+            "Signature1",
+            p12_signer.signing_cert.dump(),
+            status,
+            status_message=f"status {status.value}",
+            revocation_status="revoked" if status == SignatureStatus.REVOKED else None,
+            revocation_message="Certificate revoked by CA"
+            if status == SignatureStatus.REVOKED
+            else None,
+        )
+
+        class FakeValidator:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def validate(self, pdf_path, password=None, *, field_names=None):
+                return ValidationResult(
+                    file_path=Path(pdf_path),
+                    is_signed=True,
+                    signature_count=1,
+                    all_valid=False,
+                    all_trusted=False,
+                    signatures=[info],
+                )
+
+        monkeypatch.setattr(
+            "pdfsigner.core.signer.qr_verify.PDFValidator",
+            FakeValidator,
+        )
+        with patch.object(
+            sys,
+            "argv",
+            ["pdfsigner", "verify-qr", str(signed), "--payload", payload],
+        ):
+            code = main()
+        output = capsys.readouterr().out
+        assert code == 1
+        assert "Signature valid: no" in output
+        assert expected_label in output
+        assert status.value in output.lower()
+        assert "Revocation:" in output or status != SignatureStatus.REVOKED
+        from pdfsigner.core.signer.qr_verify import verify_qr_payload
+
+        report = verify_qr_payload(signed, payload)
+        assert report.error_code == expected_code
+        assert report.signature_valid is False
+        assert report.verified is False
+        assert report.status_message == f"status {status.value}"
+
+
+def test_verify_qr_cli_spanish_locale_output(signed_fixture, capsys):
+    from pdfsigner import i18n
+    from pdfsigner.core.stamp.qr_payload import build_prefix_payload
+
+    signed, _payload = signed_fixture
+    source = signed.with_name("source.pdf")
+    wrong_payload = build_prefix_payload("MissingField", b"x", source.read_bytes())
+    previous = i18n._current_translation
+    try:
+        i18n.set_language("es")
+        with patch.object(
+            sys,
+            "argv",
+            ["pdfsigner", "verify-qr", str(signed), "--payload", wrong_payload],
+        ):
+            code = main()
+    finally:
+        i18n._current_translation = previous
+    output = capsys.readouterr().out
+    assert code == 1
+    assert "El QR coincide con la firma: no" in output
+    assert "Firma válida: no" in output
+    assert "Campo de firma" in output
+    assert "no encontrado" in output.lower()

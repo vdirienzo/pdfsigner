@@ -59,6 +59,7 @@ from pdfsigner.core.signer.stamp_builder import (
 )
 from pdfsigner.core.stamp.qr_payload import build_prefix_payload_from_file
 from pdfsigner.exceptions import PDFCorruptedError, SigningError
+from pdfsigner.i18n import _
 
 if TYPE_CHECKING:
     from pdfsigner.core.signer.pdf_signer import SignatureAppearance
@@ -101,22 +102,61 @@ def _signer_certificate_der(signer: Any) -> bytes | None:
     return None
 
 
+def _qr_requested_for_signing(
+    appearance: "SignatureAppearance",
+    template_override: str | None,
+) -> bool:
+    if not getattr(appearance, "visible", False):
+        return False
+    if getattr(appearance, "qr_enabled", False):
+        return True
+    template_name = (
+        template_override if template_override is not None else getattr(appearance, "template", "")
+    )
+    if not isinstance(template_name, str) or not template_name:
+        return False
+    try:
+        from pdfsigner.core.signature import load_template
+
+        template = load_template(template_name)
+    except Exception:
+        return False
+    return template is not None and any(
+        getattr(layer, "type", None) == "qr" for layer in (getattr(template, "layers", []) or [])
+    )
+
+
+def _append_qr_warning(warnings: list[str] | None, message: str) -> None:
+    if warnings is not None and message not in warnings:
+        warnings.append(message)
+
+
 def _build_qr_payload(
     pdf_path: Path,
     field_name: str | None,
     signer: Any,
+    *,
+    warnings: list[str] | None = None,
+    warn_if_missing: bool = False,
 ) -> str | None:
     """Build the single prefix QR payload for a signing operation."""
     if not field_name:
         return None
     cert_der = _signer_certificate_der(signer)
     if cert_der is None:
-        logger.debug("Signer certificate unavailable; QR payload not generated")
+        logger.warning("Signer certificate unavailable; QR payload not generated")
+        if warn_if_missing:
+            _append_qr_warning(
+                warnings,
+                _("QR code omitted: signer certificate could not be extracted"),
+            )
         return None
     try:
         return build_prefix_payload_from_file(field_name, cert_der, pdf_path)
     except Exception as exc:
         logger.warning(f"Could not generate QR payload: {exc}")
+        if warn_if_missing:
+            _append_qr_warning(warnings, _("QR code omitted: {}").format(exc))
         return None
 
 
@@ -645,8 +685,14 @@ def execute_signing(
                 height_pt = abs(rect[3] - rect[1])
                 style_appearance.width_mm = width_pt * 25.4 / 72.0
                 style_appearance.height_mm = height_pt * 25.4 / 72.0
-                qr_payload = _build_qr_payload(pdf_to_sign, field_name, signer)
                 existing_stamp_warnings: list[str] = []
+                qr_payload = _build_qr_payload(
+                    pdf_to_sign,
+                    field_name,
+                    signer,
+                    warnings=existing_stamp_warnings,
+                    warn_if_missing=_qr_requested_for_signing(appearance, template_override),
+                )
                 stamp_style = build_stamp_style(
                     style_appearance,
                     input_path=input_path,
@@ -722,12 +768,18 @@ def execute_signing(
         else:
             sig_field_name = next_field_name
 
+        stamp_warnings: list[str] = []
         qr_payload = (
-            _build_qr_payload(pdf_to_sign, sig_field_name, signer)
+            _build_qr_payload(
+                pdf_to_sign,
+                sig_field_name,
+                signer,
+                warnings=stamp_warnings,
+                warn_if_missing=_qr_requested_for_signing(appearance, template_override),
+            )
             if getattr(appearance, "visible", False)
             else None
         )
-        stamp_warnings: list[str] = []
 
         raw_visual_stamps = getattr(field_result, "visual_stamps", None)
         visual_stamps = (

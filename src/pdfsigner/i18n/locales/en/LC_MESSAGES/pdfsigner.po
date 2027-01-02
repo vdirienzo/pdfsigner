@@ -1017,3 +1017,123 @@ msgstr "✗ {}"
 
 msgid "Provide a QR payload with --payload or --qr-image"
 msgstr "Provide a QR payload with --payload or --qr-image"
+
+msgid "Signature certificate is revoked"
+msgstr "Signature certificate is revoked"
+
+msgid "Signer certificate is expired or not yet valid"
+msgstr "Signer certificate is expired or not yet valid"
+
+msgid "Signature is intact but signer certificate is not trusted"
+msgstr "Signature is intact but signer certificate is not trusted"
+
+msgid "Signature is invalid or document was modified"
+msgstr "Signature is invalid or document was modified"
+
+msgid "Signature status could not be determined"
+msgstr "Signature status could not be determined"
+
+msgid "Signature validity is unknown"
+msgstr "Signature validity is unknown"
+
+msgid "Embedded signature is not valid"
+msgstr "Embedded signature is not valid"
+
+msgid "Invalid QR payload: {}"
+msgstr "Invalid QR payload: {}"
+
+msgid "Prefix-scoped QR payload is missing the prefix length"
+msgstr "Prefix-scoped QR payload is missing the prefix length"
+
+msgid "File length {} is shorter than the QR prefix length {}"
+msgstr "File length {} is shorter than the QR prefix length {}"
+
+msgid "File prefix SHA-256 does not match the QR payload"
+msgstr "File prefix SHA-256 does not match the QR payload"
+
+msgid "File SHA-256 does not match the QR payload"
+msgstr "File SHA-256 does not match the QR payload"
+
+msgid "File hash could not be computed: {}"
+msgstr "File hash could not be computed: {}"
+
+msgid "PDF file could not be read"
+msgstr "PDF file could not be read"
+
+msgid "PDF password is incorrect"
+msgstr "PDF password is incorrect"
+
+msgid "PDF is encrypted and requires a password"
+msgstr "PDF is encrypted and requires a password"
+
+msgid "Unsupported PDF encryption"
+msgstr "Unsupported PDF encryption"
+
+msgid "Signature fields could not be inspected: {}"
+msgstr "Signature fields could not be inspected: {}"
+
+msgid "Signature field '{}' not found in PDF (available: {})"
+msgstr "Signature field '{}' not found in PDF (available: {})"
+
+msgid "Signature field '{}' is not signed"
+msgstr "Signature field '{}' is not signed"
+
+msgid "Signature validation failed: {}"
+msgstr "Signature validation failed: {}"
+
+msgid "Signed signature field '{}' could not be read from the PDF"
+msgstr "Signed signature field '{}' could not be read from the PDF"
+
+msgid "Signer certificate fingerprint does not match the QR payload"
+msgstr "Signer certificate fingerprint does not match the QR payload"
+
+msgid "Revocation details: {}"
+msgstr "Revocation details: {}"
+
+msgid "Signer certificate is not trusted"
+msgstr "Signer certificate is not trusted"
+
+msgid "Legacy QR payload is truncated JSON"
+msgstr "Legacy QR payload is truncated JSON"
+
+msgid "Legacy QR payload"
+msgstr "Legacy QR payload"
+
+msgid "valid and trusted"
+msgstr "valid and trusted"
+
+msgid "intact but not trusted"
+msgstr "intact but not trusted"
+
+msgid "revoked"
+msgstr "revoked"
+
+msgid "expired or not yet valid"
+msgstr "expired or not yet valid"
+
+msgid "invalid"
+msgstr "invalid"
+
+msgid "indeterminate"
+msgstr "indeterminate"
+
+msgid "unknown"
+msgstr "unknown"
+
+msgid "Signature status: {}"
+msgstr "Signature status: {}"
+
+msgid "Revocation: {}"
+msgstr "Revocation: {}"
+
+msgid "QR code omitted: signer certificate could not be extracted"
+msgstr "QR code omitted: signer certificate could not be extracted"
+
+msgid "QR code omitted: {}"
+msgstr "QR code omitted: {}"
+
+msgid "valid"
+msgstr "valid"
+
+msgid "error"
+msgstr "error"

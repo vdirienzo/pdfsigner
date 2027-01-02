@@ -225,6 +225,8 @@ class PositionPreviewDialog(QDialog):
         on_cancel: Callable[[], None] | None = None,
         file_count: int = 1,
         password: str | None = None,
+        qr_enabled: bool = False,
+        qr_position: str = "left",
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(_("Choose Signature Position"))
@@ -242,6 +244,8 @@ class PositionPreviewDialog(QDialog):
         self._on_apply = on_apply
         self._on_cancel = on_cancel
         self._file_count = max(1, int(file_count))
+        self._qr_enabled = bool(qr_enabled)
+        self._qr_position = qr_position if qr_position in ("left", "right") else "left"
 
         self._initial_position = initial_position or CustomPosition(0.5, 0.5)
         self._position = self._initial_position
@@ -608,16 +612,26 @@ class PositionPreviewDialog(QDialog):
 
     # -- Template preview ------------------------------------------------
 
+    def _render_template_preview(self) -> QImage | None:
+        if self._qr_enabled or self._qr_position != "left":
+            return render_template_qimage(
+                self._template_name,
+                width_px=self.TEMPLATE_PREVIEW_WIDTH,
+                qr_enabled=self._qr_enabled,
+                qr_position=self._qr_position,
+            )
+        return render_template_qimage(
+            self._template_name,
+            width_px=self.TEMPLATE_PREVIEW_WIDTH,
+        )
+
     def _start_template_preview(self) -> None:
         if self._template_started:
             return
         self._template_started = True
         self._submit_task(
             "template",
-            lambda: render_template_qimage(
-                self._template_name,
-                width_px=self.TEMPLATE_PREVIEW_WIDTH,
-            ),
+            self._render_template_preview,
             0,
         )
 
@@ -629,10 +643,7 @@ class PositionPreviewDialog(QDialog):
         return True
 
     def _load_template_preview(self) -> QImage | None:
-        image = render_template_qimage(
-            self._template_name,
-            width_px=self.TEMPLATE_PREVIEW_WIDTH,
-        )
+        image = self._render_template_preview()
         self._apply_template_image(image)
         return image
 

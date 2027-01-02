@@ -1018,3 +1018,123 @@ msgstr "✗ {}"
 
 msgid "Provide a QR payload with --payload or --qr-image"
 msgstr "Forneça uma carga útil QR com --payload ou --qr-image"
+
+msgid "Signature certificate is revoked"
+msgstr "O certificado de assinatura está revogado"
+
+msgid "Signer certificate is expired or not yet valid"
+msgstr "O certificado do signatário expirou ou ainda não é válido"
+
+msgid "Signature is intact but signer certificate is not trusted"
+msgstr "A assinatura está intacta, mas o certificado do signatário não é confiável"
+
+msgid "Signature is invalid or document was modified"
+msgstr "A assinatura é inválida ou o documento foi modificado"
+
+msgid "Signature status could not be determined"
+msgstr "Não foi possível determinar o status da assinatura"
+
+msgid "Signature validity is unknown"
+msgstr "A validade da assinatura é desconhecida"
+
+msgid "Embedded signature is not valid"
+msgstr "A assinatura incorporada não é válida"
+
+msgid "Invalid QR payload: {}"
+msgstr "Carga útil QR inválida: {}"
+
+msgid "Prefix-scoped QR payload is missing the prefix length"
+msgstr "A carga útil QR com escopo de prefixo não tem o comprimento do prefixo"
+
+msgid "File length {} is shorter than the QR prefix length {}"
+msgstr "O comprimento do arquivo {} é menor que o comprimento do prefixo QR {}"
+
+msgid "File prefix SHA-256 does not match the QR payload"
+msgstr "O prefixo SHA-256 do arquivo não corresponde à carga útil QR"
+
+msgid "File SHA-256 does not match the QR payload"
+msgstr "O SHA-256 do arquivo não corresponde à carga útil QR"
+
+msgid "File hash could not be computed: {}"
+msgstr "Não foi possível calcular o hash do arquivo: {}"
+
+msgid "PDF file could not be read"
+msgstr "Não foi possível ler o arquivo PDF"
+
+msgid "PDF password is incorrect"
+msgstr "A senha do PDF está incorreta"
+
+msgid "PDF is encrypted and requires a password"
+msgstr "O PDF está criptografado e exige uma senha"
+
+msgid "Unsupported PDF encryption"
+msgstr "Criptografia de PDF não suportada"
+
+msgid "Signature fields could not be inspected: {}"
+msgstr "Não foi possível inspecionar os campos de assinatura: {}"
+
+msgid "Signature field '{}' not found in PDF (available: {})"
+msgstr "Campo de assinatura '{}' não encontrado no PDF (disponíveis: {})"
+
+msgid "Signature field '{}' is not signed"
+msgstr "O campo de assinatura '{}' não está assinado"
+
+msgid "Signature validation failed: {}"
+msgstr "Falha na validação da assinatura: {}"
+
+msgid "Signed signature field '{}' could not be read from the PDF"
+msgstr "Não foi possível ler o campo de assinatura assinado '{}' do PDF"
+
+msgid "Signer certificate fingerprint does not match the QR payload"
+msgstr "A impressão digital do certificado do signatário não corresponde à carga útil QR"
+
+msgid "Revocation details: {}"
+msgstr "Detalhes de revogação: {}"
+
+msgid "Signer certificate is not trusted"
+msgstr "O certificado do signatário não é confiável"
+
+msgid "Legacy QR payload is truncated JSON"
+msgstr "A carga útil QR legada é JSON truncado"
+
+msgid "Legacy QR payload"
+msgstr "Carga útil QR legada"
+
+msgid "valid and trusted"
+msgstr "válida e confiável"
+
+msgid "intact but not trusted"
+msgstr "intacta mas não confiável"
+
+msgid "revoked"
+msgstr "revogada"
+
+msgid "expired or not yet valid"
+msgstr "expirada ou ainda não válida"
+
+msgid "invalid"
+msgstr "inválida"
+
+msgid "indeterminate"
+msgstr "indeterminada"
+
+msgid "unknown"
+msgstr "desconhecido"
+
+msgid "Signature status: {}"
+msgstr "Status da assinatura: {}"
+
+msgid "Revocation: {}"
+msgstr "Revogação: {}"
+
+msgid "QR code omitted: signer certificate could not be extracted"
+msgstr "Código QR omitido: não foi possível extrair o certificado do signatário"
+
+msgid "QR code omitted: {}"
+msgstr "Código QR omitido: {}"
+
+msgid "valid"
+msgstr "válido"
+
+msgid "error"
+msgstr "erro"

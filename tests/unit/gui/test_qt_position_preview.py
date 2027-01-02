@@ -1074,3 +1074,35 @@ def test_render_template_qimage_overlays_preview_qr_only_for_plain_templates(qap
     assert bytes(left.constBits()) != bytes(base.constBits())
     assert bytes(right.constBits()) != bytes(left.constBits())
     assert bytes(with_qr.constBits()) == bytes(with_qr_off.constBits())
+
+
+def test_position_preview_dialog_passes_qr_options_to_template_preview(qapp, monkeypatch):
+    template_image = QImage(10, 5, QImage.Format.Format_RGB32)
+    captured: dict[str, object] = {}
+
+    def fake_render_template_qimage(name, width_px=240, **kwargs):
+        captured.update({"name": name, "width_px": width_px, **kwargs})
+        return template_image
+
+    monkeypatch.setattr(dialog_mod, "render_template_qimage", fake_render_template_qimage)
+    dialog = PositionPreviewDialog(
+        parent=None,
+        pdf_path=Path("sample.pdf"),
+        page_spec="last",
+        template_name="minimal",
+        width_mm=50.0,
+        height_mm=20.0,
+        qr_enabled=True,
+        qr_position="right",
+    )
+    try:
+        assert dialog._load_template_preview() is template_image
+        assert captured == {
+            "name": "minimal",
+            "width_px": 240,
+            "qr_enabled": True,
+            "qr_position": "right",
+        }
+    finally:
+        dialog.close()
+        qapp.processEvents()
