@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -17,6 +17,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pdfsigner.core.certificate.trust_actions import (
+    default_trust_store,
+    issuer_candidate_for_signature,
+)
+from pdfsigner.core.certificate.trust_store import TrustStore
 from pdfsigner.core.validator.validator_types import (
     DocumentTimestampValidation,
     PAdESLevel,
@@ -28,6 +33,7 @@ from pdfsigner.gui import icons
 from pdfsigner.gui.components import IconLabel, repolish
 from pdfsigner.gui.dialogs.certificate_details_dialog import CertificateDetailsDialog
 from pdfsigner.gui.dialogs.export_report_dialog import ExportReportDialog
+from pdfsigner.gui.dialogs.trust_issuer_dialog import TrustIssuerDialog
 from pdfsigner.gui.widgets.ui_kit import DialogHeader
 from pdfsigner.i18n import _
 
@@ -175,15 +181,21 @@ def _argentine_is_favourable(compliance: Any) -> bool | None:
 class ValidationDialog(QDialog):
     """Dialog displaying PDF signature validation results."""
 
+    trust_updated = Signal(object)
+
     def __init__(
         self,
         parent: QWidget | None = None,
         result: ValidationResult | None = None,
+        trust_store: TrustStore | None = None,
+        password: str | None = None,
     ) -> None:
         super().__init__(parent)
 
         self.validation_result = result
         self._parent = parent
+        self._trust_store = trust_store
+        self._validation_password = password
         self.state = "empty"
 
         self.export_button: QPushButton | None = None
@@ -191,6 +203,9 @@ class ValidationDialog(QDialog):
         self.signature_cards: list[QFrame] = []
         self.document_timestamp_cards: list[QFrame] = []
         self.view_certificate_buttons: list[QPushButton] = []
+        self.trust_issuer_buttons: list[QPushButton] = []
+        self._trust_issuer_dialog: TrustIssuerDialog | None = None
+        self.last_trusted_certificate: object | None = None
         self.summary_icon: IconLabel | None = None
         self.summary_label: QLabel | None = None
         self.summary_chip: QLabel | None = None
@@ -821,21 +836,60 @@ class ValidationDialog(QDialog):
 
         main_layout.addLayout(details_layout)
 
-        if sig.certificate_bytes:
+        trust_button: QPushButton | None = None
+        if sig.status == SignatureStatus.INTACT_UNTRUSTED:
+            candidate = None
+            try:
+                pdf_path = (
+                    self.validation_result.file_path
+                    if self.validation_result is not None
+                    else None
+                )
+                candidate = issuer_candidate_for_signature(
+                    sig,
+                    pdf_path=pdf_path,
+                    password=self._validation_password,
+                )
+            except Exception:
+                candidate = None
+            if candidate is not None:
+                trust_button = QPushButton(_("Trust Issuer…"), card)
+                trust_button.setObjectName("trustIssuerButton")
+                trust_button.setAccessibleName(
+                    _("Trust issuer certificate for {}").format(
+                        sig.signer_name or _("Unknown signer")
+                    )
+                )
+                trust_button.setAccessibleDescription(
+                    _("Review the issuer certificate fingerprint before trusting it")
+                )
+                trust_button.setAutoDefault(False)
+                icons.apply_icon(trust_button, "shield-check", tone="ink", size=16)
+                trust_button.clicked.connect(
+                    lambda _checked=False, cert=candidate, info=sig: self._on_trust_issuer(
+                        cert, info
+                    )
+                )
+                self.trust_issuer_buttons.append(trust_button)
+
+        if sig.certificate_bytes or trust_button is not None:
             button_row = QHBoxLayout()
             button_row.setContentsMargins(36, 0, 0, 0)
-            view_button = QPushButton(_("View Certificate"), card)
-            view_button.setObjectName("viewCertificateButton")
-            view_button.setAccessibleName(
-                _("View certificate for {}").format(sig.signer_name or _("Unknown signer"))
-            )
-            view_button.setAutoDefault(False)
-            icons.apply_icon(view_button, "shield", tone="ink", size=16)
-            view_button.clicked.connect(
-                lambda _checked=False, info=sig: self._show_certificate_details(info)
-            )
-            self.view_certificate_buttons.append(view_button)
-            button_row.addWidget(view_button)
+            if trust_button is not None:
+                button_row.addWidget(trust_button)
+            if sig.certificate_bytes:
+                view_button = QPushButton(_("View Certificate"), card)
+                view_button.setObjectName("viewCertificateButton")
+                view_button.setAccessibleName(
+                    _("View certificate for {}").format(sig.signer_name or _("Unknown signer"))
+                )
+                view_button.setAutoDefault(False)
+                icons.apply_icon(view_button, "shield", tone="ink", size=16)
+                view_button.clicked.connect(
+                    lambda _checked=False, info=sig: self._show_certificate_details(info)
+                )
+                self.view_certificate_buttons.append(view_button)
+                button_row.addWidget(view_button)
             button_row.addStretch(1)
             main_layout.addLayout(button_row)
 
@@ -918,6 +972,29 @@ class ValidationDialog(QDialog):
     # ------------------------------------------------------------------
     # Actions
     # ------------------------------------------------------------------
+    def set_validation_password(self, password: str | None) -> None:
+        """Provide an in-memory password for encrypted PDF chain discovery."""
+        self._validation_password = password
+
+    def _get_trust_store(self) -> TrustStore:
+        if self._trust_store is None:
+            self._trust_store = default_trust_store()
+        return self._trust_store
+
+    def _on_trust_issuer(self, candidate: object, sig_info: SignatureInfo) -> None:
+        dialog = TrustIssuerDialog(
+            self,
+            certificate=candidate,
+            trust_store=self._get_trust_store(),
+        )
+        self._trust_issuer_dialog = dialog
+        result = dialog.exec()
+        if result in (None, False, 0, QDialog.DialogCode.Rejected):
+            return
+        stored = getattr(dialog, "trusted_certificate", None) or candidate
+        self.last_trusted_certificate = stored
+        self.trust_updated.emit(stored)
+
     def _show_certificate_details(self, sig_info: SignatureInfo) -> None:
         if not sig_info.certificate_bytes:
             return

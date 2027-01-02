@@ -952,3 +952,70 @@ msgstr "Es wird eine einzige digitale Signatur angewendet; die Stempel auf den a
 
 msgid "Multi-page signing notice"
 msgstr "Hinweis zur mehrseitigen Signatur"
+
+# Native trust store and Trust Issuer dialog
+msgid "Add this certificate as a trust anchor in PDFSigner"
+msgstr "Dieses Zertifikat als Vertrauensanker in PDFSigner hinzufügen"
+
+msgid "Certificate issuer"
+msgstr "Zertifikatsaussteller"
+
+msgid "Certificate trusted — validation refreshed"
+msgstr "Zertifikat vertraut — Validierung aktualisiert"
+
+msgid "Confirm that the SHA-256 fingerprint matches the one provided by the issuer"
+msgstr "Bestätigen Sie, dass der SHA-256-Fingerabdruck mit dem vom Aussteller bereitgestellten übereinstimmt"
+
+msgid "Confirm that you verified the fingerprint before trusting this certificate."
+msgstr "Bestätigen Sie, dass Sie den Fingerabdruck geprüft haben, bevor Sie diesem Zertifikat vertrauen."
+
+msgid "Could not trust certificate: {}"
+msgstr "Zertifikat konnte nicht vertraut werden: {}"
+
+msgid "I verified this fingerprint"
+msgstr "Ich habe diesen Fingerabdruck geprüft"
+
+msgid "Issuer: {}"
+msgstr "Aussteller: {}"
+
+msgid "Review the certificate before adding it as a trust anchor"
+msgstr "Prüfen Sie das Zertifikat, bevor Sie es als Vertrauensanker hinzufügen"
+
+msgid "Review the certificate fingerprint before adding it as a trust anchor"
+msgstr "Prüfen Sie den Zertifikatsfingerabdruck, bevor Sie es als Vertrauensanker hinzufügen"
+
+msgid "Review the issuer certificate fingerprint before trusting it"
+msgstr "Prüfen Sie den Fingerabdruck des Ausstellerzertifikats, bevor Sie ihm vertrauen"
+
+msgid "SHA-256 fingerprint: {}"
+msgstr "SHA-256-Fingerabdruck: {}"
+
+msgid "Subject: {}"
+msgstr "Inhaber: {}"
+
+msgid "Trust Issuer"
+msgstr "Aussteller vertrauen"
+
+msgid "Trust Issuer…"
+msgstr "Aussteller vertrauen…"
+
+msgid "Trust certificate"
+msgstr "Zertifikat vertrauen"
+
+msgid "Trust error"
+msgstr "Vertrauensfehler"
+
+msgid "Trust issuer"
+msgstr "Vertrauenswürdiger Aussteller"
+
+msgid "Trust issuer certificate for {}"
+msgstr "Ausstellerzertifikat für {} vertrauen"
+
+msgid "Trust warning"
+msgstr "Vertrauenswarnung"
+
+msgid "Valid from {} to {}"
+msgstr "Gültig vom {} bis {}"
+
+msgid "This adds the certificate to the PDFSigner trust store, not to the operating system keychain. Every certificate issued by this issuer will be trusted."
+msgstr "Dadurch wird das Zertifikat zum Vertrauensspeicher von PDFSigner hinzugefügt, nicht zum Schlüsselbund des Betriebssystems. Allen von diesem Aussteller ausgestellten Zertifikaten wird vertraut."

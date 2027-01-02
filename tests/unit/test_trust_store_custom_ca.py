@@ -72,6 +72,10 @@ def _fingerprint(cert: x509.Certificate) -> str:
     return hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest()
 
 
+def _fingerprints(certs: list[x509.Certificate]) -> list[str]:
+    return [_fingerprint(cert) for cert in certs]
+
+
 @pytest.fixture
 def isolated_config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     config_dir = tmp_path / "config"
@@ -388,3 +392,257 @@ class TestSystemSubjectIndexPreservation:
         assert store.is_trusted(system_cert) is True
         # Custom key material should not remain in the trusted fingerprint map.
         assert fp not in store._trusted_fingerprints
+
+
+class TestByteLevelPersistence:
+    def test_add_custom_ca_bytes_accepts_pem_and_der_and_persists(
+        self, ca_dir: Path, root_cert: x509.Certificate
+    ):
+        store = TrustStore(custom_ca_dir=ca_dir)
+        added = store.add_custom_ca_bytes(root_cert.public_bytes(serialization.Encoding.DER))
+        assert added.serial_number == root_cert.serial_number
+        expected = ca_dir / f"{_fingerprint(root_cert)}.pem"
+        assert expected.exists()
+        assert stat.S_IMODE(expected.stat().st_mode) == 0o600
+
+        second, _ = _generate_cert("Second CA", ca=True)
+        store.add_custom_ca_bytes(second.public_bytes(serialization.Encoding.PEM))
+        assert store.custom_count == 2
+        reloaded = TrustStore(custom_ca_dir=ca_dir)
+        assert reloaded.custom_count == 2
+        assert reloaded.is_trusted(root_cert)
+        assert reloaded.is_trusted(second)
+
+    def test_add_custom_ca_bytes_rejects_non_ca_self_signed_and_garbage(
+        self, ca_dir: Path
+    ):
+        leaf, _ = _generate_cert("Leaf Not CA", ca=False)
+        store = TrustStore(custom_ca_dir=ca_dir)
+        with pytest.raises(ValueError, match="CA"):
+            store.add_custom_ca_bytes(leaf.public_bytes(serialization.Encoding.PEM))
+        with pytest.raises(ValueError):
+            store.add_custom_ca_bytes(b"not a certificate")
+        with pytest.raises(ValueError, match="size"):
+            store.add_custom_ca_bytes(b"x" * (1024 * 1024 + 1))
+        assert store.custom_count == 0
+
+    def test_add_trusted_certificate_bytes_accepts_self_signed_leaf(
+        self, ca_dir: Path, leaf_cert: tuple[x509.Certificate, object]
+    ):
+        cert, _ = leaf_cert
+        store = TrustStore(custom_ca_dir=ca_dir)
+        added = store.add_trusted_certificate_bytes(
+            cert.public_bytes(serialization.Encoding.DER)
+        )
+        assert added.serial_number == cert.serial_number
+        reloaded = TrustStore(custom_ca_dir=ca_dir)
+        assert reloaded.custom_count == 1
+        assert reloaded.is_trusted(cert)
+        assert reloaded.get_certificate_by_subject(cert.subject.public_bytes()) is not None
+
+    def test_add_trusted_certificate_bytes_rejects_non_self_signed(
+        self, ca_dir: Path, tmp_path: Path
+    ):
+        root, root_key = _generate_cert("Root", ca=True)
+        leaf, _ = _generate_cert(
+            "Issued Leaf", issuer_cert=root, issuer_key=root_key, ca=False, self_signed=False
+        )
+        store = TrustStore(custom_ca_dir=ca_dir)
+        with pytest.raises(ValueError, match="self-signed"):
+            store.add_trusted_certificate_bytes(
+                leaf.public_bytes(serialization.Encoding.PEM)
+            )
+        assert store.custom_count == 0
+
+
+class TestSystemLoaderInjectionAndCache:
+    def test_injected_loader_is_used_and_cached(
+        self, ca_dir: Path
+    ):
+        system_cert, _ = _generate_cert("Injected System Root", ca=True)
+        calls: list[int] = []
+
+        def loader():
+            calls.append(1)
+            return [system_cert]
+
+        store = TrustStore(custom_ca_dir=ca_dir, system_ca_loader=loader)
+        first = store.load_system_cas()
+        second = store.load_system_cas()
+        assert calls == [1]
+        assert _fingerprint(system_cert) in {_fingerprint(c) for c in first}
+        assert first == second
+        assert store.is_trusted(system_cert)
+
+    def test_native_cache_ttl_is_300_seconds_and_force_refresh_reloads(
+        self, ca_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        first_cert, _ = _generate_cert("System Root One", ca=True)
+        second_cert, _ = _generate_cert("System Root Two", ca=True)
+        responses = [[first_cert], [second_cert]]
+        calls: list[int] = []
+        now = [1000.0]
+
+        def loader():
+            calls.append(1)
+            return responses[min(len(calls) - 1, len(responses) - 1)]
+
+        monkeypatch.setattr(trust_store_module.time, "monotonic", lambda: now[0])
+        store = TrustStore(custom_ca_dir=ca_dir, system_ca_loader=loader)
+        assert store.system_ca_cache_ttl == 300.0
+        first = store.load_system_cas()
+        assert _fingerprint(first_cert) in {_fingerprint(c) for c in first}
+        assert len(calls) == 1
+
+        now[0] += 299.0
+        assert _fingerprint(first_cert) in {
+            _fingerprint(c) for c in store.load_system_cas()
+        }
+        assert len(calls) == 1
+
+        now[0] += 2.0
+        refreshed = store.load_system_cas()
+        assert len(calls) == 2
+        assert _fingerprint(second_cert) in {_fingerprint(c) for c in refreshed}
+        assert not store.is_trusted(first_cert)
+        assert store.is_trusted(second_cert)
+
+        store.load_system_cas(force_refresh=True)
+        assert len(calls) == 3
+
+    def test_force_refresh_via_get_trust_roots(
+        self, ca_dir: Path
+    ):
+        cert, _ = _generate_cert("Force Root", ca=True)
+        calls: list[int] = []
+
+        def loader():
+            calls.append(1)
+            return [cert]
+
+        store = TrustStore(custom_ca_dir=ca_dir, system_ca_loader=loader)
+        store.get_trust_roots(include_system=True)
+        store.get_trust_roots(include_system=True)
+        assert len(calls) == 1
+        store.get_trust_roots(include_system=True, force_refresh=True)
+        assert len(calls) == 2
+
+    def test_lazy_lookup_consults_system_roots(
+        self, ca_dir: Path
+    ):
+        root_cert, root_key = _generate_cert("Lazy System Root", ca=True)
+        leaf_cert, _ = _generate_cert(
+            "Lazy Issued Leaf",
+            issuer_cert=root_cert,
+            issuer_key=root_key,
+            ca=False,
+            self_signed=False,
+        )
+        calls: list[int] = []
+
+        def loader():
+            calls.append(1)
+            return [root_cert]
+
+        store = TrustStore(custom_ca_dir=ca_dir, system_ca_loader=loader)
+        assert calls == []
+        assert store.is_trusted(root_cert) is True
+        assert len(calls) == 1
+        assert store.get_certificate_by_subject(root_cert.subject.public_bytes()) is not None
+        assert store.get_issuer(leaf_cert) is not None
+        assert len(calls) == 1
+        assert store.get_issuer(leaf_cert).serial_number == root_cert.serial_number  # type: ignore[union-attr]
+
+    def test_loader_failure_preserves_custom_roots(
+        self, ca_dir: Path, tmp_path: Path
+    ):
+        custom_cert, _ = _generate_cert("Custom Survives", ca=True)
+        store = TrustStore(custom_ca_dir=ca_dir)
+        store.add_custom_ca(_write_pem(custom_cert, tmp_path / "custom.pem"))
+
+        def failing_loader():
+            raise RuntimeError("native store unavailable")
+
+        store._system_ca_loader = failing_loader
+        assert store.load_system_cas() == []
+        roots = store.get_trust_roots(include_system=True)
+        assert [_fingerprint(c) for c in roots] == [_fingerprint(custom_cert)]
+        assert store.is_trusted(custom_cert)
+        assert store.custom_count == 1
+
+    def test_empty_system_loader_is_fail_closed_without_custom(
+        self, ca_dir: Path
+    ):
+        store = TrustStore(custom_ca_dir=ca_dir, system_ca_loader=lambda: [])
+        assert store.load_system_cas() == []
+        assert store.get_trust_roots(include_system=True) == []
+        other, _ = _generate_cert("Unrelated", ca=True)
+        assert store.is_trusted(other) is False
+
+    def test_system_ca_paths_injection_uses_bundle_without_native_fallback(
+        self, ca_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        bundle_cert, _ = _generate_cert("Explicit Bundle Root", ca=True)
+        bundle = _write_pem(bundle_cert, tmp_path / "explicit.pem")
+
+        def forbidden(*args, **kwargs):
+            raise AssertionError("native loader must not run when paths are injected")
+
+        monkeypatch.setattr(
+            trust_store_module.trust_sources,
+            "load_platform_system_certificates",
+            forbidden,
+        )
+        store = TrustStore(custom_ca_dir=ca_dir, system_ca_paths=[bundle])
+        certs = store.load_system_cas()
+        assert _fingerprints(certs) == [_fingerprint(bundle_cert)]
+        assert store.is_trusted(bundle_cert)
+
+    def test_bundle_cache_reloads_when_mtime_or_size_changes(
+        self, ca_dir: Path, tmp_path: Path
+    ):
+        first, _ = _generate_cert("Bundle One", ca=True)
+        second, _ = _generate_cert("Bundle Two", ca=True)
+        bundle = _write_pem(first, tmp_path / "bundle.pem")
+        import os
+
+        store = TrustStore(custom_ca_dir=ca_dir, system_ca_paths=[bundle])
+        assert _fingerprints(store.load_system_cas()) == [_fingerprint(first)]
+        assert len(store._system_cache) == 1
+
+        _write_pem(second, bundle)
+        current = bundle.stat().st_mtime_ns
+        os.utime(bundle, ns=(current + 2_000_000_000, current + 2_000_000_000))
+        assert _fingerprints(store.load_system_cas()) == [_fingerprint(second)]
+
+    def test_loader_bytes_and_asn1_like_items_are_normalized(
+        self, ca_dir: Path
+    ):
+        cert, _ = _generate_cert("Bytes Loader Root", ca=True)
+        store = TrustStore(
+            custom_ca_dir=ca_dir,
+            system_ca_loader=lambda: [
+                cert.public_bytes(serialization.Encoding.PEM),
+                b"malformed",
+                (cert.public_bytes(serialization.Encoding.DER), True),
+            ],
+        )
+        certs = store.load_system_cas()
+        assert _fingerprints(certs) == [_fingerprint(cert)]
+
+    def test_custom_subject_priority_survives_lazy_system_load(
+        self, ca_dir: Path, tmp_path: Path
+    ):
+        system_cert, _ = _generate_cert("Same Subject CA", ca=True)
+        custom_cert, _ = _generate_cert("Same Subject CA", ca=True)
+        store = TrustStore(custom_ca_dir=ca_dir, system_ca_loader=lambda: [system_cert])
+        store.add_custom_ca(_write_pem(custom_cert, tmp_path / "custom.pem"))
+        assert store.is_trusted(system_cert)
+        subject_der = system_cert.subject.public_bytes()
+        assert store.get_certificate_by_subject(subject_der).serial_number == (
+            custom_cert.serial_number
+        )  # type: ignore[union-attr]
+        assert store.remove_custom_ca(_fingerprint(custom_cert)) is True
+        assert store.get_certificate_by_subject(subject_der).serial_number == (
+            system_cert.serial_number
+        )  # type: ignore[union-attr]

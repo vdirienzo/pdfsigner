@@ -27,6 +27,7 @@ from pyhanko_certvalidator.fetchers.requests_fetchers import RequestsFetcherBack
 from pyhanko_certvalidator.policy_decl import CertRevTrustPolicy, RevocationCheckingPolicy
 
 from pdfsigner.core.certificate.trust_store import TrustStore
+from pdfsigner.core.platform import trust_sources
 from pdfsigner.core.validator.validator_types import SignatureStatus
 
 __all__ = [
@@ -91,43 +92,66 @@ def _dedupe_asn1(certs: Iterable[asn1_x509.Certificate]) -> list[asn1_x509.Certi
     return result
 
 
+def _safe_asn1_certificates(certs: Iterable[Any]) -> list[asn1_x509.Certificate]:
+    converted: list[asn1_x509.Certificate] = []
+    for cert in certs:
+        try:
+            converted.append(_to_asn1_certificate(cert))
+        except Exception as exc:
+            logger.debug(f"Skipping invalid trust root during conversion: {exc}")
+    return _dedupe_asn1(converted)
+
+
 def _root_kwargs(
     trust_store: TrustStore | None,
     policy: ValidationPolicy,
     trust_roots: list[Any] | None,
 ) -> dict[str, Any]:
+    """Return explicit trust roots for pyHanko, never ``trust_roots=None``.
+
+    Passing ``None`` makes pyHanko fall back to its own OS trust discovery,
+    which bypasses PDFSigner's trust store/policy and can silently trust
+    roots the user disabled. Missing system or custom roots therefore yield
+    an explicit empty list (fail-closed).
+    """
     if trust_roots is not None:
-        return {"trust_roots": _dedupe_asn1(_to_asn1_certificate(c) for c in trust_roots)}
+        return {"trust_roots": _safe_asn1_certificates(trust_roots)}
 
     custom_certs: list[asn1_x509.Certificate] = []
     if trust_store is not None:
         try:
-            custom_certs = [
-                _to_asn1_certificate(cert)
-                for cert in trust_store.get_trust_roots(include_system=False)
-            ]
-        except Exception:
-            custom_certs = []
-    custom_certs = _dedupe_asn1(custom_certs)
-
-    if policy.use_system_roots:
-        system_certs: list[asn1_x509.Certificate] = []
-        if trust_store is not None:
+            custom_certs = _safe_asn1_certificates(
+                trust_store.get_trust_roots(include_system=False)
+            )
+        except Exception as exc:
+            logger.debug(f"Could not load custom trust roots: {exc}")
             try:
-                system_certs = [
-                    _to_asn1_certificate(cert) for cert in trust_store.load_system_cas()
-                ]
+                custom_certs = _safe_asn1_certificates(
+                    trust_store.list_custom_cas()
+                )
             except Exception:
-                system_certs = []
-        system_certs = _dedupe_asn1(system_certs)
-        if system_certs:
-            return {"trust_roots": _dedupe_asn1([*system_certs, *custom_certs])}
-        # No system bundle available: use pyHanko's OS trust fallback with
-        # custom roots appended, never an empty explicit root list.
-        return {"trust_roots": None, "extra_trust_roots": custom_certs}
+                custom_certs = []
 
-    # Explicitly empty list instead of None so pyHanko does not fall back to OS roots.
-    return {"trust_roots": custom_certs}
+    if not policy.use_system_roots:
+        return {"trust_roots": _safe_asn1_certificates(custom_certs)}
+
+    system_certs: list[asn1_x509.Certificate] = []
+    if trust_store is not None:
+        try:
+            system_certs = _safe_asn1_certificates(trust_store.load_system_cas())
+        except Exception as exc:
+            logger.debug(f"Could not load system trust roots from store: {exc}")
+            system_certs = []
+    else:
+        try:
+            system_certs = _safe_asn1_certificates(
+                trust_sources.load_platform_system_certificates()
+            )
+        except Exception as exc:
+            logger.debug(f"Could not load native system trust roots: {exc}")
+            system_certs = []
+
+    return {"trust_roots": _dedupe_asn1([*system_certs, *custom_certs])}
 
 
 def build_validation_context(

@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
 )
 
 from pdfsigner.config.settings import Settings
+from pdfsigner.core.certificate.trust_store import TrustStore
 from pdfsigner.core.validator.validator_types import (
     SignatureInfo,
     SignatureStatus,
@@ -62,6 +63,7 @@ from pdfsigner.gui.dialogs.progress_dialog import ProgressDialog
 from pdfsigner.gui.dialogs.shortcuts_dialog import ShortcutsDialog, shortcut_groups
 from pdfsigner.gui.dialogs.signature_options_dialog import SignatureOptionsDialog
 from pdfsigner.gui.dialogs.template_editor_dialog import TemplateEditorDialog
+from pdfsigner.gui.dialogs.trust_issuer_dialog import TrustIssuerDialog
 from pdfsigner.gui.dialogs.validation_dialog import ValidationDialog
 from pdfsigner.gui.models import CertificateChoice, SignFileResult, SignOutcome
 from pdfsigner.gui.recent_files import RecentFilesStore
@@ -492,6 +494,55 @@ def test_validation_dialog_states_accessible(qapp):
             assert_accessible(dialog, f"ValidationDialog({state})")
         finally:
             _cleanup(qapp, dialog)
+
+
+def test_trust_issuer_dialog_accessible(qapp, tmp_path):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Accessible Root CA")])
+    now = datetime.now(UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=365))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    store = TrustStore(custom_ca_dir=tmp_path / "cas", system_ca_paths=[])
+    dialog = TrustIssuerDialog(certificate=cert, trust_store=store)
+    try:
+        dialog.confirm_checkbox.setChecked(True)
+        assert_accessible(dialog, "TrustIssuerDialog")
+    finally:
+        _cleanup(qapp, dialog)
+
+    untrusted = ValidationResult(
+        file_path=Path("/documents/untrusted.pdf"),
+        is_signed=True,
+        signature_count=1,
+        all_valid=False,
+        all_trusted=False,
+        signatures=[
+            _signature_info(
+                status=SignatureStatus.INTACT_UNTRUSTED,
+                status_message="Signature is intact but signer certificate is not trusted",
+                trusted=False,
+                integrity_ok=True,
+                timestamp_trusted=False,
+                certificate_bytes=cert.public_bytes(serialization.Encoding.DER),
+            )
+        ],
+        error=None,
+    )
+    validation = ValidationDialog(result=untrusted)
+    try:
+        assert len(validation.trust_issuer_buttons) == 1
+        assert_accessible(validation, "ValidationDialog(untrusted)")
+    finally:
+        _cleanup(qapp, validation)
 
 
 def test_export_report_dialog_states_accessible(qapp, tmp_path):

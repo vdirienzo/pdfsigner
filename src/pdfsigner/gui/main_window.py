@@ -138,6 +138,7 @@ class MainWindow(QMainWindow):
         self._validation_retry_pending: list[Path] = []
         self._validation_retry_current: Path | None = None
         self._validation_retry_result: ValidationResult | None = None
+        self._validation_dialog: ValidationDialog | None = None
         self._file_details_target: Path | None = None
         self._scan_queue: list[Path] = []
         self._scan_running = False
@@ -2153,7 +2154,43 @@ class MainWindow(QMainWindow):
 
     def _show_validation_dialog(self, result: ValidationResult) -> None:
         dialog = ValidationDialog(self, result=result)
-        dialog.exec()
+        setter = getattr(dialog, "set_validation_password", None)
+        if callable(setter):
+            setter(self._pdf_passwords.get(normalize_pdf_path(result.file_path)))
+        trust_signal = getattr(dialog, "trust_updated", None)
+        if trust_signal is not None and hasattr(trust_signal, "connect"):
+            trust_signal.connect(
+                lambda _cert, path=result.file_path: self._on_trust_updated(path)
+            )
+        self._validation_dialog = dialog
+        try:
+            dialog.exec()
+        finally:
+            if self._validation_dialog is dialog:
+                self._validation_dialog = None
+
+    def _on_trust_updated(self, path: Path) -> None:
+        """Revalidate a PDF after the user trusted its issuer certificate."""
+        target = Path(path)
+        self._validation_cache.pop(target, None)
+        worker = ValidateWorker([target], passwords=dict(self._pdf_passwords))
+        worker.finished.connect(self._on_trust_revalidation_finished)
+        worker.failed.connect(self._on_validation_failed)
+        start_worker(worker, self, self._threads)
+
+    def _on_trust_revalidation_finished(self, results: object) -> None:
+        validated = (
+            [item for item in results if isinstance(item, ValidationResult)]
+            if isinstance(results, (list, tuple))
+            else []
+        )
+        for result in validated:
+            self._apply_validation_result(result)
+        if validated:
+            message = _("Certificate trusted — validation refreshed")
+            self.status_label.setText(message)
+            self.statusBar().showMessage(message, 4000)
+            self.show_toast(message, tone="success")
 
     # ---------------------------------------------------- background scan
 

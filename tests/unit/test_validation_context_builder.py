@@ -358,7 +358,7 @@ class TestBuildValidationContext:
         assert isinstance(trust_roots[0], asn1_x509.Certificate)
         assert trust_roots[0].serial_number == root.serial_number
 
-    def test_use_system_roots_true_without_bundle_uses_os_fallback_and_extra_roots(
+    def test_use_system_roots_true_without_bundle_keeps_explicit_custom_only(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
         captured: dict[str, object] = {}
@@ -382,10 +382,11 @@ class TestBuildValidationContext:
                 store,
                 policy=ValidationPolicy(use_system_roots=True, allow_network=False),
             )
-        assert captured.get("trust_roots") is None
-        extra = captured["extra_trust_roots"]
-        assert isinstance(extra, list) and len(extra) == 1
-        assert extra[0].serial_number == root.serial_number
+        roots = captured.get("trust_roots")
+        assert roots is not None
+        assert isinstance(roots, list) and len(roots) == 1
+        assert roots[0].serial_number == root.serial_number
+        assert "extra_trust_roots" not in captured
 
     def test_use_system_roots_true_with_bundle_loads_explicit_roots(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -596,3 +597,148 @@ class TestDSSRevocationPolicyGuards:
                     store,
                     policy=ValidationPolicy(use_system_roots=False, allow_network=False),
                 )
+
+
+class TestRootSelectionAlwaysExplicit:
+    def test_root_kwargs_system_and_custom_deduped(
+        self, tmp_path: Path
+    ):
+        shared, _ = _make_cert("Shared Root CA")
+        system_only, _ = _make_cert("System Only Root CA")
+        custom_only, _ = _make_cert("Custom Only Root CA")
+        store = TrustStore(
+            custom_ca_dir=tmp_path / "cas",
+            system_ca_loader=lambda: [shared, system_only, shared],
+        )
+        store.add_custom_ca_bytes(_pem(custom_only))
+        store.add_custom_ca_bytes(_pem(shared))
+        kwargs = vc_module._root_kwargs(
+            store,
+            ValidationPolicy(use_system_roots=True, allow_network=False),
+            None,
+        )
+        roots = kwargs["trust_roots"]
+        assert roots is not None
+        assert "extra_trust_roots" not in kwargs
+        serials = [cert.serial_number for cert in roots]
+        assert len(serials) == len(set(serials)) == 3
+        assert set(serials) == {
+            shared.serial_number,
+            system_only.serial_number,
+            custom_only.serial_number,
+        }
+
+    def test_root_kwargs_system_disabled_returns_custom_only(
+        self, tmp_path: Path
+    ):
+        system_root, _ = _make_cert("Disabled System Root")
+        custom_root, _ = _make_cert("Enabled Custom Root")
+        store = TrustStore(
+            custom_ca_dir=tmp_path / "cas",
+            system_ca_loader=lambda: [system_root],
+        )
+        store.add_custom_ca_bytes(_pem(custom_root))
+        kwargs = vc_module._root_kwargs(
+            store,
+            ValidationPolicy(use_system_roots=False, allow_network=False),
+            None,
+        )
+        roots = kwargs["trust_roots"]
+        assert roots is not None
+        assert [cert.serial_number for cert in roots] == [custom_root.serial_number]
+
+    def test_root_kwargs_empty_system_and_custom_is_explicit_empty(
+        self, tmp_path: Path
+    ):
+        store = TrustStore(custom_ca_dir=tmp_path / "cas", system_ca_loader=lambda: [])
+        kwargs = vc_module._root_kwargs(
+            store,
+            ValidationPolicy(use_system_roots=True, allow_network=False),
+            None,
+        )
+        assert kwargs == {"trust_roots": []}
+
+    def test_root_kwargs_loader_failure_preserves_custom(
+        self, tmp_path: Path
+    ):
+        custom_root, _ = _make_cert("Fallback Custom Root")
+        store = TrustStore(custom_ca_dir=tmp_path / "cas")
+
+        def failing_loader():
+            raise RuntimeError("loader exploded")
+
+        store._system_ca_loader = failing_loader
+        store.add_custom_ca_bytes(_pem(custom_root))
+        kwargs = vc_module._root_kwargs(
+            store,
+            ValidationPolicy(use_system_roots=True, allow_network=False),
+            None,
+        )
+        roots = kwargs["trust_roots"]
+        assert roots is not None
+        assert [cert.serial_number for cert in roots] == [custom_root.serial_number]
+
+    def test_root_kwargs_none_store_loads_native_roots_explicitly(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        native_root, _ = _make_cert("Native Root")
+        monkeypatch.setattr(
+            vc_module.trust_sources,
+            "load_platform_system_certificates",
+            lambda: [native_root],
+        )
+        kwargs = vc_module._root_kwargs(
+            None,
+            ValidationPolicy(use_system_roots=True, allow_network=False),
+            None,
+        )
+        assert kwargs["trust_roots"] is not None
+        assert [cert.serial_number for cert in kwargs["trust_roots"]] == [
+            native_root.serial_number
+        ]
+
+        monkeypatch.setattr(
+            vc_module.trust_sources,
+            "load_platform_system_certificates",
+            lambda: [],
+        )
+        empty_kwargs = vc_module._root_kwargs(
+            None,
+            ValidationPolicy(use_system_roots=True, allow_network=False),
+            None,
+        )
+        assert empty_kwargs == {"trust_roots": []}
+
+    def test_root_kwargs_explicit_trust_roots_deduped(self):
+        cert, _ = _make_cert("Explicit Root")
+        kwargs = vc_module._root_kwargs(
+            None,
+            ValidationPolicy(use_system_roots=False, allow_network=False),
+            [cert, cert],
+        )
+        assert len(kwargs["trust_roots"]) == 1
+        assert kwargs["trust_roots"][0].serial_number == cert.serial_number
+
+    def test_build_validation_context_never_passes_none_trust_roots_when_empty(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        captured: dict[str, object] = {}
+
+        class FakeValidationContext:
+            def __init__(self, **kwargs):
+                captured.update(kwargs)
+
+        monkeypatch.setattr(vc_module, "ValidationContext", FakeValidationContext)
+        store = TrustStore(custom_ca_dir=tmp_path / "cas", system_ca_loader=lambda: [])
+        pdf = _make_pdf(tmp_path / "plain.pdf")
+        with open(pdf, "rb") as stream:
+            reader = PdfFileReader(stream, strict=False)
+            build_validation_context(
+                reader,
+                store,
+                policy=ValidationPolicy(use_system_roots=True, allow_network=False),
+            )
+        assert "trust_roots" in captured
+        assert captured["trust_roots"] == []
+        assert "trust_roots" in captured and captured["trust_roots"] is not None
+        assert "extra_trust_roots" not in captured
