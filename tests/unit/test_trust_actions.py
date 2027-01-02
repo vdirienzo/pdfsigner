@@ -257,3 +257,19 @@ class TestTrustIssuer:
 
 def _fingerprint(cert: x509.Certificate) -> str:
     return hashlib.sha256(_der(cert)).hexdigest()
+
+
+class TestTrustIssuerPathSafety:
+    def test_rejects_oversized_path_and_bytes(self, tmp_path: Path):
+        root, _ = _make_cert("Oversized Root", ca=True)
+        store = TrustStore(custom_ca_dir=tmp_path / "cas", system_ca_paths=[])
+        oversized = tmp_path / "oversized.pem"
+        oversized.write_bytes(b"x" * (1024 * 1024 + 1))
+        with pytest.raises(ValueError, match="size"):
+            trust_issuer(oversized, store)
+        with pytest.raises(ValueError, match="size"):
+            trust_issuer(b"x" * (1024 * 1024 + 1), store)
+        with pytest.raises(FileNotFoundError):
+            trust_issuer(tmp_path / "missing.pem", store)
+        assert store.custom_count == 0
+        assert root.subject.rfc4514_string() not in store._trusted_fingerprints

@@ -12,13 +12,26 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
+from pyhanko.pdf_utils import generic
+from pyhanko.pdf_utils.crypt.permissions import StandardPermissions
+from pyhanko.pdf_utils.generic import pdf_name
+from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
+from pyhanko.pdf_utils.reader import PdfFileReader
+from pyhanko.pdf_utils.writer import PdfFileWriter
+from pyhanko.sign import signers
+from pyhanko.sign.fields import SigFieldSpec
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QDialog, QLabel
 
 from pdfsigner.config.settings import Settings
 from pdfsigner.core.certificate.chain_validator import ChainValidationResult
-from pdfsigner.core.certificate.trust_actions import format_certificate_fingerprint
+from pdfsigner.core.certificate.trust_actions import (
+    format_certificate_fingerprint,
+    issuer_candidate_for_signature,
+)
 from pdfsigner.core.certificate.trust_store import TrustStore
+from pdfsigner.core.validator.pdf_validator import PDFValidator
+from pdfsigner.core.validator.validation_context import ValidationPolicy
 from pdfsigner.core.validator.validator_types import (
     SignatureInfo,
     SignatureStatus,
@@ -55,7 +68,7 @@ def _make_cert(
     subject = _name(cn)
     signing_key = issuer_key if issuer is not None and issuer_key is not None else key
     now = datetime.now(UTC)
-    cert = (
+    builder = (
         x509.CertificateBuilder()
         .subject_name(subject)
         .issuer_name(issuer.subject if issuer is not None else subject)
@@ -64,8 +77,31 @@ def _make_cert(
         .not_valid_before(now - timedelta(days=1))
         .not_valid_after(now + timedelta(days=365))
         .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
-        .sign(signing_key, hashes.SHA256())
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=not ca,
+                content_commitment=not ca,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=ca,
+                crl_sign=ca,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(key.public_key()),
+            critical=False,
+        )
     )
+    if issuer is not None:
+        builder = builder.add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer.public_key()),
+            critical=False,
+        )
+    cert = builder.sign(signing_key, hashes.SHA256())
     return cert, key
 
 
@@ -115,6 +151,78 @@ def _result(pdf: Path, signature: SignatureInfo, *, trusted: bool = False) -> Va
         signatures=[signature],
         error=None,
     )
+
+
+ENCRYPTED_PDF_PASSWORD = "encrypted-pdf-secret"  # noqa: S105
+
+
+def _encrypted_page() -> generic.DictionaryObject:
+    return generic.DictionaryObject(
+        {
+            pdf_name("/Type"): pdf_name("/Page"),
+            pdf_name("/MediaBox"): generic.ArrayObject(
+                [generic.NumberObject(value) for value in (0, 0, 612, 792)]
+            ),
+            pdf_name("/Resources"): generic.DictionaryObject(),
+        }
+    )
+
+
+def _make_encrypted_signed_pdf(tmp_path: Path):
+    password = ENCRYPTED_PDF_PASSWORD
+    root, root_key = _make_cert("Encrypted Root CA", ca=True)
+    leaf, leaf_key = _make_cert("Encrypted Signer", issuer=root, issuer_key=root_key, ca=False)
+    key_path = tmp_path / "encrypted-signer-key.pem"
+    cert_path = tmp_path / "encrypted-signer-cert.pem"
+    chain_path = tmp_path / "encrypted-signer-chain.pem"
+    key_path.write_bytes(
+        leaf_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    cert_path.write_bytes(leaf.public_bytes(serialization.Encoding.PEM))
+    chain_path.write_bytes(root.public_bytes(serialization.Encoding.PEM))
+    signer = signers.SimpleSigner.load(
+        key_file=str(key_path),
+        cert_file=str(cert_path),
+        ca_chain_files=(str(chain_path),),
+        key_passphrase=None,
+    )
+    source = tmp_path / "encrypted-source.pdf"
+    writer = PdfFileWriter()
+    writer.insert_page(_encrypted_page())
+    writer.encrypt(
+        password,
+        password,
+        perms=StandardPermissions.allow_everything(),
+    )
+    with source.open("wb") as handle:
+        writer.write(handle)
+    output = tmp_path / "encrypted-signed.pdf"
+    with source.open("rb") as inf:
+        reader = PdfFileReader(inf, strict=False)
+        reader.decrypt(password)
+        inf.seek(0)
+        encrypted_writer = IncrementalPdfFileWriter(inf, strict=False)
+        encrypted_writer.encrypt(password)
+        signed = signers.sign_pdf(
+            encrypted_writer,
+            signers.PdfSignatureMetadata(field_name="Signature1"),
+            signer=signer,
+            new_field_spec=SigFieldSpec(sig_field_name="Signature1"),
+        )
+        output.write_bytes(signed.getbuffer())
+    store = TrustStore(custom_ca_dir=tmp_path / "encrypted-cas", system_ca_paths=[])
+    result = PDFValidator(
+        trust_store=store,
+        policy=ValidationPolicy(use_system_roots=False, allow_network=False),
+    ).validate(output, password=password)
+    assert result.error is None
+    assert result.encrypted is True
+    assert result.signatures[0].status == SignatureStatus.INTACT_UNTRUSTED
+    return output, result, store, root, password
 
 
 @pytest.fixture
@@ -222,6 +330,28 @@ class TestTrustIssuerDialog:
             assert store.custom_count == 1
             assert store.is_trusted(leaf)
             assert (tmp_path / "cas" / f"{leaf.fingerprint(hashes.SHA256()).hex()}.pem").exists()
+        finally:
+            dialog.deleteLater()
+
+    def test_default_store_honors_settings_resolver(
+        self, qapp, tmp_path: Path, root_cert: x509.Certificate, monkeypatch: pytest.MonkeyPatch
+    ):
+        store = TrustStore(custom_ca_dir=tmp_path / "configured-cas", system_ca_paths=[])
+        calls: list[int] = []
+
+        def resolver():
+            calls.append(1)
+            return store
+
+        monkeypatch.setattr(tid_module, "default_trust_store", resolver)
+        dialog = TrustIssuerDialog(certificate=root_cert)
+        try:
+            assert calls == [1]
+            assert dialog.trust_store is store
+            dialog.confirm_checkbox.setChecked(True)
+            dialog.trust_button.click()
+            assert dialog.result() == QDialog.DialogCode.Accepted
+            assert store.custom_count == 1
         finally:
             dialog.deleteLater()
 
@@ -347,6 +477,30 @@ class TestValidationDialogTrustAction:
             assert updated == []
         finally:
             dialog.deleteLater()
+
+
+class TestValidationDialogEncryptedTrustCandidate:
+    def test_candidate_requires_password_and_setter_rebuilds(self, qapp, tmp_path: Path):
+        pdf, result, store, root, password = _make_encrypted_signed_pdf(tmp_path)
+        signature = result.signatures[0]
+        assert issuer_candidate_for_signature(signature, pdf_path=pdf, password=None) is None
+        candidate = issuer_candidate_for_signature(signature, pdf_path=pdf, password=password)
+        assert candidate is not None
+        assert candidate.serial_number == root.serial_number
+
+        no_password = ValidationDialog(result=result, trust_store=store)
+        try:
+            assert no_password.trust_issuer_buttons == []
+            no_password.set_validation_password(password)
+            assert len(no_password.trust_issuer_buttons) == 1
+        finally:
+            no_password.deleteLater()
+
+        with_password = ValidationDialog(result=result, trust_store=store, password=password)
+        try:
+            assert len(with_password.trust_issuer_buttons) == 1
+        finally:
+            with_password.deleteLater()
 
 
 # ---------------------------------------------------------------------------
@@ -493,6 +647,132 @@ class TestMainWindowTrustRevalidation:
             assert window.file_list.get_status(pdf) == "signed"
             assert "Certificate trusted" in window.statusBar().currentMessage()
             assert window.toast.property("tone") == "success"
+        finally:
+            _close_window(window, qapp)
+
+
+class TestMainWindowTrustRefreshEdgeCases:
+    def test_show_validation_dialog_passes_cached_encrypted_password(
+        self, window_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        _settings, _store, qapp = window_env
+        from pdfsigner.gui import main_window as main_module
+        from pdfsigner.gui.dialogs.validation_dialog import ValidationDialog as RealDialog
+
+        pdf, result, _store_obj, root, password = _make_encrypted_signed_pdf(tmp_path)
+        window = _make_window(window_env)
+        instances: list[RealDialog] = []
+
+        class RecordingValidationDialog(RealDialog):
+            def __init__(
+                self,
+                parent=None,
+                result=None,
+                trust_store=None,
+                password=None,
+            ):
+                super().__init__(
+                    parent,
+                    result=result,
+                    trust_store=trust_store,
+                    password=password,
+                )
+                instances.append(self)
+
+            def exec(self):
+                return 0
+
+        try:
+            window._pdf_passwords[pdf.resolve()] = password
+            monkeypatch.setattr(main_module, "ValidationDialog", RecordingValidationDialog)
+            window._show_validation_dialog(result)
+            assert len(instances) == 1
+            assert len(instances[0].trust_issuer_buttons) == 1
+            assert result.signatures[0].certificate_bytes is not None
+        finally:
+            _close_window(window, qapp)
+
+    def test_revalidation_updates_open_dialog_and_removes_stale_trust_button(
+        self, window_env, tmp_path: Path
+    ):
+        _settings, _store, qapp = window_env
+        window = _make_window(window_env)
+        try:
+            pdf = tmp_path / "stale.pdf"
+            root, _ = _make_cert("Stale Root CA", ca=True)
+            untrusted = _result(pdf, _signature(root), trusted=False)
+            valid = _result(pdf, _signature(root, status=SignatureStatus.VALID), trusted=True)
+            window.file_list.add_file(pdf)
+            dialog = ValidationDialog(
+                result=untrusted,
+                trust_store=TrustStore(custom_ca_dir=tmp_path / "cas", system_ca_paths=[]),
+            )
+            window._validation_dialog = dialog
+            window._validation_dialog_path = pdf
+            try:
+                assert len(dialog.trust_issuer_buttons) == 1
+                window._on_trust_revalidation_finished([valid])
+                assert dialog.validation_result is valid
+                assert dialog.summary_label is not None
+                assert dialog.summary_label.text() == "All signatures are valid and trusted (1)"
+                assert dialog.trust_issuer_buttons == []
+                assert dialog.summary_chip is not None
+                assert dialog.summary_chip.text() == "Valid"
+                assert window.toast.property("tone") == "success"
+            finally:
+                dialog.deleteLater()
+        finally:
+            _close_window(window, qapp)
+
+    def test_still_untrusted_and_error_revalidation_never_show_success(
+        self, window_env, tmp_path: Path
+    ):
+        _settings, _store, qapp = window_env
+        window = _make_window(window_env)
+        try:
+            pdf = tmp_path / "still-untrusted.pdf"
+            root, _ = _make_cert("Still Untrusted Root", ca=True)
+            untrusted = _result(pdf, _signature(root), trusted=False)
+            window.file_list.add_file(pdf)
+
+            window._on_trust_revalidation_finished([untrusted])
+            message = window.toast.message_label.text()
+            assert "Certificate trusted — validation refreshed" not in message
+            assert "still not valid and trusted" in message
+            assert window.toast.property("tone") == "warning"
+            assert "refreshed" not in window.statusBar().currentMessage().lower()
+
+            error_result = ValidationResult(
+                file_path=pdf,
+                is_signed=False,
+                signature_count=0,
+                all_valid=False,
+                all_trusted=False,
+                signatures=[],
+                error="Corrupt PDF structure",
+            )
+            window._on_trust_revalidation_finished([error_result])
+            error_message = window.toast.message_label.text()
+            assert "validation failed" in error_message
+            assert "Corrupt PDF structure" in error_message
+            assert window.toast.property("tone") == "error"
+
+            # A signed but still untrusted result must update an open dialog too.
+            dialog = ValidationDialog(
+                result=untrusted,
+                trust_store=TrustStore(custom_ca_dir=tmp_path / "cas2", system_ca_paths=[]),
+            )
+            window._validation_dialog = dialog
+            window._validation_dialog_path = pdf
+            try:
+                window._on_trust_revalidation_finished([untrusted])
+                assert dialog.validation_result is untrusted
+                assert dialog.summary_chip is not None
+                assert dialog.summary_chip.text() == "Untrusted"
+            finally:
+                window._validation_dialog = None
+                window._validation_dialog_path = None
+                dialog.deleteLater()
         finally:
             _close_window(window, qapp)
 

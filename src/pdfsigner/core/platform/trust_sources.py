@@ -29,6 +29,7 @@ from pathlib import Path
 
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.serialization import pkcs7
 from loguru import logger
 
 from pdfsigner.core.platform import paths as platform_paths
@@ -181,23 +182,49 @@ def _load_bundle_paths(paths: Iterable[str | Path]) -> list[x509.Certificate]:
 def _parse_enum_entry(entry: object) -> list[x509.Certificate]:
     if isinstance(entry, x509.Certificate):
         return [entry]
+    encoding: str | None = None
     if isinstance(entry, (bytes, bytearray)):
         data = bytes(entry)
     elif isinstance(entry, str):
         data = entry.encode("utf-8", errors="ignore")
     elif isinstance(entry, (tuple, list)) and entry:
-        return _parse_enum_entry(entry[0])
+        if len(entry) > 1 and isinstance(entry[1], str):
+            encoding = entry[1].lower()
+        return _parse_enum_data(entry[0], encoding)
+    else:
+        return []
+    return _parse_enum_data(data, encoding)
+
+
+def _parse_enum_data(value: object, encoding: str | None = None) -> list[x509.Certificate]:
+    if isinstance(value, (tuple, list)) and value:
+        return _parse_enum_entry(value)
+    if isinstance(value, x509.Certificate):
+        return [value]
+    if isinstance(value, (bytes, bytearray)):
+        data = bytes(value)
+    elif isinstance(value, str):
+        data = value.encode("utf-8", errors="ignore")
     else:
         return []
     if not data:
         return []
     if b"-----BEGIN CERTIFICATE-----" in data:
         return parse_certificates(data)
+    if encoding in {"pkcs_7_asn", "pkcs7", "pkcs_7"}:
+        try:
+            return list(pkcs7.load_der_pkcs7_certificates(data))
+        except Exception as exc:
+            logger.debug(f"Skipping malformed Windows PKCS#7 entry: {exc}")
+            return []
     try:
         return [x509.load_der_x509_certificate(data)]
-    except Exception as exc:
-        logger.debug(f"Skipping malformed Windows certificate entry: {exc}")
-        return []
+    except Exception as x509_exc:
+        try:
+            return list(pkcs7.load_der_pkcs7_certificates(data))
+        except Exception:
+            logger.debug(f"Skipping malformed Windows certificate entry: {x509_exc}")
+            return []
 
 
 def load_windows_system_certificates(

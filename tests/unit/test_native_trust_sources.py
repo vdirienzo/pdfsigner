@@ -12,6 +12,7 @@ import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.serialization import pkcs7
 from cryptography.x509.oid import NameOID
 
 from pdfsigner.core.platform import trust_sources
@@ -132,6 +133,35 @@ class TestWindowsTrustSource:
         monkeypatch.setattr(trust_sources, "get_trust_store_paths", lambda: [bundle])
         certs = trust_sources.load_windows_system_certificates()
         assert _fingerprints(certs) == _fingerprints([fallback])
+
+
+class TestWindowsPkcs7Entries:
+    def test_decodes_pkcs7_asn_windows_store_entry(self, monkeypatch: pytest.MonkeyPatch):
+        root = _cert("Windows PKCS7 Root")
+        ca = _cert("Windows PKCS7 CA")
+        blob = pkcs7.serialize_certificates([root, ca], serialization.Encoding.DER)
+        monkeypatch.setattr(
+            trust_sources.ssl,
+            "enum_certificates",
+            lambda store: [(blob, "pkcs_7_asn", True)] if store == "ROOT" else [],
+            raising=False,
+        )
+        certs = trust_sources.load_windows_system_certificates()
+        assert _fingerprints(certs) == _fingerprints([root, ca])
+
+    def test_malformed_pkcs7_entry_is_skipped(self, monkeypatch: pytest.MonkeyPatch):
+        valid = _cert("Valid DER Root")
+        monkeypatch.setattr(
+            trust_sources.ssl,
+            "enum_certificates",
+            lambda store: [
+                (b"not-pkcs7", "pkcs_7_asn", True),
+                (_der(valid), "x509_asn", True),
+            ],
+            raising=False,
+        )
+        certs = trust_sources.load_windows_system_certificates()
+        assert _fingerprints(certs) == _fingerprints([valid])
 
 
 class TestMacOSTrustSource:

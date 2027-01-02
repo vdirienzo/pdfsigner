@@ -423,25 +423,7 @@ class TrustStore:
     # System trust roots
     # ------------------------------------------------------------------
     def _load_system_bundle(self, ca_path: Path) -> list[x509.Certificate]:
-        data = ca_path.read_bytes()
-        certs: list[x509.Certificate] = []
-        if b"-----BEGIN CERTIFICATE-----" in data:
-            parts = data.split(b"-----BEGIN CERTIFICATE-----")
-            for part in parts[1:]:
-                end = part.find(b"-----END CERTIFICATE-----")
-                if end < 0:
-                    continue
-                block = b"-----BEGIN CERTIFICATE-----" + part[:end] + b"-----END CERTIFICATE-----"
-                try:
-                    certs.append(x509.load_pem_x509_certificate(block))
-                except Exception as exc:
-                    logger.debug(f"Skipping malformed certificate block in {ca_path}: {exc}")
-        else:
-            try:
-                certs.append(x509.load_der_x509_certificate(data))
-            except Exception as exc:
-                logger.debug(f"Skipping malformed DER bundle {ca_path}: {exc}")
-        return certs
+        return trust_sources.parse_certificates(ca_path.read_bytes())
 
     def _system_paths_overridden(self) -> bool:
         if self._system_ca_paths_explicit:

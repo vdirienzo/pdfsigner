@@ -248,6 +248,71 @@ class ValidationDialog(QDialog):
         self._content_layout.setSpacing(12)
         self._root_layout.addLayout(self._content_layout, 1)
 
+        footer = QFrame(self)
+        footer.setObjectName("dialogFooter")
+        buttons = QHBoxLayout(footer)
+        buttons.setContentsMargins(0, 12, 0, 0)
+        buttons.setSpacing(8)
+        buttons.addStretch(1)
+        self.footer = footer
+        self._footer_buttons = buttons
+
+        close_button = QPushButton(_("Close"), footer)
+        close_button.setObjectName("closeButton")
+        close_button.setAccessibleName(_("Close"))
+        close_button.clicked.connect(self.accept)
+        self.close_button = close_button
+        buttons.addWidget(close_button)
+        self._root_layout.addWidget(footer)
+
+        self._update_export_button(result)
+        self._render_result(result)
+
+    # ------------------------------------------------------------------
+    # Result rendering / refresh
+    # ------------------------------------------------------------------
+    def _clear_content(self) -> None:
+        while self._content_layout.count():
+            item = self._content_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+        self.signature_cards.clear()
+        self.document_timestamp_cards.clear()
+        self.view_certificate_buttons.clear()
+        self.trust_issuer_buttons.clear()
+        self.summary_icon = None
+        self.summary_label = None
+        self.summary_chip = None
+        self.summary_card = None
+        self.unsigned_label = None
+        self.error_label = None
+        self.error_message_label = None
+        self.empty_label = None
+        self.empty_title = None
+        self.empty_icon = None
+        self.unsigned_icon = None
+        self.error_icon = None
+        self.encrypted_label = None
+        self.encrypted_title = None
+        self.encryption_badge = None
+        self.file_label = None
+        self.scroll_area = None
+        self.cards_container = None
+
+    def _update_header_subtitle(self, result: ValidationResult | None) -> None:
+        if result is not None and getattr(result, "file_path", None):
+            subtitle = str(result.file_path.name)
+        else:
+            subtitle = _("Inspect signature status and certification details.")
+        self.header.subtitle_label.setText(subtitle)
+
+    def _render_result(self, result: ValidationResult | None) -> None:
+        self.validation_result = result
+        self._clear_content()
+        self._update_header_subtitle(result)
         if result is None:
             self._show_empty(self._content_layout)
         elif result.error:
@@ -263,30 +328,30 @@ class ValidationDialog(QDialog):
         else:
             self._show_signatures(self._content_layout, result)
 
-        footer = QFrame(self)
-        footer.setObjectName("dialogFooter")
-        buttons = QHBoxLayout(footer)
-        buttons.setContentsMargins(0, 12, 0, 0)
-        buttons.setSpacing(8)
-        buttons.addStretch(1)
-
-        if result is not None and result.is_signed and not result.error:
-            export_button = QPushButton(_("Export Report"), footer)
+    def _update_export_button(self, result: ValidationResult | None) -> None:
+        should_show = result is not None and result.is_signed and not result.error
+        if should_show and self.export_button is None:
+            export_button = QPushButton(_("Export Report"), self.footer)
             export_button.setObjectName("primaryButton")
             export_button.setAccessibleName(_("Export Report"))
             icons.apply_icon(export_button, "download", tone="on_accent", size=16)
             export_button.clicked.connect(self._on_export_clicked)
             self.export_button = export_button
-            buttons.addWidget(export_button)
+            close_index = self._footer_buttons.indexOf(self.close_button)
+            self._footer_buttons.insertWidget(
+                max(0, close_index) if close_index >= 0 else 0, export_button
+            )
+        elif self.export_button is not None:
+            self.export_button.setVisible(should_show)
 
-        close_button = QPushButton(_("Close"), footer)
-        close_button.setObjectName("closeButton")
-        close_button.setAccessibleName(_("Close"))
-        close_button.clicked.connect(self.accept)
-        self.close_button = close_button
-        buttons.addWidget(close_button)
-
-        self._root_layout.addWidget(footer)
+    def update_result(self, result: ValidationResult | None) -> None:
+        """Refresh the displayed validation state after revalidation."""
+        self._render_result(result)
+        self._update_export_button(result)
+        if self.export_button is not None:
+            self.export_button.setVisible(
+                result is not None and result.is_signed and not result.error
+            )
 
     # ------------------------------------------------------------------
     # Content builders
@@ -974,7 +1039,16 @@ class ValidationDialog(QDialog):
     # ------------------------------------------------------------------
     def set_validation_password(self, password: str | None) -> None:
         """Provide an in-memory password for encrypted PDF chain discovery."""
+        if password == self._validation_password:
+            return
         self._validation_password = password
+        if self.validation_result is not None:
+            self._render_result(self.validation_result)
+            self._update_export_button(self.validation_result)
+            if self.export_button is not None:
+                self.export_button.setVisible(
+                    self.validation_result.is_signed and not self.validation_result.error
+                )
 
     def _get_trust_store(self) -> TrustStore:
         if self._trust_store is None:
@@ -993,6 +1067,8 @@ class ValidationDialog(QDialog):
             return
         stored = getattr(dialog, "trusted_certificate", None) or candidate
         self.last_trusted_certificate = stored
+        for button in self.trust_issuer_buttons:
+            button.setEnabled(False)
         self.trust_updated.emit(stored)
 
     def _show_certificate_details(self, sig_info: SignatureInfo) -> None:

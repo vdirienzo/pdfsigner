@@ -1019,3 +1019,9 @@ msgstr "Gültig vom {} bis {}"
 
 msgid "This adds the certificate to the PDFSigner trust store, not to the operating system keychain. Every certificate issued by this issuer will be trusted."
 msgstr "Dadurch wird das Zertifikat zum Vertrauensspeicher von PDFSigner hinzugefügt, nicht zum Schlüsselbund des Betriebssystems. Allen von diesem Aussteller ausgestellten Zertifikaten wird vertraut."
+
+msgid "Certificate trusted — validation failed: {}"
+msgstr "Zertifikat vertraut — Validierung fehlgeschlagen: {}"
+
+msgid "Certificate trusted — signature is still not valid and trusted"
+msgstr "Zertifikat vertraut — Signatur ist weiterhin nicht gültig und vertrauenswürdig"

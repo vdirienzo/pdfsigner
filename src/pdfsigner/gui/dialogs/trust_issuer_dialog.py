@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from pdfsigner.core.certificate.trust_actions import (
+    default_trust_store,
     format_certificate_fingerprint,
     issuer_candidate_for_signature,
     trust_issuer,
@@ -104,7 +105,7 @@ class TrustIssuerDialog(QDialog):
         super().__init__(parent)
         self.certificate = _parse_certificate_input(certificate)
         self.cert = self.certificate
-        self.trust_store = trust_store if trust_store is not None else TrustStore()
+        self.trust_store = trust_store if trust_store is not None else default_trust_store()
         self.trusted_certificate: x509.Certificate | None = None
         self.fingerprint = format_certificate_fingerprint(self.certificate)
         self.fingerprint_sha256 = self.fingerprint

@@ -16,7 +16,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from loguru import logger
 
-from pdfsigner.core.certificate.trust_store import TrustStore
+from pdfsigner.core.certificate.trust_store import MAX_CERTIFICATE_BYTES, TrustStore
 from pdfsigner.core.platform.trust_sources import parse_certificates
 
 __all__ = [
@@ -315,7 +315,19 @@ def trust_issuer(
 
     if isinstance(certificate, (str, Path)):
         path = Path(certificate)
-        data = path.read_bytes()
+        if not path.exists():
+            raise FileNotFoundError(f"Certificate file not found: {path}")
+        try:
+            if path.stat().st_size > MAX_CERTIFICATE_BYTES:
+                raise ValueError(
+                    f"Certificate file exceeds maximum size of {MAX_CERTIFICATE_BYTES} bytes: "
+                    f"{path}"
+                )
+            data = path.read_bytes()
+        except ValueError:
+            raise
+        except OSError as exc:
+            raise ValueError(f"Failed to read certificate from {path}: {exc}") from exc
         parsed = _as_certificate(data)
         if len(parsed) != 1:
             raise ValueError(f"Certificate file must contain exactly one certificate: {path}")
@@ -323,7 +335,12 @@ def trust_issuer(
     elif isinstance(certificate, x509.Certificate):
         cert = certificate
     elif isinstance(certificate, (bytes, bytearray)):
-        parsed = _as_certificate(bytes(certificate))
+        raw = bytes(certificate)
+        if len(raw) > MAX_CERTIFICATE_BYTES:
+            raise ValueError(
+                f"Certificate file exceeds maximum size of {MAX_CERTIFICATE_BYTES} bytes"
+            )
+        parsed = _as_certificate(raw)
         if len(parsed) != 1:
             raise ValueError("Certificate data must contain exactly one certificate")
         cert = parsed[0]
