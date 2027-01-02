@@ -7,6 +7,7 @@ inside the background worker; per-request secrets are never stored or logged.
 """
 
 import asyncio
+import math
 from typing import Any
 
 from fastapi import (
@@ -141,6 +142,30 @@ def _cleanup_temp_input(temp_path: Any) -> None:
         logger.warning(f"Could not clean up rejected upload: {exc}")
 
 
+def _parse_dimension(raw: str | None, field_label: str) -> float | None:
+    """Parse a form dimension without echoing raw input in validation errors."""
+    if raw is None:
+        return None
+    stripped = raw.strip()
+    if not stripped:
+        return None
+    try:
+        value = float(stripped)
+    except (TypeError, ValueError):
+        raise _http_error(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "invalid_dimensions",
+            f"{field_label} must be a number",
+        ) from None
+    if not math.isfinite(value):
+        raise _http_error(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "invalid_dimensions",
+            f"{field_label} must be a finite number",
+        )
+    return value
+
+
 @router.post("/", response_model=SignResponse)
 async def sign_document(
     background_tasks: BackgroundTasks,
@@ -151,8 +176,8 @@ async def sign_document(
     visible_signature: bool | None = Form(None),
     signature_page: str | None = Form(None, max_length=64),
     field_name: str | None = Form(None, max_length=255),
-    width_mm: float | None = Form(None),
-    height_mm: float | None = Form(None),
+    width_mm: str | None = Form(None),
+    height_mm: str | None = Form(None),
     tsa_url: str | None = Form(None),
     embed_ltv: bool = Form(True),
     add_archive_ts: bool = Form(False),
@@ -197,6 +222,9 @@ async def sign_document(
             "PDF password exceeds the maximum allowed length",
         )
 
+    parsed_width = _parse_dimension(width_mm, "width_mm")
+    parsed_height = _parse_dimension(height_mm, "height_mm")
+
     try:
         sign_request = SignRequest(
             reason=reason,
@@ -205,8 +233,8 @@ async def sign_document(
             visible_signature=visible_signature,
             signature_page=signature_page,
             field_name=field_name,
-            width_mm=width_mm,
-            height_mm=height_mm,
+            width_mm=parsed_width,
+            height_mm=parsed_height,
             tsa_url=tsa_url,
             embed_ltv=embed_ltv,
             add_archive_ts=add_archive_ts,
@@ -237,12 +265,7 @@ async def sign_document(
             pdf_password_value,
             create_new_field=sign_request.field_name is None,
         )
-        if probe.state in (
-            "password_required",
-            "password_incorrect",
-            "owner_required",
-            "unsupported",
-        ):
+        if probe.state != "ok":
             raise _map_probe_failure(probe)
 
         if sign_request.signature_page is not None and sign_request.signature_page.isdigit():

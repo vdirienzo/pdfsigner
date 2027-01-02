@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import socket
 import threading
 import time
 from pathlib import Path
@@ -11,20 +12,23 @@ from types import SimpleNamespace
 import pytest
 from loguru import logger
 from pydantic import SecretStr
+from pyhanko.sign.timestamps import TimestampRequestError
 
 from pdfsigner.api.schemas.sign import SignRequest
 from pdfsigner.api.services import signing_service as signing_service_module
 from pdfsigner.api.services.signing_service import SigningService
-from pdfsigner.core.signer.lta_handler import LTAHandler, validate_tsa_url
+from pdfsigner.core.signer import lta_handler as lta_handler_module
+from pdfsigner.core.signer.lta_handler import LTAHandler, TSAConfig, validate_tsa_url
 from pdfsigner.core.signer.pdf_signer import SigningResult
 from pdfsigner.core.validator.post_sign import SignedOutputVerification
 from pdfsigner.core.validator.validator_types import PAdESLevel, SignatureStatus
-from pdfsigner.exceptions import CertificatePasswordError
+from pdfsigner.exceptions import CertificatePasswordError, TSAConnectionError
 
 
 def _api_settings(tmp_path: Path, **overrides):
     p12 = tmp_path / "signer.p12"
     p12.write_bytes(b"dummy")
+    p12.chmod(0o600)
     values = {
         "signing_backend": "pkcs12",
         "pkcs12_path": p12,
@@ -139,7 +143,7 @@ def test_pkcs12_worker_forwards_request_options_and_builds_signer(tmp_path, monk
         field_name="Signature1",
         width_mm=61.5,
         height_mm=24.5,
-        tsa_url="https://public-tsa.example.test/tsr",
+        tsa_url="https://8.8.8.8/tsr",
         embed_ltv=True,
         add_archive_ts=True,
         pdf_password=SecretStr("pdf-secret-value"),
@@ -152,7 +156,7 @@ def test_pkcs12_worker_forwards_request_options_and_builds_signer(tmp_path, monk
     assert "nss_handler" not in captured["init"]
     lta_handler = captured["init"]["lta_handler"]
     assert isinstance(lta_handler, LTAHandler)
-    assert lta_handler.tsa_config.url == "https://public-tsa.example.test/tsr"
+    assert lta_handler.tsa_config.url == "https://8.8.8.8/tsr"
     assert lta_handler.tsa_config.username is None
     assert lta_handler.tsa_config.password is None
 
@@ -186,7 +190,7 @@ def test_tsa_override_same_url_attaches_credentials_but_different_url_does_not(
 ):
     app_settings = _app_settings(
         tmp_path,
-        tsa_url="https://configured.example.test/tsr",
+        tsa_url="https://8.8.8.8/tsr",
         tsa_username="tsa-user",
         tsa_password=SecretStr("tsa-secret"),
     )
@@ -200,23 +204,23 @@ def test_tsa_override_same_url_attaches_credentials_but_different_url_does_not(
     same = LTAHandler.from_settings(
         app_settings,
         validate_connection=False,
-        tsa_url_override="https://configured.example.test/tsr",
+        tsa_url_override="https://8.8.8.8/tsr",
     )
-    assert same.tsa_config.url == "https://configured.example.test/tsr"
+    assert same.tsa_config.url == "https://8.8.8.8/tsr"
     assert same.tsa_config.username == "tsa-user"
     assert same.tsa_config.password == "tsa-secret"  # noqa: S105
 
     different = LTAHandler.from_settings(
         app_settings,
         validate_connection=False,
-        tsa_url_override="https://other.example.test/tsr",
+        tsa_url_override="https://1.1.1.1/tsr",
     )
-    assert different.tsa_config.url == "https://other.example.test/tsr"
+    assert different.tsa_config.url == "https://1.1.1.1/tsr"
     assert different.tsa_config.username is None
     assert different.tsa_config.password is None
 
     configured = LTAHandler.from_settings(app_settings, validate_connection=False)
-    assert configured.tsa_config.url == "https://configured.example.test/tsr"
+    assert configured.tsa_config.url == "https://8.8.8.8/tsr"
     assert configured.tsa_config.password == "tsa-secret"  # noqa: S105
 
 
@@ -241,16 +245,97 @@ def test_validate_tsa_url_rejects_unsafe_values(url):
         validate_tsa_url(url)
 
 
-def test_validate_tsa_url_accepts_public_http_urls():
+def test_validate_tsa_url_accepts_public_http_urls(monkeypatch):
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", port))]
+
+    monkeypatch.setattr(lta_handler_module.socket, "getaddrinfo", fake_getaddrinfo)
     assert validate_tsa_url("https://tsa.example.test/tsr") == "https://tsa.example.test/tsr"
     assert (
         validate_tsa_url(" http://tsa.example.com:8080/tsr ") == "http://tsa.example.com:8080/tsr"
     )
+    assert validate_tsa_url("https://8.8.8.8/tsr") == "https://8.8.8.8/tsr"
+
+
+def test_validate_tsa_url_rejects_dns_to_localhost_and_private(monkeypatch):
+    for address in ("127.0.0.1", "10.1.2.3", "169.254.169.254", "::1"):
+
+        def fake_getaddrinfo(host, port, *args, _address=address, **kwargs):
+            family = socket.AF_INET6 if ":" in _address else socket.AF_INET
+            return [(family, socket.SOCK_STREAM, 6, "", (_address, port))]
+
+        monkeypatch.setattr(lta_handler_module.socket, "getaddrinfo", fake_getaddrinfo)
+        with pytest.raises(ValueError):
+            validate_tsa_url("https://dns-to-local.example.test/tsr")
+
+
+def test_validate_tsa_url_rejects_mixed_addresses_and_unresolved(monkeypatch):
+    infos = [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.2", 443)),
+    ]
+    monkeypatch.setattr(lta_handler_module.socket, "getaddrinfo", lambda *a, **k: infos)
+    with pytest.raises(ValueError):
+        validate_tsa_url("https://mixed.example.test/tsr")
+
+    def failing_getaddrinfo(*args, **kwargs):
+        raise socket.gaierror("no such host")
+
+    monkeypatch.setattr(lta_handler_module.socket, "getaddrinfo", failing_getaddrinfo)
+    with pytest.raises(ValueError):
+        validate_tsa_url("https://unresolved.example.test/tsr")
+
+
+def test_validate_tsa_url_rejects_decimal_and_octal_localhost_encodings(monkeypatch):
+    monkeypatch.setattr(
+        lta_handler_module.socket,
+        "getaddrinfo",
+        lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80))],
+    )
+    for url in ("http://2130706433/tsr", "http://0177.0.0.1/tsr", "http://0x7f000001/tsr"):
+        with pytest.raises(ValueError):
+            validate_tsa_url(url)
+
+
+def test_safe_timestamper_refuses_redirects_and_disables_following(monkeypatch):
+    handler = LTAHandler(TSAConfig(url="https://8.8.8.8/tsr"))
+    timestamper = handler.get_timestamper()
+    captured: dict = {}
+
+    def fake_post(url, payload, **kwargs):
+        captured["url"] = url
+        captured["kwargs"] = kwargs
+        return SimpleNamespace(
+            status_code=302,
+            headers={"Content-Type": "text/html", "Location": "http://127.0.0.1/"},
+            content=b"",
+        )
+
+    monkeypatch.setattr(lta_handler_module.requests, "post", fake_post)
+    request = SimpleNamespace(dump=lambda: b"request")
+    with pytest.raises(TimestampRequestError):
+        asyncio.run(timestamper.async_request_tsa_response(request))
+    assert captured["kwargs"]["allow_redirects"] is False
+
+
+def test_validate_tsa_connection_does_not_follow_redirects(monkeypatch):
+    handler = LTAHandler(TSAConfig(url="https://8.8.8.8/tsr"))
+    captured: dict = {}
+
+    def fake_head(url, **kwargs):
+        captured["kwargs"] = kwargs
+        return SimpleNamespace(status_code=302, headers={})
+
+    monkeypatch.setattr(lta_handler_module.requests, "head", fake_head)
+    with pytest.raises(TSAConnectionError):
+        handler.validate_tsa_connection()
+    assert captured["kwargs"]["allow_redirects"] is False
 
 
 def test_pkcs11_worker_initializes_authenticates_selects_cert_and_closes(tmp_path, monkeypatch):
     pin_file = tmp_path / "pin.txt"
     pin_file.write_text("pin-from-file\n", encoding="utf-8")
+    pin_file.chmod(0o600)
     api_settings = _api_settings(
         tmp_path,
         signing_backend="pkcs11",
@@ -598,3 +683,205 @@ def test_signing_failure_redacts_secret_values_from_warnings_and_error(tmp_path,
     assert pdf_secret not in (job.error or "")
     assert pdf_secret not in " ".join(job.warnings)
     assert "[REDACTED]" in (job.error or "")
+
+
+@pytest.mark.parametrize(
+    ("raw_error", "expected_code"),
+    [
+        ("Signature timestamp (TSA) failed: cannot initialize TSA client", "tsa_failed"),
+        (
+            "Incorrect password or unable to decrypt PKCS#12 file '/tmp/signer.p12'",
+            "signing_credentials_invalid",
+        ),
+        (
+            "File 'doc.pdf' is encrypted and requires a valid password (user or owner password)",
+            "pdf_error",
+        ),
+        ("Incorrect PIN", "token_authentication_failed"),
+        ("Token 'SafeNet' not found", "token_unavailable"),
+        (
+            "Traceback (most recent call last):\n"
+            '  File "/tmp/app.py", line 1, in <module>\n'
+            "RuntimeError: secret-token-value",
+            "signing_failed",
+        ),
+    ],
+)
+def test_legacy_raw_signing_result_error_is_classified_and_sanitized(
+    tmp_path, monkeypatch, raw_error, expected_code
+):
+    api_settings = _api_settings(tmp_path)
+    app_settings = _app_settings(tmp_path)
+    _configure(monkeypatch, api_settings, app_settings)
+    service = SigningService(api_settings)
+    job_id, job = _make_job(service, tmp_path)
+    monkeypatch.setattr(signing_service_module, "create_pkcs12_signer", lambda p, pw: object())
+
+    class LegacyFailingSigner:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def sign_pdf(self, **kwargs):
+            return SigningResult(
+                success=False,
+                input_path=kwargs["input_path"],
+                output_path=None,
+                error=raw_error,
+                warnings=[raw_error],
+            )
+
+    monkeypatch.setattr(signing_service_module, "PDFSigner", LegacyFailingSigner)
+    asyncio.run(service.sign_pdf_background(job_id, SignRequest(embed_ltv=False)))
+
+    assert job.status == "failed"
+    assert job.error_code == expected_code
+    assert "traceback" not in (job.error or "").lower()
+    assert 'File "/tmp/app.py"' not in (job.error or "")
+    assert all("traceback" not in warning.lower() for warning in job.warnings)
+    assert all('File "/tmp/app.py"' not in warning for warning in job.warnings)
+
+
+def test_structured_signing_result_error_code_is_preserved(tmp_path, monkeypatch):
+    api_settings = _api_settings(tmp_path)
+    app_settings = _app_settings(tmp_path)
+    _configure(monkeypatch, api_settings, app_settings)
+    service = SigningService(api_settings)
+    job_id, job = _make_job(service, tmp_path)
+    monkeypatch.setattr(signing_service_module, "create_pkcs12_signer", lambda p, pw: object())
+
+    class StructuredSigner:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def sign_pdf(self, **kwargs):
+            return SigningResult(
+                success=False,
+                input_path=kwargs["input_path"],
+                output_path=None,
+                error="PDF cannot be opened",
+                error_code="pdf_error",
+            )
+
+    monkeypatch.setattr(signing_service_module, "PDFSigner", StructuredSigner)
+    asyncio.run(service.sign_pdf_background(job_id, SignRequest(embed_ltv=False)))
+
+    assert job.status == "failed"
+    assert job.error_code == "pdf_error"
+    assert job.error == "PDF cannot be opened"
+
+
+def test_injected_configured_settings_used_even_when_global_differs(tmp_path, monkeypatch):
+    global_settings = _api_settings(
+        tmp_path,
+        signing_backend="pkcs11",
+        pkcs12_path=None,
+        pkcs12_password=None,
+        pkcs11_pin=None,
+        pkcs11_pin_file=None,
+        signing_max_concurrency=3,
+    )
+    app_settings = _app_settings(tmp_path)
+    monkeypatch.setattr(signing_service_module, "get_api_settings", lambda: global_settings)
+    monkeypatch.setattr(signing_service_module, "get_settings", lambda: app_settings)
+    injected = _api_settings(tmp_path, signing_max_concurrency=2)
+    service = SigningService(injected)
+    job_id, job = _make_job(service, tmp_path)
+    captured: dict = {}
+
+    def fake_create_signer(path, password):
+        captured["path"] = path
+        captured["password"] = password
+        return object()
+
+    monkeypatch.setattr(signing_service_module, "create_pkcs12_signer", fake_create_signer)
+
+    class FakePDFSigner:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def sign_pdf(self, **kwargs):
+            return _verified_result(kwargs)
+
+    monkeypatch.setattr(signing_service_module, "PDFSigner", FakePDFSigner)
+    asyncio.run(service.sign_pdf_background(job_id, SignRequest(embed_ltv=False)))
+
+    assert job.status == "completed", job.error
+    assert captured["path"] == injected.pkcs12_path
+    first_semaphore = service._get_semaphore()
+    assert first_semaphore is service._get_semaphore()
+    assert getattr(first_semaphore, "_initial_value", None) == 2
+
+
+def test_injected_unconfigured_settings_ignores_configured_global(tmp_path, monkeypatch):
+    global_settings = _api_settings(tmp_path)
+    app_settings = _app_settings(tmp_path)
+    monkeypatch.setattr(signing_service_module, "get_api_settings", lambda: global_settings)
+    monkeypatch.setattr(signing_service_module, "get_settings", lambda: app_settings)
+    injected_unconfigured = _api_settings(
+        tmp_path,
+        signing_backend="pkcs11",
+        pkcs12_path=None,
+        pkcs12_password=None,
+        pkcs11_pin=None,
+        pkcs11_pin_file=None,
+    )
+    service = SigningService(injected_unconfigured)
+    job_id, job = _make_job(service, tmp_path)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("global configured settings must not be used")
+
+    monkeypatch.setattr(signing_service_module, "PDFSigner", forbidden)
+    asyncio.run(service.sign_pdf_background(job_id, SignRequest(embed_ltv=False)))
+
+    assert job.status == "failed"
+    assert job.error_code == "signing_not_configured"
+
+
+def test_service_without_injection_follows_current_settings_and_semaphore_cache(
+    tmp_path, monkeypatch
+):
+    unconfigured = _api_settings(
+        tmp_path,
+        signing_backend="pkcs11",
+        pkcs12_path=None,
+        pkcs12_password=None,
+        pkcs11_pin=None,
+        pkcs11_pin_file=None,
+        signing_max_concurrency=1,
+    )
+    configured = _api_settings(tmp_path, signing_max_concurrency=1)
+    configured_two = _api_settings(tmp_path, signing_max_concurrency=2)
+    app_settings = _app_settings(tmp_path)
+    state = {"settings": unconfigured}
+    monkeypatch.setattr(signing_service_module, "get_api_settings", lambda: state["settings"])
+    monkeypatch.setattr(signing_service_module, "get_settings", lambda: app_settings)
+    service = SigningService()
+
+    first_id, first_job = _make_job(service, tmp_path, "first.pdf")
+    asyncio.run(service.sign_pdf_background(first_id, SignRequest(embed_ltv=False)))
+    assert first_job.status == "failed"
+    assert first_job.error_code == "signing_not_configured"
+
+    state["settings"] = configured
+    monkeypatch.setattr(signing_service_module, "create_pkcs12_signer", lambda p, pw: object())
+
+    class FakePDFSigner:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def sign_pdf(self, **kwargs):
+            return _verified_result(kwargs)
+
+    monkeypatch.setattr(signing_service_module, "PDFSigner", FakePDFSigner)
+    second_id, second_job = _make_job(service, tmp_path, "second.pdf")
+    semaphore_one = service._get_semaphore()
+    assert semaphore_one._initial_value == 1
+    asyncio.run(service.sign_pdf_background(second_id, SignRequest(embed_ltv=False)))
+    assert second_job.status == "completed", second_job.error
+
+    state["settings"] = configured_two
+    semaphore_two = service._get_semaphore()
+    assert semaphore_two is not semaphore_one
+    assert semaphore_two._initial_value == 2
+    assert service._get_semaphore() is semaphore_two

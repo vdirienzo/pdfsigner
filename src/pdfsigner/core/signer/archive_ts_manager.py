@@ -13,6 +13,7 @@ from pyhanko.sign import PdfTimeStamper
 from pyhanko.sign.timestamps import HTTPTimeStamper
 
 from pdfsigner.core.pdf_security import authenticate_reader
+from pdfsigner.core.signer.lta_handler import create_http_timestamper
 from pdfsigner.exceptions import TSAConnectionError
 
 
@@ -50,7 +51,7 @@ class ArchiveTimestampManager:
             self.timestampers = list(timestampers)
         else:
             self.timestampers = [
-                HTTPTimeStamper(url=url, timeout=timeout) for url in (tsa_urls or []) if url
+                create_http_timestamper(url=url, timeout=timeout) for url in (tsa_urls or []) if url
             ]
         self.timeout = timeout
 

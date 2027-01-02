@@ -53,14 +53,21 @@ def _secret_file_validator(value: Path | None) -> Path | None:
     return path
 
 
-def _existing_file(value: Any) -> bool:
-    """Return True when value is a path-like pointing to an existing file."""
+def _secret_file_ready(value: Any, *, require_nonempty: bool = False) -> bool:
+    """Return True when a path-like secret file exists, is safe, and usable."""
     if not value:
         return False
     try:
-        return Path(value).is_file()
+        path = Path(value)
+        if not path.is_file():
+            return False
+        if require_nonempty and path.stat().st_size <= 0:
+            return False
+        if os.name != "nt" and stat.S_IMODE(path.stat().st_mode) & 0o077:
+            return False
     except (TypeError, ValueError, OSError):
         return False
+    return True
 
 
 def signing_status(settings: Any) -> dict[str, Any]:
@@ -72,12 +79,12 @@ def signing_status(settings: Any) -> dict[str, Any]:
     if backend == "pkcs12":
         path = getattr(settings, "pkcs12_path", None)
         password = getattr(settings, "pkcs12_password", None)
-        configured = _existing_file(path) and password is not None
+        configured = _secret_file_ready(path, require_nonempty=True) and password is not None
     else:
         pin = getattr(settings, "pkcs11_pin", None)
         pin_file = getattr(settings, "pkcs11_pin_file", None)
         has_pin = bool(pin.get_secret_value()) if isinstance(pin, SecretStr) else bool(pin)
-        has_pin_file = _existing_file(pin_file)
+        has_pin_file = _secret_file_ready(pin_file, require_nonempty=True)
         configured = has_pin or has_pin_file or bool(getattr(settings, "allow_request_pin", False))
     return {"backend": backend, "configured": bool(configured)}
 

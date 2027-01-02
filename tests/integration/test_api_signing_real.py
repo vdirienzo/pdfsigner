@@ -176,7 +176,7 @@ async def test_real_pkcs12_sign_verified_download_and_actual_level(
 
 
 async def test_encrypted_input_password_wrong_and_missing(
-    client, auth_headers, configured_signing: SimpleNamespace
+    client, auth_headers, configured_signing: SimpleNamespace, tmp_path: Path
 ):
     encrypted_pdf = _make_encrypted_pdf_bytes()
     files = {"file": ("encrypted.pdf", encrypted_pdf, "application/pdf")}
@@ -213,16 +213,27 @@ async def test_encrypted_input_password_wrong_and_missing(
     assert TEST_USER_PASSWORD not in accepted.text
     job_id = accepted.json()["job_id"]
     job_status = await _wait_for_status(client, auth_headers, job_id)
-    # Task 4 explicitly skips post-sign verification for encrypted outputs;
-    # the API must not mark an unverified encrypted output downloadable.
-    assert job_status["status"] == "failed"
-    assert job_status["error_code"] == "verification_failed"
-    assert job_status["verified"] is False
-    assert job_status["pades_level"] is None
-    assert job_status["download_url"] is None
-    assert any("encrypted" in warning.lower() for warning in job_status["warnings"])
-    download = await client.get(f"/api/v1/sign/{job_id}/download", headers=auth_headers)
-    assert download.status_code == status.HTTP_400_BAD_REQUEST
+    assert job_status["status"] == "completed", job_status
+    assert job_status["error_code"] is None
+    assert job_status["verified"] is True
+    assert job_status["trusted"] is False
+    assert job_status["pades_level"] == "B-B"
+    assert job_status["download_url"] == f"/api/v1/sign/{job_id}/download"
+    assert any("not trusted" in warning.lower() for warning in job_status["warnings"])
+    assert not any("verification skipped" in warning.lower() for warning in job_status["warnings"])
+
+    download = await client.get(job_status["download_url"], headers=auth_headers)
+    assert download.status_code == status.HTTP_200_OK
+    downloaded = tmp_path / "encrypted_downloaded.pdf"
+    downloaded.write_bytes(download.content)
+    verification = await asyncio.to_thread(
+        verify_signed_output,
+        downloaded,
+        password=TEST_USER_PASSWORD,
+    )
+    assert verification.checked is True
+    assert verification.valid is True
+    assert verification.pades_level == PAdESLevel.B_B
 
 
 async def test_archive_requires_ltv_page_bounds_and_invalid_tsa_rejected(
@@ -266,12 +277,27 @@ async def test_archive_requires_ltv_page_bounds_and_invalid_tsa_rejected(
     assert bad_size.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
     assert bad_size.json()["detail"]["error_code"] == "invalid_dimensions"
 
+    bad_float = await client.post(
+        "/api/v1/sign/",
+        files={"file": ("document.pdf", pdf_bytes, "application/pdf")},
+        data={
+            "embed_ltv": "false",
+            "width_mm": "not-a-number",
+            "pdf_password": "secret-password",
+        },
+        headers=auth_headers,
+    )
+    assert bad_float.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert bad_float.json()["detail"]["error_code"] == "invalid_dimensions"
+    assert "secret-password" not in bad_float.text
+
     for tsa_url in (
         "ftp://tsa.example.test/tsr",
         "https://user:secret-tsa-pass@tsa.example.test/tsr",
         "http://127.0.0.1:8080/tsr",
         "http://192.168.1.5/tsr",
         "http://localhost/tsr",
+        "http://2130706433/tsr",
     ):
         invalid = await client.post(
             "/api/v1/sign/",
@@ -330,7 +356,7 @@ async def test_tsa_and_archive_options_forwarded_and_level_from_verification(
         data={
             "embed_ltv": "true",
             "add_archive_ts": "true",
-            "tsa_url": "https://public-tsa.example.test/tsr",
+            "tsa_url": "https://8.8.8.8/tsr",
             "field_name": "Signature1",
             "visible_signature": "true",
             "signature_page": "first",
@@ -348,7 +374,7 @@ async def test_tsa_and_archive_options_forwarded_and_level_from_verification(
     assert captured["p12_path"] == configured_signing.p12_path
     assert captured["p12_password"] == P12_PASSWORD
     lta_handler = captured["init"]["lta_handler"]
-    assert lta_handler.tsa_config.url == "https://public-tsa.example.test/tsr"
+    assert lta_handler.tsa_config.url == "https://8.8.8.8/tsr"
     assert lta_handler.tsa_config.username is None
     assert lta_handler.tsa_config.password is None
     sign_kwargs = captured["sign"]
@@ -389,3 +415,136 @@ async def test_signing_health_reports_backend_and_configured_without_secrets(
     assert data["configured"] is True
     assert P12_PASSWORD not in response.text
     assert str(configured_signing.p12_path) not in response.text
+
+
+async def test_real_tsa_failure_reports_stable_code_without_traceback(
+    client, auth_headers, configured_signing: SimpleNamespace, monkeypatch
+):
+    secret = "secret-tsa-token"  # noqa: S105
+    monkeypatch.setattr(configured_signing.app_settings, "tsa_url", "https://8.8.8.8/tsr")
+    monkeypatch.setattr(configured_signing.app_settings, "tsa_username", "tsa-user")
+    monkeypatch.setattr(configured_signing.app_settings, "tsa_password", SecretStr(secret))
+
+    def failing_post(*args, **kwargs):
+        raise RuntimeError(f"TSA offline {secret} Traceback (most recent call last):")
+
+    monkeypatch.setattr("requests.post", failing_post)
+
+    response = await client.post(
+        "/api/v1/sign/",
+        files={"file": ("document.pdf", _make_pdf_bytes(), "application/pdf")},
+        data={"embed_ltv": "false"},
+        headers=auth_headers,
+    )
+    assert response.status_code == status.HTTP_200_OK, response.text
+    job_status = await _wait_for_status(client, auth_headers, response.json()["job_id"])
+
+    assert job_status["status"] == "failed"
+    assert job_status["error_code"] == "tsa_failed"
+    assert job_status["verified"] is False
+    assert job_status["pades_level"] is None
+    assert job_status["download_url"] is None
+    assert "traceback" not in (job_status["error"] or "").lower()
+    assert secret not in (job_status["error"] or "")
+    assert secret not in " ".join(job_status["warnings"])
+    assert "[REDACTED]" in (job_status["error"] or " ".join(job_status["warnings"]))
+    assert any(
+        "timestamp" in warning.lower() or "tsa" in warning.lower()
+        for warning in job_status["warnings"]
+    )
+
+
+async def test_unreadable_probe_is_rejected_with_safe_code_and_cleanup(
+    client, auth_headers, configured_signing: SimpleNamespace
+):
+    malformed = b"%PDF-1.4\n" + b"not-a-real-pdf" * 20
+    response = await client.post(
+        "/api/v1/sign/",
+        files={"file": ("bad.pdf", malformed, "application/pdf")},
+        data={"embed_ltv": "false"},
+        headers=auth_headers,
+    )
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert response.json()["detail"]["error_code"] == "invalid_pdf"
+    assert list(configured_signing.temp_dir.glob("upload_*")) == []
+
+
+async def test_request_pin_denied_by_default_and_allowed_when_opted_in(
+    client, auth_headers, configured_signing: SimpleNamespace, monkeypatch
+):
+    denied = await client.post(
+        "/api/v1/sign/",
+        files={"file": ("document.pdf", _make_pdf_bytes(), "application/pdf")},
+        data={"embed_ltv": "false", "pin": "123456"},
+        headers=auth_headers,
+    )
+    assert denied.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert denied.json()["detail"]["error_code"] == "request_pin_not_allowed"
+    assert "123456" not in denied.text
+
+    settings = get_api_settings()
+    monkeypatch.setattr(settings, "signing_backend", "pkcs11")
+    monkeypatch.setattr(settings, "pkcs11_pin", None)
+    monkeypatch.setattr(settings, "pkcs11_pin_file", None)
+    monkeypatch.setattr(settings, "allow_request_pin", True)
+    monkeypatch.setattr(settings, "host", "127.0.0.1")
+    auth_values: list[str] = []
+
+    class FakeNSSHandler:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def initialize(self):
+            pass
+
+        def connect_token(self, label=None):
+            pass
+
+        def authenticate(self, pin):
+            auth_values.append(pin)
+
+        def list_certificates(self):
+            return []
+
+        def close(self):
+            pass
+
+    class FakePDFSigner:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def sign_pdf(self, **kwargs):
+            output = Path(kwargs["output_path"])
+            output.write_bytes(_make_pdf_bytes())
+            return SigningResult(
+                success=True,
+                input_path=kwargs["input_path"],
+                output_path=output,
+                field_name="Signature1",
+                verification=SignedOutputVerification(
+                    checked=True,
+                    signature_field="Signature1",
+                    valid=True,
+                    trusted=True,
+                    pades_level=PAdESLevel.B_B,
+                    status=SignatureStatus.VALID,
+                    reasons=(),
+                    error=None,
+                ),
+                pades_level=PAdESLevel.B_B,
+            )
+
+    monkeypatch.setattr(signing_service_module, "NSSHandler", FakeNSSHandler)
+    monkeypatch.setattr(signing_service_module, "PDFSigner", FakePDFSigner)
+
+    allowed = await client.post(
+        "/api/v1/sign/",
+        files={"file": ("document.pdf", _make_pdf_bytes(), "application/pdf")},
+        data={"embed_ltv": "false", "pin": "654321"},
+        headers=auth_headers,
+    )
+    assert allowed.status_code == status.HTTP_200_OK, allowed.text
+    assert "654321" not in allowed.text
+    job_status = await _wait_for_status(client, auth_headers, allowed.json()["job_id"])
+    assert job_status["status"] == "completed", job_status
+    assert auth_values == ["654321"]

@@ -348,6 +348,7 @@ class TestAPISigningAppearance:
         )
         p12 = tmp_path / "dummy.p12"
         p12.write_bytes(b"dummy")
+        p12.chmod(0o600)
         api_settings = SimpleNamespace(
             signing_backend="pkcs12",
             pkcs12_path=p12,

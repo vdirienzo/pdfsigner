@@ -7,6 +7,7 @@ file lifecycle. Signing secrets are never stored on jobs, logged or returned.
 """
 
 import asyncio
+import re
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -35,6 +36,7 @@ from pdfsigner.exceptions import (
     NSSConfigError,
     PDFCorruptedError,
     PDFProtectedError,
+    SigningError,
     TimestampError,
     TokenAuthenticationError,
     TokenNotFoundError,
@@ -70,6 +72,46 @@ def _truncate(text: str, max_length: int = 4096) -> str:
     return text[: max(0, max_length - 3)] + "..."
 
 
+def _strip_traceback(text: str) -> str:
+    """Remove Python traceback sections from a diagnostic string."""
+    for marker in (
+        "Traceback (most recent call last):",
+        "During handling of the above exception",
+        "The above exception was the direct cause",
+    ):
+        marker_index = text.find(marker)
+        if marker_index != -1:
+            text = text[:marker_index]
+    lines = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith('File "') and ", line " in stripped:
+            continue
+        if stripped.startswith("^") or stripped.startswith("~") or stripped.startswith("|"):
+            continue
+        lines.append(line)
+    return "\n".join(lines).strip()
+
+
+def _sanitize_diagnostic(text: Any, secrets: list[str | None]) -> str:
+    """Redact known secrets and strip tracebacks from diagnostics."""
+    cleaned = _redact_secrets(text, secrets)
+    cleaned = _strip_traceback(cleaned)
+    return _truncate(cleaned)
+
+
+def _safe_error_code(candidate: Any) -> str | None:
+    """Return a normalized stable error code or None."""
+    if not isinstance(candidate, str):
+        return None
+    code = candidate.strip().lower()
+    if not code:
+        return None
+    if re.fullmatch(r"[a-z0-9_]{1,64}", code):
+        return code
+    return None
+
+
 @dataclass
 class SigningJob:
     """Represents a signing job in the system."""
@@ -102,10 +144,10 @@ class SigningService:
         """Initialize signing service with job storage."""
         self._jobs: dict[str, SigningJob] = {}
         self._lock = threading.Lock()
+        self._injected_settings = settings
         self._settings = settings if settings is not None else get_api_settings()
         self._semaphore_lock = threading.Lock()
-        self._signing_semaphore: threading.BoundedSemaphore | None = None
-        self._semaphore_limit: int | None = None
+        self._semaphores: dict[int, tuple[Any, int, threading.BoundedSemaphore]] = {}
 
     def create_job(
         self,
@@ -174,31 +216,36 @@ class SigningService:
             return False
         return job.user_id == user_id
 
-    def _effective_api_settings(self) -> Any:
-        """Return active API settings, honoring an explicit service override."""
+    def _api_settings(self) -> Any:
+        """Return injected settings when provided, else the current API settings.
+
+        Constructor injection is authoritative: a configured injected settings
+        object is used even if the global singleton differs. Without injection,
+        the current settings object is resolved on every call so reloading
+        configuration takes effect for existing service instances.
+        """
+        if self._injected_settings is not None:
+            return self._injected_settings
         current = get_api_settings()
-        if (
-            self._settings is not None
-            and self._settings is not current
-            and not signing_status(current)["configured"]
-            and signing_status(self._settings)["configured"]
-        ):
-            return self._settings
+        self._settings = current
         return current
 
     def _get_semaphore(self) -> threading.BoundedSemaphore:
-        """Return the bounded signing semaphore for the configured concurrency."""
-        settings = self._effective_api_settings()
+        """Return a bounded signing semaphore cached per settings/limit pair."""
+        settings = self._api_settings()
         raw_limit = getattr(settings, "signing_max_concurrency", 1)
         try:
             limit = max(1, int(raw_limit))
         except (TypeError, ValueError):
             limit = 1
+        key = id(settings)
         with self._semaphore_lock:
-            if self._signing_semaphore is None or self._semaphore_limit != limit:
-                self._signing_semaphore = threading.BoundedSemaphore(limit)
-                self._semaphore_limit = limit
-            return self._signing_semaphore
+            entry = self._semaphores.get(key)
+            if entry is None or entry[0] is not settings or entry[1] != limit:
+                semaphore = threading.BoundedSemaphore(limit)
+                self._semaphores[key] = (settings, limit, semaphore)
+                return semaphore
+            return entry[2]
 
     async def sign_pdf_background(
         self,
@@ -259,7 +306,7 @@ class SigningService:
         request: SignRequest,
     ) -> None:
         """Build credentials, sign and verify inside the worker thread."""
-        api_settings = self._effective_api_settings()
+        api_settings = self._api_settings()
         if not signing_status(api_settings)["configured"]:
             self._fail_job(job, "signing_not_configured", "Signing is not configured")
             logger.error(f"Job {job_id} failed: signing_not_configured")
@@ -453,25 +500,25 @@ class SigningService:
         secrets_to_redact: list[str | None],
     ) -> None:
         """Process a SigningResult, run fallback verification and update the job."""
-        warnings = [
-            _redact_secrets(str(item).strip(), secrets_to_redact)
-            for item in (getattr(result, "warnings", None) or [])
-            if str(item).strip()
-        ]
+        warnings: list[str] = []
+        for item in getattr(result, "warnings", None) or []:
+            if not str(item).strip():
+                continue
+            cleaned_warning = _sanitize_diagnostic(item, secrets_to_redact)
+            if cleaned_warning and cleaned_warning not in warnings:
+                warnings.append(cleaned_warning)
 
         if not getattr(result, "success", False):
             error_candidate = getattr(result, "output_path", None) or job.output_path
             if error_candidate:
                 self._delete_output_file(Path(error_candidate), job_id)
-            error_text = _truncate(
-                _redact_secrets(
-                    getattr(result, "error", None) or "Unknown signing error",
-                    secrets_to_redact,
-                )
+            error_text = _sanitize_diagnostic(
+                getattr(result, "error", None) or "Unknown signing error",
+                secrets_to_redact,
             )
-            error_code = getattr(result, "error_code", None)
-            if not isinstance(error_code, str) or not error_code:
-                error_code = "signing_failed"
+            if not error_text:
+                error_text = "Signing failed"
+            error_code = self._classify_result_error(result)
             self._fail_job(
                 job,
                 error_code,
@@ -523,8 +570,8 @@ class SigningService:
                         signature_field=field_name,
                     )
             except Exception as exc:
-                detail = _truncate(
-                    _redact_secrets(str(exc).strip() or type(exc).__name__, secrets_to_redact)
+                detail = _sanitize_diagnostic(
+                    str(exc).strip() or type(exc).__name__, secrets_to_redact
                 )
                 if detail not in warnings:
                     warnings.append(detail)
@@ -569,7 +616,9 @@ class SigningService:
         detail = (
             human_reason or getattr(verification, "error", None) or "signature verification failed"
         )
-        detail = _truncate(_redact_secrets(str(detail), secrets_to_redact))
+        detail = _sanitize_diagnostic(str(detail), secrets_to_redact)
+        if not detail:
+            detail = "signature verification failed"
         if detail not in warnings:
             warnings.append(detail)
         self._delete_output_file(output_path, job_id)
@@ -581,6 +630,59 @@ class SigningService:
             verified=False,
         )
         logger.error(f"Job {job_id} failed: verification_failed")
+
+    @staticmethod
+    def _classify_error_text(error_text: str | None) -> str:
+        """Classify a raw signing/diagnostic error string into a stable code."""
+        text = str(error_text or "").lower()
+        if "timestamp" in text or "tsa" in text:
+            return "tsa_failed"
+        if ("pkcs#12" in text or "pkcs12" in text or ".p12" in text or ".pfx" in text) and (
+            "password" in text or "decrypt" in text or "certificate" in text
+        ):
+            return "signing_credentials_invalid"
+        if "incorrect pin" in text or "token locked" in text:
+            return "token_authentication_failed"
+        if ("pin" in text or "token" in text) and any(
+            token in text
+            for token in ("incorrect", "locked", "authentication failed", "failed to authenticate")
+        ):
+            return "token_authentication_failed"
+        if "certificate" in text and ("not found" in text or "labelled" in text):
+            return "certificate_not_found"
+        if "certificate" in text and ("password" in text or "decrypt" in text):
+            return "signing_credentials_invalid"
+        if "certificate" in text:
+            return "signing_credentials_invalid"
+        if ("token" in text or "pkcs#11" in text or "pkcs11" in text) and any(
+            token in text for token in ("not found", "unavailable", "no active", "nss")
+        ):
+            return "token_unavailable"
+        if "pkcs#11" in text or "pkcs11" in text:
+            return "token_unavailable"
+        if "pdf" in text and any(
+            token in text
+            for token in (
+                "encrypt",
+                "password",
+                "protect",
+                "corrupt",
+                "cannot be signed",
+                "permission",
+            )
+        ):
+            return "pdf_error"
+        if "password" in text and ("pdf" in text or "decrypt" in text):
+            return "pdf_error"
+        return "signing_failed"
+
+    @staticmethod
+    def _classify_result_error(result: Any) -> str:
+        """Resolve a stable error code from a legacy or structured SigningResult."""
+        explicit_code = _safe_error_code(getattr(result, "error_code", None))
+        if explicit_code:
+            return explicit_code
+        return SigningService._classify_error_text(str(getattr(result, "error", None) or ""))
 
     @staticmethod
     def _classify_exception(exc: Exception) -> tuple[str, str]:
@@ -603,7 +705,23 @@ class SigningService:
             return ("invalid_tsa_url", "Invalid TSA URL")
         if isinstance(exc, (PDFCorruptedError, PDFProtectedError)):
             return ("pdf_error", "PDF could not be opened for signing")
-        return ("signing_failed", "Signing failed")
+        text = str(exc).lower()
+        if "timestamp" in text or "tsa" in text:
+            return ("tsa_failed", "Timestamp service failed")
+        if isinstance(exc, SigningError):
+            if "password" in text or "encrypt" in text or "pdf" in text:
+                return ("pdf_error", "PDF could not be opened for signing")
+            return ("signing_failed", "Signing failed")
+        generic_code = SigningService._classify_error_text(str(exc))
+        messages = {
+            "signing_credentials_invalid": "Signing credentials are invalid",
+            "certificate_not_found": "Signing certificate was not found",
+            "token_authentication_failed": "Token authentication failed",
+            "token_unavailable": "Signing token is unavailable",
+            "pdf_error": "PDF could not be opened for signing",
+            "tsa_failed": "Timestamp service failed",
+        }
+        return (generic_code, messages.get(generic_code, "Signing failed"))
 
     def _fail_job(
         self,
@@ -668,7 +786,7 @@ class SigningService:
         Returns:
             Number of jobs cleaned up
         """
-        max_age = max_age_hours or self._settings.temp_file_retention_hours
+        max_age = max_age_hours or self._api_settings().temp_file_retention_hours
         cutoff_time = datetime.now(UTC).timestamp() - (max_age * 3600)
         cleaned = 0
 

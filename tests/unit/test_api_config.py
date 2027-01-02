@@ -206,3 +206,20 @@ class TestSigningConfiguration:
             host="0.0.0.0",  # noqa: S104
             tls_enabled=True,
         ).allow_request_pin
+
+    def test_signing_status_requires_nonempty_pin_file_and_safe_permissions(self, tmp_path):
+        empty_pin = APISettings(pkcs11_pin=SecretStr(""))
+        assert signing_status(empty_pin)["configured"] is False
+
+        pin_file = tmp_path / "pin.txt"
+        pin_file.write_text("", encoding="utf-8")
+        pin_file.chmod(0o600)
+        empty_file = APISettings(pkcs11_pin_file=pin_file)
+        assert signing_status(empty_file)["configured"] is False
+
+        pin_file.write_text("1234", encoding="utf-8")
+        ready = APISettings(pkcs11_pin_file=pin_file)
+        assert signing_status(ready)["configured"] is True
+
+        pin_file.chmod(0o644)
+        assert signing_status(ready)["configured"] is False

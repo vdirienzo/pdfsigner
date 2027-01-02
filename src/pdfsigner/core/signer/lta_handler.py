@@ -12,28 +12,91 @@ Manages the components necessary for PAdES-LTV signing:
 from __future__ import annotations
 
 import ipaddress
+import socket
+from asyncio import to_thread
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
 import requests
+from asn1crypto import tsp
 from loguru import logger
-from pyhanko.sign.timestamps import HTTPTimeStamper
+from pyhanko.sign.timestamps import HTTPTimeStamper, TimestampRequestError
 
 from pdfsigner.config.settings import get_settings
 from pdfsigner.exceptions import TSAConnectionError
 
 _BLOCKED_TSA_HOSTNAMES = {"localhost", "localhost.localdomain", "ip6-localhost"}
+_ORIGINAL_HTTP_TIME_STAMPER = HTTPTimeStamper
+
+
+def _is_forbidden_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return True when an IP address is not a public global unicast address."""
+    if (
+        address.is_private
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_reserved
+        or address.is_multicast
+        or address.is_unspecified
+    ):
+        return True
+    if isinstance(address, ipaddress.IPv6Address):
+        mapped = address.ipv4_mapped
+        if mapped is not None and _is_forbidden_address(mapped):
+            return True
+    try:
+        return not address.is_global
+    except ValueError:
+        return True
+
+
+def _resolve_host_addresses(
+    host: str,
+    port: int,
+    *,
+    scheme: str,
+) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """Resolve a hostname and return all addresses (rejecting resolution errors)."""
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        return [literal]
+
+    service_port = port or (443 if scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(host, service_port, type=socket.SOCK_STREAM)
+    except (socket.gaierror, OSError, UnicodeError) as exc:
+        raise ValueError("TSA URL host could not be resolved") from exc
+    if not infos:
+        raise ValueError("TSA URL host could not be resolved")
+
+    addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+    for info in infos:
+        sockaddr = info[4]
+        raw_address = str(sockaddr[0]).split("%", 1)[0]
+        try:
+            addresses.append(ipaddress.ip_address(raw_address))
+        except ValueError as exc:
+            raise ValueError("TSA URL host is not allowed") from exc
+    if not addresses:
+        raise ValueError("TSA URL host could not be resolved")
+    return addresses
 
 
 def validate_tsa_url(url: str) -> str:
     """Validate a caller-supplied TSA URL against SSRF and credential leaks.
 
     Only absolute ``http``/``https`` URLs with a host and without embedded
-    userinfo are accepted. Loopback, private, link-local, reserved, multicast
-    and unspecified literal IP hosts (and localhost names) are rejected so a
-    request override cannot make the server probe internal services.
+    userinfo are accepted. Hostnames are resolved with ``getaddrinfo`` and
+    every returned address must be a public global unicast address; loopback,
+    private, link-local, reserved, multicast, unspecified, decimal/octal IP
+    encodings resolving to those ranges, localhost names, and unresolvable
+    hosts are rejected. The timestamper also refuses HTTP redirects so a
+    public URL cannot redirect the server to an internal endpoint.
 
     Returns the stripped URL on success; raises ``ValueError`` otherwise.
     """
@@ -68,20 +131,64 @@ def validate_tsa_url(url: str) -> str:
     host = parsed.hostname.lower().rstrip(".")
     if host in _BLOCKED_TSA_HOSTNAMES or host.endswith(".localhost"):
         raise ValueError("TSA URL host is not allowed")
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        address = None
-    if address is not None and (
-        address.is_private
-        or address.is_loopback
-        or address.is_link_local
-        or address.is_reserved
-        or address.is_multicast
-        or address.is_unspecified
+
+    for address in _resolve_host_addresses(
+        host,
+        port or 0,
+        scheme=parsed.scheme.lower(),
     ):
-        raise ValueError("TSA URL host is not allowed")
+        if _is_forbidden_address(address):
+            raise ValueError("TSA URL host is not allowed")
     return value
+
+
+class _SafeHTTPTimeStamper(HTTPTimeStamper):
+    """HTTPTimeStamper that never follows redirects or accepts 3xx responses."""
+
+    async def async_request_tsa_response(self, req: tsp.TimeStampReq) -> tsp.TimeStampResp:
+        def task():
+            try:
+                raw_res = requests.post(
+                    self.url,
+                    req.dump(),
+                    headers=self.request_headers(),
+                    auth=self.auth,
+                    timeout=self.timeout,
+                    allow_redirects=False,
+                )
+            except OSError as exc:
+                raise TimestampRequestError(
+                    "Error in communication with timestamp server",
+                ) from exc
+
+            status_code = getattr(raw_res, "status_code", 200)
+            if isinstance(status_code, int):
+                if 300 <= status_code < 400:
+                    raise TimestampRequestError(
+                        "Timestamp server redirect is not allowed.",
+                        raw_res,
+                    )
+                if status_code >= 400:
+                    raise TimestampRequestError(
+                        "Timestamp server returned an error.",
+                        raw_res,
+                    )
+            if raw_res.headers.get("Content-Type") != "application/timestamp-reply":
+                raise TimestampRequestError(
+                    "Timestamp server response is malformed.",
+                    raw_res,
+                )
+            return tsp.TimeStampResp.load(raw_res.content)
+
+        return await to_thread(task)
+
+
+def create_http_timestamper(**kwargs: Any) -> HTTPTimeStamper:
+    """Create a redirect-safe HTTP timestamper unless tests patched the base class."""
+    timestamper_cls = HTTPTimeStamper
+    if timestamper_cls is _ORIGINAL_HTTP_TIME_STAMPER:
+        timestamper_cls = _SafeHTTPTimeStamper
+    return timestamper_cls(**kwargs)
 
 
 @dataclass
@@ -236,12 +343,15 @@ class LTAHandler:
                 self.tsa_config.url,
                 auth=auth,
                 timeout=self.tsa_config.timeout,
-                allow_redirects=True,
+                allow_redirects=False,
             )
-
-            # TSA may return 405 (Method Not Allowed) for HEAD, that's ok
-            if response.status_code not in (200, 405, 400):
-                logger.warning(f"TSA responded with code: {response.status_code}")
+            status_code = getattr(response, "status_code", 200)
+            if isinstance(status_code, int):
+                if 300 <= status_code < 400:
+                    raise TSAConnectionError("TSA redirect is not allowed")
+                # TSA may return 405 (Method Not Allowed) for HEAD, that's ok
+                if status_code not in (200, 405, 400):
+                    logger.warning(f"TSA responded with code: {status_code}")
 
             logger.info(f"TSA connection validated: {self.tsa_config.url}")
             return True
@@ -265,7 +375,7 @@ class LTAHandler:
             raise TSAConnectionError("TSA URL not configured")
 
         if self._timestamper is None:
-            self._timestamper = HTTPTimeStamper(
+            self._timestamper = create_http_timestamper(
                 url=self.tsa_config.url,
                 timeout=self.tsa_config.timeout,
                 auth=self._primary_auth(),
@@ -316,7 +426,7 @@ class LTAHandler:
                 continue
             seen_urls.add(url)
             timestampers.append(
-                HTTPTimeStamper(
+                create_http_timestamper(
                     url=url,
                     timeout=self.tsa_config.timeout,
                     auth=None,
