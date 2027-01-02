@@ -254,6 +254,15 @@ architecture, threading and packaging notes.
 | `F1` | Help |
 | `Ctrl+Q` | Quit |
 
+## Release downloads
+
+Tagged `v*` releases trigger the GitHub Actions build workflows for Debian
+(`.deb`), Flatpak, Snap, Apple Silicon macOS and Windows x64; the resulting
+packages are available from the corresponding workflow run or the
+[Releases page](https://github.com/vdirienzo/pdfsigner/releases/latest).
+Windows bundles are unsigned and macOS builds are ad-hoc signed and not
+notarized; see the platform notes below for details and local build steps.
+
 ## Linux (Debian / Ubuntu)
 
 Download the latest `PDFSigner-Debian-amd64.deb` from the
@@ -301,9 +310,9 @@ the GNOME 50 runtime:
 # Requirements: flatpak, flatpak-builder and network access for pip during build
 ./scripts/flatpak/build-flatpak.sh
 # or: ./scripts/build-packages.sh --flatpak
-# -> dist/flatpak/PDFSigner-1.1.0.flatpak
+# -> dist/flatpak/PDFSigner-1.2.0.flatpak
 
-flatpak install --user dist/flatpak/PDFSigner-1.1.0.flatpak
+flatpak install --user dist/flatpak/PDFSigner-1.2.0.flatpak
 flatpak run com.pdfsigner.app
 
 # Test the installed app without a hardware token
@@ -332,9 +341,9 @@ extension) with `snapcraft`, or through the **Build Snap** workflow
 # Requirements: snapcraft, plus LXD or Multipass for building
 ./scripts/snap/build-snap.sh
 # or: ./scripts/build-packages.sh --snap
-# -> dist/snap/pdfsigner_1.1.0_amd64.snap
+# -> dist/snap/pdfsigner_1.2.0_amd64.snap
 
-sudo snap install --dangerous dist/snap/pdfsigner_1.1.0_amd64.snap
+sudo snap install --dangerous dist/snap/pdfsigner_1.2.0_amd64.snap
 sudo snap connect pdfsigner:raw-usb
 sudo snap connect pdfsigner:hardware-observe
 

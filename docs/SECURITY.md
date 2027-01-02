@@ -556,10 +556,10 @@ trivy image pdfsigner:latest
 ### Verification
 ```bash
 # Verify release signature
-gpg --verify pdfsigner-1.1.0.tar.gz.sig pdfsigner-1.1.0.tar.gz
+gpg --verify pdfsigner-1.2.0.tar.gz.sig pdfsigner-1.2.0.tar.gz
 
 # Verify checksums
-sha256sum -c pdfsigner-1.1.0.tar.gz.sha256
+sha256sum -c pdfsigner-1.2.0.tar.gz.sha256
 ```
 
 ## Security Best Practices

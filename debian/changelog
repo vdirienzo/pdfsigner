@@ -1,3 +1,13 @@
+pdfsigner (1.2.0-1) unstable; urgency=medium
+
+  * Release 1.2.0: PySide6 signing desk, PAdES B-LT/B-LTA reporting and
+    post-sign auto-verification, encrypted PDF validation, offline
+    verifiable QR payloads and verification receipts, batch signing plan,
+    native OS trust roots with Trust Issuer, real server-side API signing,
+    CLI/API parity, Windows x64 packaging and Flatpak/Snap updates.
+
+ -- Homero Thompson del Lago del Terror <noreply@example.com>  Sat, 02 Jan 2027 12:00:00 +0000
+
 pdfsigner (1.1.0-1) unstable; urgency=medium
 
   * Feature: ValidationPage in Settings - configure revocation checking (OCSP/CRL)

@@ -2,7 +2,7 @@
 ; Build after scripts/build-windows.ps1; ISCC.exe must be installed.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.0"
+  #define MyAppVersion "1.2.0"
 #endif
 
 #define MyAppName "PDFSigner"

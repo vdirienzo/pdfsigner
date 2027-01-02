@@ -130,7 +130,7 @@ def fetch_country_tsl(tsl_url: str) -> bytes | None:
             tsl_url,
             timeout=30,
             allow_redirects=True,
-            headers={"User-Agent": "PDFSigner/1.1.0"},
+            headers={"User-Agent": "PDFSigner/1.2.0"},
         )
         response.raise_for_status()
         return response.content

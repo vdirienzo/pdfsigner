@@ -1,6 +1,6 @@
 name: pdfsigner
 title: PDFSigner
-version: '1.1.0'
+version: '1.2.0'
 summary: Sign and validate PDFs with PKCS#11 tokens or PKCS#12 certificates
 description: |
   PDFSigner is a PySide6 (Qt 6) desktop application and CLI for signing and

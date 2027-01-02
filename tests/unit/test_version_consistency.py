@@ -16,10 +16,17 @@ PYPROJECT = ROOT / "pyproject.toml"
 DEBIAN_CHANGELOG = ROOT / "debian" / "changelog"
 CHANGELOG = ROOT / "CHANGELOG.md"
 METAINFO = ROOT / "data" / "com.pdfsigner.app.metainfo.xml"
+SNAPCRAFT = ROOT / "snap" / "snapcraft.yaml"
+WINDOWS_INSTALLER = ROOT / "installers" / "windows" / "PDFSigner.iss"
+UV_LOCK = ROOT / "uv.lock"
 
 
 def _pyproject() -> dict:
     return tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+
+
+def _version_tuple(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
 
 
 def test_dunder_version_is_semver() -> None:
@@ -72,15 +79,46 @@ def test_changelog_has_unreleased_sections_and_current_version() -> None:
     text = CHANGELOG.read_text(encoding="utf-8")
     assert "## [Unreleased]" in text
     assert f"## [{__version__}]" in text
-    unreleased = text.split("## [Unreleased]", 1)[1]
-    unreleased = re.split(r"\n## \[", unreleased, maxsplit=1)[0]
+    versions = re.findall(r"^## \[([^\]]+)\]", text, re.MULTILINE)
+    assert versions[0] == "Unreleased"
+    release_versions = [version for version in versions if version != "Unreleased"]
+    assert release_versions[0] == __version__
+    assert versions.count(__version__) == 1
+    version_tuples = [_version_tuple(version) for version in release_versions]
+    assert version_tuples == sorted(version_tuples, reverse=True)
+    assert all(version <= _version_tuple(__version__) for version in version_tuples)
+
+    release = text.split(f"## [{__version__}]", 1)[1]
+    release = re.split(r"\n## \[", release, maxsplit=1)[0]
+    assert re.match(r" - \d{4}-\d{2}-\d{2}\b", release)
     for heading in ("### Added", "### Changed", "### Fixed"):
-        assert heading in unreleased
+        assert heading in release
     for keyword in ("PKCS#12", "Trust Issuer", "QR", "encrypted", "auto-verification"):
-        assert keyword in unreleased
+        assert keyword in release
 
 
 def test_appstream_metainfo_latest_release_matches_package_version() -> None:
     versions = re.findall(r'<release version="([^"]+)"', METAINFO.read_text(encoding="utf-8"))
     assert versions
     assert versions[0] == __version__
+
+
+def test_snapcraft_version_matches_package_version() -> None:
+    text = SNAPCRAFT.read_text(encoding="utf-8")
+    match = re.search(r"^version:\s*['\"]?([^'\"\s]+)", text, re.MULTILINE)
+    assert match is not None
+    assert match.group(1) == __version__
+
+
+def test_windows_installer_default_version_matches_package_version() -> None:
+    text = WINDOWS_INSTALLER.read_text(encoding="utf-8")
+    match = re.search(r'#define MyAppVersion "([^"]+)"', text)
+    assert match is not None
+    assert match.group(1) == __version__
+
+
+def test_uv_lock_version_matches_package_version() -> None:
+    lock = tomllib.loads(UV_LOCK.read_text(encoding="utf-8"))
+    packages = [package for package in lock["package"] if package["name"] == "pdfsigner"]
+    assert len(packages) == 1
+    assert packages[0]["version"] == __version__

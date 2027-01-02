@@ -159,7 +159,7 @@ PDFSigner uses **JSON Lines (JSONL)** format for audit logs:
   "certificate_issuer": "CN=Healthcare CA",
   "status": "SUCCESS",
   "ip_address": "192.168.1.100",
-  "user_agent": "PDFSigner-API/1.1.0",
+  "user_agent": "PDFSigner-API/1.2.0",
   "phi_accessed": true,
   "record_hash": "def456...",
   "previous_hash": "789ghi...",
@@ -504,7 +504,7 @@ PDFSigner supports multiple SIEM formats for enterprise security monitoring:
 
 **Example:**
 ```
-CEF:0|PDFSigner|PDFSigner|1.1.0|SIGN_SUCCESS|PDF Signature Success|5|
+CEF:0|PDFSigner|PDFSigner|1.2.0|SIGN_SUCCESS|PDF Signature Success|5|
 rt=Feb 01 2026 14:30:45 UTC
 suser=john.smith@example.com
 src=192.168.1.100
@@ -530,7 +530,7 @@ siem_syslog_protocol = "tls"
 
 **Example:**
 ```
-LEEF:2.0|PDFSigner|PDFSigner|1.1.0|SIGN_SUCCESS|^|
+LEEF:2.0|PDFSigner|PDFSigner|1.2.0|SIGN_SUCCESS|^|
 devTime=2026-02-01T14:30:45Z^
 usrName=john.smith@example.com^
 src=192.168.1.100^
@@ -1466,7 +1466,7 @@ uv run pdfsigner audit query \
   "verification_signature": {
     "algorithm": "HMAC-SHA256",
     "signature": "abc123def456...",
-    "verified_by": "AuditIntegrityManager v1.1.0"
+    "verified_by": "AuditIntegrityManager v1.2.0"
   }
 }
 ```

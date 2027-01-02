@@ -61,6 +61,15 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="1.2.0" date="2027-01-02">
+      <description>
+        <p>Release 1.2.0: PySide6/Qt 6 signing desk, PAdES B-LT/B-LTA reporting
+        and post-sign auto-verification, encrypted PDF validation, offline
+        verifiable QR payloads and verification receipts, batch signing plan,
+        native OS trust roots and Trust Issuer, real server-side API signing,
+        CLI/API parity and Windows x64 packaging.</p>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-12-31">
       <description>
         <p>Signing Desk redesign with PySide6/Qt 6, PAdES B-LTA, Windows support

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 # Use defusedxml to prevent XXE attacks (CWE-611)
-import defusedxml.ElementTree as ET
+import defusedxml.ElementTree as ET  # noqa: N817
 import requests
 
 from pdfsigner.core.eidas.lotl_cache import (
@@ -99,7 +99,7 @@ class LOTLFetcher:
                 EU_LOTL_URL,
                 timeout=self.timeout,
                 allow_redirects=True,
-                headers={"User-Agent": "PDFSigner/1.1.0"},
+                headers={"User-Agent": "PDFSigner/1.2.0"},
             )
             response.raise_for_status()
 
