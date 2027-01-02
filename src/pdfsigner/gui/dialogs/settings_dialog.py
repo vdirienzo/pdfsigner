@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -209,6 +210,9 @@ def _collect_widget_text(widget: QWidget) -> str:
             parts.append(item.text())
         elif isinstance(item, QLineEdit):
             parts.append(item.text())
+            parts.append(item.placeholderText())
+        elif isinstance(item, QPlainTextEdit):
+            parts.append(item.toPlainText())
             parts.append(item.placeholderText())
         elif isinstance(item, QComboBox):
             parts.append(item.currentText())
@@ -400,9 +404,9 @@ class SettingsDialog(QDialog):
 
     @staticmethod
     def _find_buddy_control(widget: QWidget) -> QWidget | None:
-        if isinstance(widget, (QLineEdit, QComboBox, QSpinBox, QCheckBox)):
+        if isinstance(widget, (QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QCheckBox)):
             return widget
-        for widget_type in (QLineEdit, QComboBox, QSpinBox, QCheckBox):
+        for widget_type in (QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QCheckBox):
             found = widget.findChild(widget_type)
             if found is not None:
                 return found
@@ -412,12 +416,20 @@ class SettingsDialog(QDialog):
     def _tune_row_control(widget: QWidget) -> None:
         if isinstance(widget, QLineEdit):
             widget.setMinimumWidth(240)
+        elif isinstance(widget, QPlainTextEdit):
+            widget.setMinimumWidth(260)
+            widget.setMinimumHeight(64)
+            widget.setMaximumHeight(88)
         elif isinstance(widget, QComboBox):
             widget.setMinimumWidth(190)
         elif isinstance(widget, QSpinBox):
             widget.setMinimumWidth(130)
         else:
-            for widget_type, width in ((QLineEdit, 220), (QComboBox, 190)):
+            for widget_type, width in (
+                (QLineEdit, 220),
+                (QPlainTextEdit, 260),
+                (QComboBox, 190),
+            ):
                 child = widget.findChild(widget_type)
                 if child is not None:
                     child.setMinimumWidth(width)
@@ -1273,7 +1285,7 @@ class SettingsDialog(QDialog):
         self.archive_ts_auto_check.setObjectName("archiveTsAutoCheck")
         self.archive_ts_auto_check.setChecked(settings.archive_ts_auto)
         self._add_check(archive_form, self.archive_ts_auto_check)
-        self.archive_ts_tsa_urls_edit = QLineEdit(self)
+        self.archive_ts_tsa_urls_edit = QPlainTextEdit(self)
         self.archive_ts_tsa_urls_edit.setObjectName("archiveTsTsaUrlsEdit")
         self.archive_ts_tsa_urls_edit.setPlaceholderText(_("One URL per line"))
         self.archive_ts_tsa_urls_edit.setAccessibleName(_("Fallback archive TSA URLs"))
@@ -1281,7 +1293,7 @@ class SettingsDialog(QDialog):
             _("Additional TSA URLs for archive timestamps, tried after the primary TSA")
         )
         configured_urls = getattr(settings, "archive_ts_tsa_urls", None) or []
-        self.archive_ts_tsa_urls_edit.setText(
+        self.archive_ts_tsa_urls_edit.setPlainText(
             "\n".join(str(url) for url in configured_urls if str(url).strip())
         )
         self._add_row(
@@ -1674,7 +1686,7 @@ class SettingsDialog(QDialog):
                 widget.currentIndexChanged.connect(self._on_widget_changed)
             elif isinstance(widget, QSpinBox):
                 widget.valueChanged.connect(self._on_widget_changed)
-            elif isinstance(widget, QLineEdit):
+            elif isinstance(widget, (QLineEdit, QPlainTextEdit)):
                 widget.textChanged.connect(self._on_widget_changed)
         for check in self.eidas_territory_checks.values():
             check.toggled.connect(self._on_widget_changed)
@@ -2466,6 +2478,8 @@ class SettingsDialog(QDialog):
                 widget_states.append((widget.objectName(), widget.value()))
             elif isinstance(widget, QLineEdit):
                 widget_states.append((widget.objectName(), widget.text()))
+            elif isinstance(widget, QPlainTextEdit):
+                widget_states.append((widget.objectName(), widget.toPlainText()))
         for code, check in self.eidas_territory_checks.items():
             widget_states.append((code, check.isChecked()))
         return updates, tuple(widget_states)
@@ -2516,6 +2530,8 @@ class SettingsDialog(QDialog):
                 widget.setCurrentIndex(index)
         elif isinstance(widget, QLineEdit):
             widget.setText(self._default_widget_value_text(value))
+        elif isinstance(widget, QPlainTextEdit):
+            widget.setPlainText(self._default_widget_value_text(value))
 
     def _reset_current_page(self) -> None:
         page_index = self.stack.currentIndex()
@@ -2644,7 +2660,9 @@ class SettingsDialog(QDialog):
             "ltv_prefer_ocsp": self.ltv_prefer_ocsp_check.isChecked(),
             "archive_ts_enabled": self.archive_ts_enabled_check.isChecked(),
             "archive_ts_auto": self.archive_ts_auto_check.isChecked(),
-            "archive_ts_tsa_urls": parse_archive_tsa_urls(self.archive_ts_tsa_urls_edit.text()),
+            "archive_ts_tsa_urls": parse_archive_tsa_urls(
+                self.archive_ts_tsa_urls_edit.toPlainText()
+            ),
             "audit_enabled": self.audit_enabled_check.isChecked(),
             "audit_retention_days": int(self.audit_retention_spin.value()),
             "fips_mode_enabled": self.fips_mode_check.isChecked(),

@@ -4,6 +4,7 @@ pdf_signer.py - PDF signer with PAdES-LTV (orchestrator)
 Delegates to stamp_builder and signing_pipeline modules.
 """
 
+import inspect
 import os
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -14,6 +15,7 @@ from typing import Any
 from loguru import logger
 from pyhanko.pdf_utils.reader import PdfFileReader
 from pyhanko.sign import signers
+from pyhanko.sign.timestamps import TimestampRequestError
 
 from pdfsigner.config.settings import get_settings
 from pdfsigner.core.pdf_analyzer.page_geometry import CustomPosition
@@ -64,6 +66,66 @@ def _append_warning(warnings: list[str], message: str) -> None:
     text = str(message).strip()
     if text and text not in warnings:
         warnings.append(text)
+
+
+class _SignatureTimestampError(SigningError):
+    """Structured error raised when the signing timestamp cannot be prepared."""
+
+
+def _is_timestamp_request_error(exc: BaseException) -> bool:
+    """Return True when an exception chain contains a pyHanko timestamp error."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, TimestampRequestError):
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
+
+
+class _TimestampFailureMonitor:
+    """Wrap a signing timestamper and record structured timestamp failures."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self.failure: BaseException | None = None
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    async def _guarded(self, method_name: str, *args: Any, **kwargs: Any) -> Any:
+        method = getattr(self._inner, method_name)
+        try:
+            result = method(*args, **kwargs)
+            if inspect.isawaitable(result):
+                return await result
+            return result
+        except Exception as exc:
+            self.failure = exc
+            raise
+
+    async def async_timestamp(self, message_digest: Any, md_algorithm: str) -> Any:
+        return await self._guarded("async_timestamp", message_digest, md_algorithm)
+
+    async def async_dummy_response(self, md_algorithm: str) -> Any:
+        return await self._guarded("async_dummy_response", md_algorithm)
+
+    async def async_request_tsa_response(self, req: Any) -> Any:
+        return await self._guarded("async_request_tsa_response", req)
+
+    def validation_paths(self, validation_context: Any) -> Any:
+        inner_paths = self._inner.validation_paths(validation_context)
+
+        async def guarded_paths() -> Any:
+            try:
+                async for path in inner_paths:
+                    yield path
+            except Exception as exc:
+                self.failure = exc
+                raise
+
+        return guarded_paths()
 
 
 @dataclass
@@ -321,7 +383,9 @@ class PDFSigner:
             try:
                 timestamper = handler.get_timestamper()
             except Exception as exc:
-                raise SigningError(_("Signature timestamp (TSA) failed: {}").format(exc)) from exc
+                raise _SignatureTimestampError(
+                    _("Signature timestamp (TSA) failed: {}").format(exc)
+                ) from exc
 
         # Extract signer info from certificate (asn1crypto API)
         signer_name = None
@@ -414,6 +478,24 @@ class PDFSigner:
                 _append_warning(warnings, message)
                 logger.warning(message)
                 raise SigningError(message) from exc
+
+    @staticmethod
+    def _record_signature_timestamp_failure(
+        exc: BaseException,
+        monitor: _TimestampFailureMonitor | None,
+        warnings: list[str],
+    ) -> None:
+        """Attach a signature timestamp warning only for structured timestamp failures."""
+        failure: BaseException | None = None
+        if monitor is not None and monitor.failure is not None:
+            failure = monitor.failure
+        elif _is_timestamp_request_error(exc):
+            failure = exc
+        if failure is not None:
+            _append_warning(
+                warnings,
+                _("Signature timestamp (TSA) failed: {}").format(failure),
+            )
 
     @staticmethod
     def _same_path(first: Path, second: Path) -> bool:
@@ -527,41 +609,53 @@ class PDFSigner:
             os.close(temp_fd)
 
             # Phase 1: Prepare signing context
-            if field_name is not None:
-                signer, timestamper, signer_name, organization, existing_sig_count = (
-                    self._prepare_signing_context(
-                        input_path,
-                        cert_id,
-                        password=password,
-                        create_new_field=False,
+            try:
+                if field_name is not None:
+                    signer, timestamper, signer_name, organization, existing_sig_count = (
+                        self._prepare_signing_context(
+                            input_path,
+                            cert_id,
+                            password=password,
+                            create_new_field=False,
+                        )
                     )
-                )
-            else:
-                # New-field mode uses the explicit default create_new_field=True.
-                signer, timestamper, signer_name, organization, existing_sig_count = (
-                    self._prepare_signing_context(input_path, cert_id, password=password)
-                )
+                else:
+                    # New-field mode uses the explicit default create_new_field=True.
+                    signer, timestamper, signer_name, organization, existing_sig_count = (
+                        self._prepare_signing_context(input_path, cert_id, password=password)
+                    )
+            except _SignatureTimestampError as exc:
+                _append_warning(warnings, str(exc))
+                raise
+
+            timestamp_monitor = (
+                _TimestampFailureMonitor(timestamper) if timestamper is not None else None
+            )
 
             if field_name is not None:
                 # Existing field mode: never create fields or preprocess stamps.
-                self._execute_signing(
-                    input_path,
-                    temp_output,
-                    input_path,
-                    None,
-                    signer,
-                    timestamper,
-                    appearance,
-                    signer_name,
-                    organization,
-                    existing_sig_count,
-                    template_override,
-                    reason=reason,
-                    location=location,
-                    contact_info=contact_info,
-                    field_name=field_name,
-                    password=password,
-                )
+                try:
+                    self._execute_signing(
+                        input_path,
+                        temp_output,
+                        input_path,
+                        None,
+                        signer,
+                        timestamp_monitor,
+                        appearance,
+                        signer_name,
+                        organization,
+                        existing_sig_count,
+                        template_override,
+                        reason=reason,
+                        location=location,
+                        contact_info=contact_info,
+                        field_name=field_name,
+                        password=password,
+                    )
+                except Exception as exc:
+                    self._record_signature_timestamp_failure(exc, timestamp_monitor, warnings)
+                    raise
             else:
                 # Phase 2: Create signature fields
                 from pdfsigner.core.signer.signature_field import (
@@ -603,7 +697,7 @@ class PDFSigner:
                         input_path,
                         field_result,
                         signer,
-                        timestamper,
+                        timestamp_monitor,
                         appearance,
                         signer_name,
                         organization,
@@ -614,6 +708,9 @@ class PDFSigner:
                         contact_info=contact_info,
                         password=password,
                     )
+                except Exception as exc:
+                    self._record_signature_timestamp_failure(exc, timestamp_monitor, warnings)
+                    raise
                 finally:
                     if temp_pdf_path and temp_pdf_path.exists():
                         temp_pdf_path.unlink()
@@ -740,24 +837,13 @@ class PDFSigner:
 
             logger.error(f"Error signing PDF: {e}\n{traceback.format_exc()}")
 
-            error_text = str(e)
-            lower_error = error_text.lower()
-            if tsa_configured and any(
-                keyword in lower_error for keyword in ("timestamp", "tsa", "time stamp")
-            ):
-                if "signature timestamp" in lower_error:
-                    timestamp_message = error_text
-                else:
-                    timestamp_message = _("Signature timestamp (TSA) failed: {}").format(error_text)
-                _append_warning(warnings, timestamp_message)
-
             self._log_signing_failure(input_path, e, signer=signer, signer_name=signer_name)
 
             return SigningResult(
                 success=False,
                 input_path=input_path,
                 output_path=None,
-                error=error_text,
+                error=str(e),
                 warnings=warnings,
             )
         finally:

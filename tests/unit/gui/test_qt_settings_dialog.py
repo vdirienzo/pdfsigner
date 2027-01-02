@@ -1886,7 +1886,7 @@ class TestArchiveTsaUrlSettings:
         dialog = _make_dialog(monkeypatch, tmp_path, settings=settings)
         try:
             edit = dialog.archive_ts_tsa_urls_edit
-            assert edit.text().splitlines() == [
+            assert edit.toPlainText().splitlines() == [
                 "https://archive1.example.test/tsr",
                 "https://archive2.example.test/tsr",
             ]
@@ -1897,7 +1897,7 @@ class TestArchiveTsaUrlSettings:
             dialog.archive_ts_enabled_check.setChecked(True)
             assert edit.isEnabled() is True
 
-            edit.setText(
+            edit.setPlainText(
                 "https://archive3.example.test/tsr\n"
                 "https://archive4.example.test/tsr, https://archive3.example.test/tsr"
             )
@@ -1909,7 +1909,7 @@ class TestArchiveTsaUrlSettings:
             settings_blank = _isolated_settings(archive_ts_enabled=False)
             dialog2 = _make_dialog(monkeypatch, tmp_path, settings=settings_blank)
             try:
-                assert dialog2.archive_ts_tsa_urls_edit.text() == ""
+                assert dialog2.archive_ts_tsa_urls_edit.toPlainText() == ""
                 assert dialog2.archive_ts_tsa_urls_edit.isEnabled() is False
                 assert dialog2.collect_updates()["archive_ts_tsa_urls"] == []
             finally:
@@ -1923,7 +1923,7 @@ class TestArchiveTsaUrlSettings:
         try:
             dialog.archive_ts_enabled_check.setChecked(True)
             dialog.archive_ts_auto_check.setChecked(True)
-            dialog.archive_ts_tsa_urls_edit.setText(
+            dialog.archive_ts_tsa_urls_edit.setPlainText(
                 "https://archive1.example.test/tsr\nhttps://archive2.example.test/tsr"
             )
             monkeypatch.setattr(

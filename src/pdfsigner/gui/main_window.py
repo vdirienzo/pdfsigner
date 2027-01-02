@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 from pdfsigner.config.settings import Settings, get_settings
 from pdfsigner.core.signer.appearance_defaults import appearance_from_settings
 from pdfsigner.core.token.pin_cache import clear_global_cache, get_pin_cache
+from pdfsigner.core.validator.pades_expectation import predict_pades_level
 from pdfsigner.core.validator.pdf_validator import (
     PAdESLevel,
     SignatureStatus,
@@ -73,7 +74,6 @@ from pdfsigner.gui.signature_options import (
     SignatureOptionsResult,
     format_pades_expectation,
     pades_expectation_headline,
-    predict_and_format_pades_expectation,
 )
 from pdfsigner.gui.widgets.cert_selector import CertificateSelectorWidget
 from pdfsigner.gui.widgets.file_list import FileListWidget
@@ -654,11 +654,9 @@ class MainWindow(QMainWindow):
             chain_complete = getattr(certificate, "cert_chain_complete", None)
             if not isinstance(chain_complete, bool):
                 chain_complete = None
-            expectation, _expectation_text = predict_and_format_pades_expectation(
+            expectation = predict_pades_level(
                 self.settings,
                 cert_chain_complete=chain_complete,
-                include_reasons=False,
-                max_caveats=1,
             )
             detail_text = format_pades_expectation(expectation, include_reasons=True)
             text = f"{text}\n{pades_expectation_headline(expectation)}"

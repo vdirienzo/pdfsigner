@@ -3,18 +3,25 @@
 from __future__ import annotations
 
 import shutil
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 import requests
+from asn1crypto import keys as asn1_keys
+from asn1crypto import x509 as asn1_x509
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.serialization import Encoding
 from pyhanko.pdf_utils.reader import PdfFileReader
+from pyhanko.sign.timestamps.dummy_client import DummyTimeStamper
+from pyhanko_certvalidator.registry import SimpleCertificateStore
 
 from pdfsigner.core.certificate.pkcs12_certificate import create_pkcs12_signer
 from pdfsigner.core.signer.archive_ts_manager import ArchiveTimestampManager
 from pdfsigner.core.signer.batch_manager import BatchManager
+from pdfsigner.core.signer.lta_handler import LTAHandler, TSAConfig
 from pdfsigner.core.signer.pdf_signer import PDFSigner
 from pdfsigner.core.signer.signing_pipeline import (
     extract_cert_chain,
@@ -26,6 +33,7 @@ from tests.fixtures.test_certificates import (
     create_basic_pkcs12,
     create_certificate_chain,
     create_pkcs12_file,
+    create_test_certificate,
 )
 
 
@@ -68,6 +76,25 @@ def p12_signer(tmp_path_factory):
     directory = tmp_path_factory.mktemp("p12_signer")
     path, password = create_basic_pkcs12(directory / "signer.p12")
     return create_pkcs12_signer(path, password)
+
+
+@pytest.fixture(scope="module")
+def dummy_timestamper() -> DummyTimeStamper:
+    key, cert = create_test_certificate()
+    tsa_asn1 = asn1_x509.Certificate.load(cert.public_bytes(serialization.Encoding.DER))
+    tsa_key_asn1 = asn1_keys.PrivateKeyInfo.load(
+        key.private_bytes(
+            serialization.Encoding.DER,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    return DummyTimeStamper(
+        tsa_asn1,
+        tsa_key_asn1,
+        certs_to_embed=SimpleCertificateStore.from_certs([tsa_asn1]),
+        fixed_dt=datetime.now(UTC),
+    )
 
 
 @pytest.fixture(scope="module")
@@ -597,3 +624,75 @@ class TestSigningWarningsAndArchiveOverrides:
 
         assert result.success is True, result.error
         assert not any("archive timestamp" in warning.lower() for warning in result.warnings)
+
+    def test_configured_primary_tsa_archive_fail_closed_no_bogus_signature_warning(
+        self,
+        sample_pdf: Path,
+        p12_signer,
+        tmp_path: Path,
+        monkeypatch,
+        dummy_timestamper: DummyTimeStamper,
+    ):
+        _patch_settings(
+            monkeypatch,
+            tsa_url="https://tsa.example.test/tsr",
+            ltv_enabled=False,
+            ltv_fail_open=False,
+            archive_ts_enabled=True,
+            archive_ts_auto=True,
+            archive_ts_tsa_urls=["https://archive.example.test/tsr"],
+        )
+        handler = LTAHandler(TSAConfig(url="https://tsa.example.test/tsr"))
+        monkeypatch.setattr(handler, "get_timestamper", lambda: dummy_timestamper)
+
+        def failing_add(self, pdf_path, *args, **kwargs):
+            raise RuntimeError("Archive TSA timestamp server unavailable")
+
+        monkeypatch.setattr(ArchiveTimestampManager, "add_archive_timestamp", failing_add)
+        output_path = tmp_path / "primary_tsa_archive_fail_closed.pdf"
+
+        result = PDFSigner(signer=p12_signer, lta_handler=handler).sign_pdf(
+            sample_pdf,
+            output_path=output_path,
+            embed_ltv=False,
+        )
+
+        assert result.success is False
+        assert result.output_path is None
+        assert not output_path.exists()
+        assert "archive timestamp failed" in (result.error or "").lower()
+        assert "archive tsa timestamp server unavailable" in (result.error or "").lower()
+        assert any("archive timestamp failed" in warning.lower() for warning in result.warnings)
+        assert not any("signature timestamp" in warning.lower() for warning in result.warnings)
+        assert "signature timestamp" not in (result.error or "").lower()
+
+    def test_configured_tsa_prepare_error_keeps_signature_timestamp_warning(
+        self, sample_pdf: Path, p12_signer, tmp_path: Path, monkeypatch
+    ):
+        _patch_settings(
+            monkeypatch,
+            tsa_url="https://tsa.example.test/tsr",
+            ltv_enabled=False,
+        )
+        handler = LTAHandler(TSAConfig(url="https://tsa.example.test/tsr"))
+
+        def failing_get_timestamper():
+            raise RuntimeError("cannot initialize TSA client")
+
+        monkeypatch.setattr(handler, "get_timestamper", failing_get_timestamper)
+        output_path = tmp_path / "tsa_prepare_failed.pdf"
+
+        result = PDFSigner(signer=p12_signer, lta_handler=handler).sign_pdf(
+            sample_pdf,
+            output_path=output_path,
+            embed_ltv=False,
+        )
+
+        assert result.success is False
+        assert result.output_path is None
+        assert not output_path.exists()
+        assert "signature timestamp" in (result.error or "").lower()
+        assert "cannot initialize tsa client" in (result.error or "").lower()
+        assert any(
+            "signature timestamp (tsa) failed" in warning.lower() for warning in result.warnings
+        )
