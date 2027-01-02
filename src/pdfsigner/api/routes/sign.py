@@ -250,7 +250,8 @@ def _parse_dimension(raw: str | None, field_label: str) -> float | None:
         "PKCS#12 credential. Supports appearance template/position, page selection, "
         "existing /Sig fields, offline-verifiable QR payloads, LTV/archive timestamps, "
         "optional TSA override and passwords for encrypted inputs. Completed jobs are "
-        "verified offline before download."
+        "verified offline before download; set receipt=true to also generate a separate, "
+        "non-modifying verification receipt PDF."
     ),
 )
 async def sign_document(
@@ -270,6 +271,7 @@ async def sign_document(
     tsa_url: str | None = Form(None),
     embed_ltv: bool = Form(True),
     add_archive_ts: bool = Form(False),
+    receipt: bool = Form(False),
     pdf_password: SecretStr | None = Form(None),
     p12_file: UploadFile | None = File(
         None,
@@ -373,6 +375,7 @@ async def sign_document(
             tsa_url=tsa_url,
             embed_ltv=embed_ltv,
             add_archive_ts=add_archive_ts,
+            receipt=receipt,
             pdf_password=pdf_password,
             pin=pin,
             p12_password=p12_password if uploaded_p12 else None,
@@ -565,6 +568,12 @@ async def get_sign_status(
     download_url = None
     if job.status == "completed" and job.output_path:
         download_url = f"/api/v1/sign/{job_id}/download"
+    receipt_available = bool(
+        job.status == "completed"
+        and job.receipt_path is not None
+        and Path(job.receipt_path).exists()
+    )
+    receipt_url = f"/api/v1/sign/{job_id}/receipt" if receipt_available else None
 
     return SignJobStatus(
         job_id=job.job_id,
@@ -579,6 +588,8 @@ async def get_sign_status(
         verified=job.verified,
         trusted=job.trusted,
         warnings=list(job.warnings),
+        receipt_available=receipt_available,
+        receipt_url=receipt_url,
     )
 
 
@@ -610,6 +621,42 @@ async def download_signed_pdf(
         path=str(job.output_path),
         media_type="application/pdf",
         filename=job.output_path.name,
+    )
+
+
+@router.get("/{job_id}/receipt")
+async def download_verification_receipt(
+    job_id: str,
+    current_user: User = Depends(get_current_user_or_api_key),
+    _perm: None = Depends(check_permission(Permission.VIEW)),
+    signing_service: SigningService = Depends(get_signing_service),
+) -> FileResponse:
+    """Download the separate verification receipt for a completed signing job."""
+    job = _get_job_or_404(signing_service, job_id, current_user.username)
+
+    if job.status != "completed":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Job is not completed (status: {job.status})",
+        )
+
+    if not job.receipt_path:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Verification receipt is not available for this job",
+        )
+    if not job.receipt_path.exists():
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail="Verification receipt is no longer available (may have expired)",
+        )
+
+    logger.info(f"User {current_user.username} downloading verification receipt for job {job_id}")
+
+    return FileResponse(
+        path=str(job.receipt_path),
+        media_type="application/pdf",
+        filename=job.receipt_path.name,
     )
 
 

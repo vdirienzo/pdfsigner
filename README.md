@@ -88,6 +88,14 @@ primary actions on the right.
   Desktop keeps the output with a warning on verification failure; API marks
   the job failed without download. Dry-run/encrypted skips are reported
   explicitly.
+- **Verification receipts**: generate a separate one-page PDF receipt for a
+  verified signature without modifying the signed PDF. It records signer,
+  field, full signed-file SHA-256, trust/timestamp details, verified PAdES
+  level, warnings and an offline `scope=file` QR payload. Use **Save
+  verification receipt…** in the GUI (signing result or validation dialog),
+  `--receipt` in the CLI, or `receipt=true` plus
+  `GET /api/v1/sign/{id}/receipt` in the REST API; receipt failures are
+  warnings and never invalidate the signature.
 - **Offline-verifiable QR**: visible stamps can carry a `pdfsigner://verify/1`
   payload bound to the field, certificate fingerprint and document prefix
   hash. `pdfsigner verify-qr` checks the payload, field, signature and
@@ -391,6 +399,9 @@ uv run pdfsigner sign batch/*.pdf --field auto --skip-blocked
 uv run pdfsigner sign document.pdf --tsa-url https://freetsa.org/tsr
 uv run pdfsigner sign document.pdf --no-ltv
 
+# Generate a separate verification receipt next to each verified output
+uv run pdfsigner sign document.pdf --receipt
+
 # Sign with a PKCS#12 file; password from file, stdin, or an interactive prompt
 uv run pdfsigner sign document.pdf --p12 signer.p12 --password-file /run/secrets/p12
 printf '%s\n' "$P12_PASSWORD" | uv run pdfsigner sign document.pdf \
@@ -428,8 +439,8 @@ uv run pdfsigner redact document.pdf --output redacted.pdf
   `--position auto|bottom_right|bottom_left|bottom_center|top_right|top_left`,
   `--qr-code`, `--field NAME|auto`, `--skip-blocked`, `--overwrite`,
   `--cert N`, `--reason`, `--location`, `--contact`, `--tsa-url URL`,
-  `--output-dir DIR`, `--report PATH`, `--no-ltv`, `-r/--recursive`,
-  `--scan-phi`, `--yes/-y`.
+  `--output-dir DIR`, `--report PATH`, `--receipt`, `--no-ltv`,
+  `-r/--recursive`, `--scan-phi`, `--yes/-y`.
 - `--field auto` resolves each PDF independently through the signing plan
   (exactly one usable `/Sig` field is selected automatically, a document
   without fields gets a new field, multiple usable fields are ambiguous and
@@ -444,6 +455,12 @@ uv run pdfsigner redact document.pdf --output redacted.pdf
   verification, warnings, verified PAdES level, and signing plan
   status/reasons for `--field auto`.
 - `--no-ltv` disables DSS/LTV embedding for the signature.
+- `--receipt` writes a separate `<output>_receipt.pdf` sibling for each
+  verified signed output (it never modifies the signed PDF). Encrypted outputs
+  reuse the PDF password collected for signing. Dry-run mode creates no receipt
+  and reports a clear skip warning. Receipt generation failures are non-fatal
+  warnings; the signed output and exit status are preserved, and `--report`
+  includes the generated `receipt`/`receipt_path` path per file.
 - Add global `--dry-run` before the subcommand to simulate without a token or
   PIN. Encrypted PDFs prompt for their password via `getpass` (never argv);
   non-fatal warnings (for example LTV skipped on an encrypted PDF) are printed
@@ -515,6 +532,9 @@ Multipart form fields:
   configured TSA without forwarding configured TSA credentials to another host)
 - `embed_ltv` (default `true`), `add_archive_ts` (default `false`; requires
   `embed_ltv=true`, otherwise 422 `archive_requires_ltv`)
+- `receipt` (default `false`; when `true`, a verified signature also generates
+  a separate one-page verification receipt PDF without modifying the signed
+  PDF; receipt generation delivers a non-fatal warning on failure)
 - `pdf_password` (password for encrypted input PDFs; `SecretStr`)
 - `p12_file` (optional per-request PKCS#12 `.p12`/`.pfx` upload, max 5 MB;
   requires `PDFSIGNER_API_SIGNING_BACKEND=pkcs12`, uses only that uploaded
@@ -536,7 +556,10 @@ an unknown signature template returns 400
 `error_code`, `verified`, `trusted` and the verified `pades_level`
 (`B-B`/`B-T`/`B-LT`/`B-LTA`). Signed output is verified offline before download;
 if verification fails the job is marked failed and no download is exposed.
-`GET /api/v1/sign/{id}/download` serves the signed PDF.
+`GET /api/v1/sign/{id}/download` serves the signed PDF. Status also reports
+`receipt_available` (and `receipt_url`); when a receipt was requested and
+generated, `GET /api/v1/sign/{id}/receipt` serves the separate verification
+receipt PDF. Verification failures never produce a receipt.
 
 ### Validation requests
 
@@ -552,7 +575,7 @@ as a reason to skip signature checks.
 | Area | Endpoints |
 |------|-----------|
 | Authentication | `POST /auth/token`, `POST /auth/refresh`, `GET /auth/me`, `POST /auth/logout` |
-| Signing | `POST /api/v1/sign/`, `GET /api/v1/sign/{id}/status`, `GET /api/v1/sign/{id}/download`, `GET /api/v1/sign/health` |
+| Signing | `POST /api/v1/sign/`, `GET /api/v1/sign/{id}/status`, `GET /api/v1/sign/{id}/download`, `GET /api/v1/sign/{id}/receipt`, `GET /api/v1/sign/health` |
 | Validation | `POST /api/v1/validate/`, `POST /api/v1/validate/batch`, `POST /api/v1/validate/eidas` |
 | Certificates | `GET /api/v1/certificates/tokens`, `GET /api/v1/certificates/`, `GET /api/v1/certificates/{cert_id}`, `GET /api/v1/certificates/{cert_id}/chain` |
 | PHI / redaction | `POST /api/v1/phi/scan`, `POST /api/v1/redact/regions`, `POST /api/v1/redact/auto`, `POST /api/v1/redact/preview` |

@@ -1725,3 +1725,57 @@ msgstr "Plan de signature par lot : utilisez --field auto pour résoudre chaque 
 
 msgid "Choose a target…"
 msgstr "Choisissez une cible…"
+
+msgid "Save verification receipt…"
+msgstr "Enregistrer le reçu de vérification…"
+
+msgid "Save a separate verification receipt PDF for the last verified signed file"
+msgstr "Enregistrer un reçu de vérification PDF séparé pour le dernier fichier signé vérifié"
+
+msgid "Save a separate verification receipt PDF for this signed document"
+msgstr "Enregistrer un reçu de vérification PDF séparé pour ce document signé"
+
+msgid "No verified signed output is available for a receipt"
+msgstr "Aucun fichier signé vérifié n'est disponible pour un reçu"
+
+msgid "Save verification receipt"
+msgstr "Enregistrer le reçu de vérification"
+
+msgid "PDF files (*.pdf)"
+msgstr "Fichiers PDF (*.pdf)"
+
+msgid "Verification receipt not saved"
+msgstr "Reçu de vérification non enregistré"
+
+msgid "Could not save verification receipt: {}"
+msgstr "Impossible d'enregistrer le reçu de vérification : {}"
+
+msgid "Verification receipt"
+msgstr "Reçu de vérification"
+
+msgid "Verification receipt saved: {}"
+msgstr "Reçu de vérification enregistré : {}"
+
+msgid "Verification receipt skipped: signature was not verified"
+msgstr "Reçu de vérification ignoré : la signature n'a pas été vérifiée"
+
+msgid "Verification receipt not generated: path collides with another PDF"
+msgstr "Reçu de vérification non généré : le chemin entre en conflit avec un autre PDF"
+
+msgid "Verification receipt could not be generated: {}"
+msgstr "Impossible de générer le reçu de vérification : {}"
+
+msgid "Verification receipt skipped: dry-run mode"
+msgstr "Reçu de vérification ignoré : mode simulation"
+
+msgid "Verification receipts"
+msgstr "Reçus de vérification"
+
+msgid "After a verified signature, use Save verification receipt… in the signing result or the validation dialog to save a separate one-page PDF receipt without modifying the signed file. It shows the signer, field, document SHA-256, trust status, verified PAdES level, warnings and an offline scope=file QR payload; a matching QR code or hash alone is not proof of validity."
+msgstr "Après une signature vérifiée, utilisez Enregistrer le reçu de vérification… dans le résultat de signature ou la boîte de validation pour enregistrer un reçu PDF séparé d'une page sans modifier le fichier signé. Il indique le signataire, le champ, le SHA-256 du document, le statut de confiance, le niveau PAdES vérifié, les avertissements et une charge QR hors ligne scope=file ; un QR code ou un hachage correspondant ne prouve pas à lui seul sa validité."
+
+msgid "In the CLI pass --receipt to pdfsigner sign to create <output>_receipt.pdf next to each verified output; dry-run skips receipts with a warning. In the REST API set receipt=true and download GET /api/v1/sign/{id}/receipt when receipt_available is true. Receipt failures are warnings and never invalidate the signature."
+msgstr "En CLI, passez --receipt à pdfsigner sign pour créer <output>_receipt.pdf à côté de chaque sortie vérifiée ; le mode simulation ignore les reçus avec un avertissement. Dans l'API REST, définissez receipt=true et téléchargez GET /api/v1/sign/{id}/receipt lorsque receipt_available est vrai. Les échecs de reçu sont des avertissements et n'invalident jamais la signature."
+
+msgid "Verification receipt not generated: path collides with the report path"
+msgstr "Reçu de vérification non généré : le chemin entre en conflit avec le chemin du rapport"

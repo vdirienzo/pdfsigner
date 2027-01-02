@@ -57,6 +57,7 @@ class JobPanel(QFrame):
 
     cancel_requested = Signal()
     open_folder_requested = Signal(object)
+    save_receipt_requested = Signal()
     dismissed = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -74,6 +75,7 @@ class JobPanel(QFrame):
         self._folder: Path | None = None
         self._active_title = ""
         self._cancellable = False
+        self.receipt_available = False
 
         self._build_ui()
         self.show_idle()
@@ -152,6 +154,22 @@ class JobPanel(QFrame):
         self.open_folder_button.clicked.connect(self._on_open_folder_clicked)
         actions.addWidget(self.open_folder_button)
 
+        self.save_receipt_button = QPushButton(_("Save verification receipt…"), self)
+        self.save_receipt_button.setObjectName("receiptButton")
+        self.save_receipt_button.setProperty("variant", "ghost")
+        icons.apply_icon(self.save_receipt_button, "download", tone="ink", size=16)
+        self.save_receipt_button.setAccessibleName(_("Save verification receipt…"))
+        self.save_receipt_button.setAccessibleDescription(
+            _("Save a separate verification receipt PDF for the last verified signed file")
+        )
+        self.save_receipt_button.setToolTip(
+            _("Save a separate verification receipt PDF for the last verified signed file")
+        )
+        self.save_receipt_button.clicked.connect(self._on_save_receipt_clicked)
+        self.save_receipt_button.setVisible(False)
+        self.save_receipt_button.setEnabled(False)
+        actions.addWidget(self.save_receipt_button)
+
         actions.addStretch(1)
 
         self.cancel_button = QPushButton(_("Cancel"), self)
@@ -194,6 +212,9 @@ class JobPanel(QFrame):
         self.cancel_button.setVisible(False)
         self.cancel_button.setEnabled(True)
         self.open_folder_button.setVisible(False)
+        self.save_receipt_button.setVisible(False)
+        self.save_receipt_button.setEnabled(False)
+        self.receipt_available = False
         self.dismiss_button.setVisible(False)
         self.setAccessibleDescription(tooltip or hint)
         self._set_state("idle", "idle")
@@ -225,6 +246,9 @@ class JobPanel(QFrame):
         self.cancel_button.setVisible(cancellable)
         self.cancel_button.setEnabled(True)
         self.open_folder_button.setVisible(False)
+        self.save_receipt_button.setVisible(False)
+        self.save_receipt_button.setEnabled(False)
+        self.receipt_available = False
         self.dismiss_button.setVisible(False)
         self.setAccessibleDescription(title)
         self._set_state("busy", "busy")
@@ -300,8 +324,17 @@ class JobPanel(QFrame):
         self.cancel_button.setEnabled(True)
         self.open_folder_button.setVisible(self._folder is not None)
         self.open_folder_button.setEnabled(self._folder is not None)
+        self.save_receipt_button.setVisible(False)
+        self.save_receipt_button.setEnabled(False)
+        self.receipt_available = False
         self.dismiss_button.setVisible(True)
         self._set_state(status, tone)
+
+    def set_receipt_available(self, available: bool) -> None:
+        """Show or hide the verification receipt action for this result."""
+        self.receipt_available = bool(available)
+        self.save_receipt_button.setVisible(self.receipt_available)
+        self.save_receipt_button.setEnabled(self.receipt_available)
 
     def reset(self) -> None:
         """Return the panel to its idle hint state."""
@@ -318,6 +351,10 @@ class JobPanel(QFrame):
     def _on_open_folder_clicked(self, _checked: bool = False) -> None:
         if self._folder is not None:
             self.open_folder_requested.emit(self._folder)
+
+    def _on_save_receipt_clicked(self, _checked: bool = False) -> None:
+        if self.receipt_available:
+            self.save_receipt_requested.emit()
 
     def _on_dismiss_clicked(self, _checked: bool = False) -> None:
         self.dismissed.emit()

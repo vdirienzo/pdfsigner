@@ -68,6 +68,7 @@ class TestCLIAPIOptionParity:
             "--tsa-url",
             "https://1.1.1.1/tsr",
             "--no-ltv",
+            "--receipt",
         ]
         with patch.object(sys, "argv", argv):
             assert main() == 0
@@ -84,12 +85,14 @@ class TestCLIAPIOptionParity:
             "template": "signature_template",
             "position": "signature_position",
             "tsa_url": "tsa_url",
+            "receipt": "receipt",
         }
         for cli_dest, api_field in mapping.items():
             assert hasattr(args, cli_dest)
             assert api_field in SignRequest.model_fields
         assert "embed_ltv" in SignRequest.model_fields
         assert args.no_ltv is True
+        assert args.receipt is True
 
         request = SignRequest(
             visible_signature=args.visible,
@@ -103,6 +106,7 @@ class TestCLIAPIOptionParity:
             signature_position=args.position,
             tsa_url=args.tsa_url,
             embed_ltv=not args.no_ltv,
+            receipt=args.receipt,
         )
         assert request.visible_signature is True
         assert request.signature_page == "all"
@@ -115,6 +119,7 @@ class TestCLIAPIOptionParity:
         assert request.signature_position == "top_right"
         assert request.tsa_url == "https://1.1.1.1/tsr"
         assert request.embed_ltv is False
+        assert request.receipt is True
 
     def test_cli_auto_field_and_skip_blocked_map_to_api_auto_semantics(self, monkeypatch):
         captured: dict[str, object] = {}

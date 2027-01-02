@@ -1724,3 +1724,57 @@ msgstr "Batch signing plan: use --field auto to resolve each PDF independently; 
 
 msgid "Choose a target…"
 msgstr "Choose a target…"
+
+msgid "Save verification receipt…"
+msgstr "Save verification receipt…"
+
+msgid "Save a separate verification receipt PDF for the last verified signed file"
+msgstr "Save a separate verification receipt PDF for the last verified signed file"
+
+msgid "Save a separate verification receipt PDF for this signed document"
+msgstr "Save a separate verification receipt PDF for this signed document"
+
+msgid "No verified signed output is available for a receipt"
+msgstr "No verified signed output is available for a receipt"
+
+msgid "Save verification receipt"
+msgstr "Save verification receipt"
+
+msgid "PDF files (*.pdf)"
+msgstr "PDF files (*.pdf)"
+
+msgid "Verification receipt not saved"
+msgstr "Verification receipt not saved"
+
+msgid "Could not save verification receipt: {}"
+msgstr "Could not save verification receipt: {}"
+
+msgid "Verification receipt"
+msgstr "Verification receipt"
+
+msgid "Verification receipt saved: {}"
+msgstr "Verification receipt saved: {}"
+
+msgid "Verification receipt skipped: signature was not verified"
+msgstr "Verification receipt skipped: signature was not verified"
+
+msgid "Verification receipt not generated: path collides with another PDF"
+msgstr "Verification receipt not generated: path collides with another PDF"
+
+msgid "Verification receipt could not be generated: {}"
+msgstr "Verification receipt could not be generated: {}"
+
+msgid "Verification receipt skipped: dry-run mode"
+msgstr "Verification receipt skipped: dry-run mode"
+
+msgid "Verification receipts"
+msgstr "Verification receipts"
+
+msgid "After a verified signature, use Save verification receipt… in the signing result or the validation dialog to save a separate one-page PDF receipt without modifying the signed file. It shows the signer, field, document SHA-256, trust status, verified PAdES level, warnings and an offline scope=file QR payload; a matching QR code or hash alone is not proof of validity."
+msgstr "After a verified signature, use Save verification receipt… in the signing result or the validation dialog to save a separate one-page PDF receipt without modifying the signed file. It shows the signer, field, document SHA-256, trust status, verified PAdES level, warnings and an offline scope=file QR payload; a matching QR code or hash alone is not proof of validity."
+
+msgid "In the CLI pass --receipt to pdfsigner sign to create <output>_receipt.pdf next to each verified output; dry-run skips receipts with a warning. In the REST API set receipt=true and download GET /api/v1/sign/{id}/receipt when receipt_available is true. Receipt failures are warnings and never invalidate the signature."
+msgstr "In the CLI pass --receipt to pdfsigner sign to create <output>_receipt.pdf next to each verified output; dry-run skips receipts with a warning. In the REST API set receipt=true and download GET /api/v1/sign/{id}/receipt when receipt_available is true. Receipt failures are warnings and never invalidate the signature."
+
+msgid "Verification receipt not generated: path collides with the report path"
+msgstr "Verification receipt not generated: path collides with the report path"

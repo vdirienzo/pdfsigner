@@ -53,6 +53,7 @@ class SignRequest(BaseModel):
             - Required for B-LT level
         add_archive_ts: Whether to add archive timestamp for B-LTA level
             Requires embed_ltv=True
+        receipt: Generate a separate verification receipt PDF after a verified signature
         pdf_password: Optional user/owner password for an encrypted input PDF
         pin: Optional per-request token PIN (only when allow_request_pin is enabled)
         p12_password: Optional password for an uploaded per-request PKCS#12 bundle
@@ -114,6 +115,13 @@ class SignRequest(BaseModel):
     )
     embed_ltv: bool = Field(True, description="Embed LTV validation info (DSS)")
     add_archive_ts: bool = Field(False, description="Add archive timestamp (B-LTA)")
+    receipt: bool = Field(
+        False,
+        description=(
+            "Generate a separate one-page verification receipt PDF after a verified "
+            "signature (never modifies the signed PDF)"
+        ),
+    )
     pdf_password: SecretStr | None = Field(
         None, repr=False, description="Password for an encrypted input PDF (never stored/logged)"
     )
@@ -244,3 +252,12 @@ class SignJobStatus(BaseModel):
     verified: bool | None = None
     trusted: bool | None = None
     warnings: list[str] = Field(default_factory=list)
+    receipt_available: bool = Field(
+        False,
+        description="True when a separate verification receipt was generated for download",
+    )
+    receipt_url: str | None = Field(
+        None,
+        max_length=1024,
+        description="Download URL for the verification receipt when receipt_available is true",
+    )

@@ -15,7 +15,7 @@ import io
 import os
 import re
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -494,6 +494,7 @@ def collect_receipt_details(
     *,
     password: str | None = None,
     generated_at: datetime | None = None,
+    warnings: Iterable[str] | None = None,
 ) -> ReceiptDetails:
     """Collect and normalize all details needed to render a receipt.
 
@@ -507,6 +508,9 @@ def collect_receipt_details(
         password: Optional password for encrypted signed PDFs used to read
             signer details. It is never stored or written to the receipt.
         generated_at: Optional generation timestamp override (UTC default).
+        warnings: Optional extra non-fatal warnings (for example signing
+            warnings) to include on the receipt in addition to the warnings
+            exposed by ``verification``.
     """
     path = Path(pdf_path)
     if not path.is_file():
@@ -549,8 +553,9 @@ def collect_receipt_details(
     reasons.extend(_as_string_list(_lookup(source, "reasons")))
     if source is not verification:
         reasons.extend(_as_string_list(_lookup(verification, "reasons")))
-    warnings = _as_string_list(_lookup(source, "warnings"))
-    warnings.extend(_as_string_list(_lookup(verification, "warnings")))
+    warning_list = _as_string_list(_lookup(source, "warnings"))
+    warning_list.extend(_as_string_list(_lookup(verification, "warnings")))
+    warning_list.extend(_as_string_list(warnings))
 
     status_message = _as_text(_first_present(source, verification, names=("status_message",)))
     if status_message:
@@ -568,7 +573,7 @@ def collect_receipt_details(
     if checked and not trusted and not any("trust" in reason.lower() for reason in reasons):
         reasons.append("Signer certificate is not trusted")
     reasons = list(_dedupe(reasons))
-    warnings = list(_dedupe(warnings))
+    warnings = list(_dedupe(warning_list))
 
     error = _as_text(_first_present(source, verification, names=("error",)))
 
@@ -1229,6 +1234,7 @@ def build_verification_receipt(
     output_path: Path | str | None = None,
     *,
     password: str | None = None,
+    warnings: Iterable[str] | None = None,
 ) -> Path:
     """Generate a separate one-page verification receipt PDF.
 
@@ -1240,6 +1246,8 @@ def build_verification_receipt(
             ``<pdf.stem>_receipt.pdf``.
         password: Optional password for reading signer details from an encrypted
             signed PDF. Never written to the receipt or error messages.
+        warnings: Optional extra non-fatal warnings (for example signing
+            warnings) to include on the receipt.
 
     Returns:
         Path of the written receipt PDF.
@@ -1267,7 +1275,12 @@ def build_verification_receipt(
             f"(would overwrite signed input): {output}"
         )
 
-    details = collect_receipt_details(verification, input_path, password=password)
+    details = collect_receipt_details(
+        verification,
+        input_path,
+        password=password,
+        warnings=warnings,
+    )
     receipt_bytes = _render_receipt_pdf(details)
     _atomic_write(output, receipt_bytes)
     return output

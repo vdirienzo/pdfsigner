@@ -158,6 +158,7 @@ class SignFileResult:
     trusted: bool | None = None
     verification_skipped_reason: str | None = None
     field_name: str | None = None
+    verification: object | None = None
 
 
 @dataclass(frozen=True)

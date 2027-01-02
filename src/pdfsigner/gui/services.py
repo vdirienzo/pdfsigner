@@ -819,6 +819,7 @@ def _normalize_results(raw_results: list[Any]) -> list[SignFileResult]:
                 trusted=trusted,
                 verification_skipped_reason=verification_skipped_reason,
                 field_name=getattr(raw, "field_name", None),
+                verification=getattr(raw, "verification", None),
             )
         )
     return results

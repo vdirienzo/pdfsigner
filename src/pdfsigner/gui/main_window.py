@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 
 from pdfsigner.config.settings import Settings, get_settings
 from pdfsigner.core.certificate.pkcs12_certificate import pkcs12_file_fingerprint
+from pdfsigner.core.reports.verification_receipt import build_verification_receipt
 from pdfsigner.core.signer.appearance_defaults import appearance_from_settings
 from pdfsigner.core.signer.signing_plan import SigningDefaults, SigningPlan
 from pdfsigner.core.token.pin_cache import clear_global_cache, get_pin_cache
@@ -171,6 +172,10 @@ class MainWindow(QMainWindow):
         self._validation_retry_result: ValidationResult | None = None
         self._validation_dialog: ValidationDialog | None = None
         self._validation_dialog_path: Path | None = None
+        self._last_verified_output: Path | None = None
+        self._last_receipt_verification: object | None = None
+        self._last_receipt_warnings: list[str] = []
+        self._last_receipt_password: str | None = None
         self._file_details_target: Path | None = None
         self._scan_queue: list[Path] = []
         self._scan_running = False
@@ -245,6 +250,14 @@ class MainWindow(QMainWindow):
         self.validate_action.triggered.connect(self.validate_files)
         icons.apply_icon(self.validate_action, "shield-check", tone="ink", size=18)
 
+        self.save_receipt_action = QAction(_("Save verification receipt…"), self)
+        self.save_receipt_action.setStatusTip(
+            _("Save a separate verification receipt PDF for the last verified signed file")
+        )
+        self.save_receipt_action.triggered.connect(self.save_verification_receipt)
+        icons.apply_icon(self.save_receipt_action, "download", tone="ink", size=18)
+        self.save_receipt_action.setEnabled(False)
+
         self.help_action = QAction(_("Help"), self)
         self.help_action.setShortcut(QKeySequence("F1"))
         self.help_action.triggered.connect(self.show_help)
@@ -275,6 +288,7 @@ class MainWindow(QMainWindow):
             self.clear_action,
             self.sign_action,
             self.validate_action,
+            self.save_receipt_action,
             self.help_action,
             self.shortcuts_action,
             self.quit_action,
@@ -582,6 +596,7 @@ class MainWindow(QMainWindow):
         sign_menu = menu_bar.addMenu(_("&Signatures"))
         sign_menu.addAction(self.sign_action)
         sign_menu.addAction(self.validate_action)
+        sign_menu.addAction(self.save_receipt_action)
         sign_menu.addSeparator()
         sign_menu.addAction(self.refresh_action)
 
@@ -602,6 +617,7 @@ class MainWindow(QMainWindow):
         self.cert_selector.selection_changed.connect(self._on_certificate_selection_changed)
         self.job_panel.cancel_requested.connect(self._on_cancel_signing)
         self.job_panel.open_folder_requested.connect(self._open_folder)
+        self.job_panel.save_receipt_requested.connect(self.save_verification_receipt)
         self.job_panel.dismissed.connect(self._on_job_dismissed)
 
     def show_toast(self, message: str, tone: str = "info") -> None:
@@ -665,6 +681,7 @@ class MainWindow(QMainWindow):
         self.file_list.clear()
         self._validation_cache.clear()
         self._scan_queue.clear()
+        self._clear_receipt_context()
         message = _("File list cleared")
         self.statusBar().showMessage(message, 2500)
         self.show_toast(message, tone="info")
@@ -683,6 +700,11 @@ class MainWindow(QMainWindow):
         self._validation_cache = {
             path: result for path, result in self._validation_cache.items() if path in current
         }
+        if self._last_verified_output is not None and (
+            normalize_pdf_path(self._last_verified_output) not in current_canonical
+            or not self._last_verified_output.is_file()
+        ):
+            self._clear_receipt_context()
         self._update_signing_summary()
         self._update_action_states()
 
@@ -728,6 +750,7 @@ class MainWindow(QMainWindow):
         self.clear_button.setEnabled(has_files and not busy)
         self.sign_button.setEnabled(has_files and not busy)
         self.validate_button.setEnabled(has_files and not self._validation_active and not busy)
+        self.save_receipt_action.setEnabled(self._last_verified_output is not None and not busy)
         self.refresh_header_button.setEnabled(not self._cert_loading and not busy)
 
     def show_file_chooser(self) -> None:
@@ -1759,6 +1782,7 @@ class MainWindow(QMainWindow):
         self._p12_cache_timer.stop()
         self._pdf_passwords.clear()
         self._preflight_failed.clear()
+        self._clear_receipt_context()
         if self._sign_worker is not None:
             self._sign_worker.cancel()
             self.job_panel.set_progress(
@@ -1886,6 +1910,102 @@ class MainWindow(QMainWindow):
         if text and text not in warnings:
             warnings.append(text)
 
+    def _clear_receipt_context(self) -> None:
+        """Forget the last verified output usable for a verification receipt."""
+        self._last_verified_output = None
+        self._last_receipt_verification = None
+        self._last_receipt_warnings = []
+        self._last_receipt_password = None
+        job_panel = getattr(self, "job_panel", None)
+        if job_panel is not None:
+            job_panel.set_receipt_available(False)
+        action = getattr(self, "save_receipt_action", None)
+        if action is not None:
+            action.setEnabled(False)
+
+    def _receipt_source_from_sign_result(self, result: SignFileResult) -> object:
+        """Build a receipt-compatible view when the raw verification is absent."""
+        level = PAdESLevel.UNKNOWN
+        if result.pades_level:
+            try:
+                level = PAdESLevel(result.pades_level)
+            except ValueError:
+                level = PAdESLevel.UNKNOWN
+        valid = result.verified is True
+        trusted = self._sign_result_trusted(result) if valid else False
+        if valid and trusted:
+            status = SignatureStatus.VALID
+        elif valid:
+            status = SignatureStatus.INTACT_UNTRUSTED
+        elif result.verified is False:
+            status = SignatureStatus.INVALID
+        else:
+            status = SignatureStatus.UNKNOWN
+        reasons: tuple[str, ...] = ()
+        if result.verification_message:
+            reasons = (result.verification_message,)
+        return {
+            "checked": result.verified is not None,
+            "signature_field": result.field_name or None,
+            "valid": valid,
+            "trusted": trusted,
+            "pades_level": level,
+            "status": status,
+            "reasons": reasons,
+            "warnings": tuple(result.warnings),
+            "error": result.error,
+        }
+
+    def save_verification_receipt(self) -> Path | None:
+        """Ask for a path and save a separate receipt for the last verified output."""
+        output_path = self._last_verified_output
+        if output_path is None or not output_path.is_file():
+            message = _("No verified signed output is available for a receipt")
+            self.statusBar().showMessage(message, 3000)
+            self.show_toast(message, tone="warning")
+            return None
+        default_path = output_path.with_name(f"{output_path.stem}_receipt.pdf")
+        filename, _selected_filter = QFileDialog.getSaveFileName(
+            self,
+            _("Save verification receipt"),
+            str(default_path),
+            _("PDF files (*.pdf)"),
+        )
+        if not filename:
+            self.statusBar().showMessage(_("Verification receipt not saved"), 3000)
+            return None
+        verification = self._last_receipt_verification
+        if verification is None:
+            message = _("No verified signed output is available for a receipt")
+            self.statusBar().showMessage(message, 3000)
+            self.show_toast(message, tone="warning")
+            return None
+        password = self._last_receipt_password
+        try:
+            receipt_path = build_verification_receipt(
+                verification,
+                output_path,
+                Path(filename),
+                password=password,
+                warnings=list(self._last_receipt_warnings),
+            )
+        except Exception as exc:
+            detail = str(exc).strip() or type(exc).__name__
+            if password:
+                detail = detail.replace(password, "[REDACTED]")
+            message = _("Could not save verification receipt: {}").format(detail)
+            logger.warning(f"Could not save verification receipt: {type(exc).__name__}")
+            self.statusBar().showMessage(message, 6000)
+            self.show_toast(message, tone="warning")
+            QMessageBox.warning(self, _("Verification receipt"), message)
+            return None
+        finally:
+            password = None
+        message = _("Verification receipt saved: {}").format(receipt_path)
+        self.statusBar().showMessage(message, 5000)
+        self.show_toast(message, tone="success")
+        return receipt_path
+
     def _on_sign_finished(self, outcome: object) -> None:
         if not isinstance(outcome, SignOutcome):
             return
@@ -1921,7 +2041,12 @@ class MainWindow(QMainWindow):
         result_paths: set[Path] = set()
         output_paths: list[Path] = []
         warnings = list(outcome.warnings)
+        cancelled_batch = bool(outcome.cancelled)
         successful_results: list[SignFileResult] = []
+        last_verified_output: Path | None = None
+        last_receipt_verification: object | None = None
+        last_receipt_warnings: list[str] = []
+        last_receipt_password: str | None = None
         for result in outcome.results:
             matched = self._match_file_path(result.input_path)
             if matched is not None:
@@ -1941,6 +2066,19 @@ class MainWindow(QMainWindow):
             if result.output_path:
                 output_path = Path(result.output_path)
                 output_paths.append(output_path)
+                if result.verified is True and not cancelled_batch:
+                    last_verified_output = output_path
+                    last_receipt_verification = (
+                        result.verification
+                        if result.verification is not None
+                        else self._receipt_source_from_sign_result(result)
+                    )
+                    last_receipt_warnings = [
+                        str(warning).strip() for warning in result.warnings if str(warning).strip()
+                    ]
+                    last_receipt_password = self._pdf_passwords.get(
+                        normalize_pdf_path(result.input_path)
+                    )
                 output_row = self._ensure_output_file_row(output_path)
                 untrusted = self._sign_result_is_untrusted(result)
                 if result.verified is True and not untrusted:
@@ -2105,6 +2243,12 @@ class MainWindow(QMainWindow):
         self._sign_pin = None
         self._sign_source = "token"
         self._clear_pending_sign(clear_p12_session=source != "pkcs12")
+        self._last_verified_output = last_verified_output
+        self._last_receipt_verification = last_receipt_verification
+        self._last_receipt_warnings = last_receipt_warnings
+        self._last_receipt_password = last_receipt_password
+        self.job_panel.set_receipt_available(last_verified_output is not None)
+        self._update_action_states()
 
     def _on_sign_failed(self, message: str) -> None:
         files = list(self._active_sign_files)
@@ -2115,6 +2259,7 @@ class MainWindow(QMainWindow):
         self._sign_source = "token"
         self._pending_p12_sign = None
         self._clear_pending_sign()
+        self._clear_receipt_context()
         if source == "token":
             clear_global_cache()
         self._update_action_states()
@@ -2847,4 +2992,5 @@ class MainWindow(QMainWindow):
         self._p12_load_password = None
         self._clear_pending_sign()
         self._clear_pdf_password_state()
+        self._clear_receipt_context()
         super().closeEvent(event)

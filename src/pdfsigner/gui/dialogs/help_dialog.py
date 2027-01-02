@@ -311,6 +311,32 @@ def help_html() -> str:
         )
     )
 
+    # Verification receipts
+    sections.append(_h2(_("Verification receipts"), accent))
+    sections.append(
+        _p(
+            _(
+                "After a verified signature, use Save verification receipt… in the signing "
+                "result or the validation dialog to save a separate one-page PDF receipt "
+                "without modifying the signed file. It shows the signer, field, document "
+                "SHA-256, trust status, verified PAdES level, warnings and an offline "
+                "scope=file QR payload; a matching QR code or hash alone is not proof of "
+                "validity."
+            )
+        )
+    )
+    sections.append(
+        _p(
+            _(
+                "In the CLI pass --receipt to pdfsigner sign to create <output>_receipt.pdf "
+                "next to each verified output; dry-run skips receipts with a warning. In the "
+                "REST API set receipt=true and download GET /api/v1/sign/{id}/receipt when "
+                "receipt_available is true. Receipt failures are warnings and never "
+                "invalidate the signature."
+            )
+        )
+    )
+
     # Output files
     sections.append(_h2(_("Output files"), accent))
     sections.append(

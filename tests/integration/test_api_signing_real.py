@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,11 +15,15 @@ from pydantic import SecretStr
 
 from pdfsigner.api.config import get_api_settings
 from pdfsigner.api.services import signing_service as signing_service_module
+from pdfsigner.core.reports.verification_receipt import extract_receipt_qr_payload
 from pdfsigner.core.signer.pdf_signer import SigningResult
+from pdfsigner.core.signer.qr_verify import verify_qr_payload
+from pdfsigner.core.stamp.qr_payload import QRPayload, parse_qr_payload
 from pdfsigner.core.validator.post_sign import (
     SignedOutputVerification,
     verify_signed_output,
 )
+from pdfsigner.core.validator.validation_context import ValidationPolicy
 from pdfsigner.core.validator.validator_types import PAdESLevel, SignatureStatus
 from tests.fixtures.test_certificates import create_basic_pkcs12
 
@@ -958,3 +963,279 @@ async def test_uploaded_p12_size_limit_rejects_and_cleans_up(
     assert UPLOAD_P12_PASSWORD not in response.text
     assert list(configured_signing.temp_dir.glob("p12_*")) == []
     assert list(configured_signing.temp_dir.glob("upload_*")) == []
+
+
+def _patch_trusted_p12_ca(monkeypatch, configured_signing, tmp_path: Path) -> None:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.serialization import pkcs12
+
+    data = configured_signing.p12_path.read_bytes()
+    key, cert, _cas = pkcs12.load_key_and_certificates(
+        data,
+        configured_signing.password.encode(),
+    )
+    assert key is not None and cert is not None
+    ca_dir = tmp_path / "trusted_ca"
+    ca_dir.mkdir(parents=True, exist_ok=True)
+    (ca_dir / "signer.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    settings = SimpleNamespace(
+        validation_custom_ca_dir=str(ca_dir),
+        validation_use_system_trust_store=False,
+        validation_allow_network=False,
+        validation_revocation_mode="soft-fail",
+        validation_network_timeout=10,
+        eidas_enabled=False,
+        argentine_compliance_enabled=False,
+    )
+    monkeypatch.setattr(
+        "pdfsigner.core.validator.pdf_validator.get_settings",
+        lambda: settings,
+    )
+
+
+async def test_receipt_true_generates_separate_scope_file_receipt(
+    client,
+    auth_headers,
+    configured_signing: SimpleNamespace,
+    tmp_path: Path,
+    monkeypatch,
+):
+    _patch_trusted_p12_ca(monkeypatch, configured_signing, tmp_path)
+    response = await client.post(
+        "/api/v1/sign/",
+        files={"file": ("document.pdf", _make_pdf_bytes(), "application/pdf")},
+        data={"embed_ltv": "false", "receipt": "true"},
+        headers=auth_headers,
+    )
+    assert response.status_code == status.HTTP_200_OK, response.text
+    job_id = response.json()["job_id"]
+    job_status = await _wait_for_status(client, auth_headers, job_id)
+    assert job_status["status"] == "completed", job_status
+    assert job_status["verified"] is True
+    assert job_status["trusted"] is True
+    assert job_status["receipt_available"] is True
+    assert job_status["receipt_url"] == f"/api/v1/sign/{job_id}/receipt"
+    assert P12_PASSWORD not in str(job_status)
+
+    signed_response = await client.get(job_status["download_url"], headers=auth_headers)
+    assert signed_response.status_code == status.HTTP_200_OK
+    receipt_response = await client.get(job_status["receipt_url"], headers=auth_headers)
+    assert receipt_response.status_code == status.HTTP_200_OK
+    assert receipt_response.headers["content-type"].startswith("application/pdf")
+    assert receipt_response.content.startswith(b"%PDF")
+    assert P12_PASSWORD.encode() not in receipt_response.content
+
+    signed_path = tmp_path / "api_signed.pdf"
+    receipt_path = tmp_path / "api_receipt.pdf"
+    signed_path.write_bytes(signed_response.content)
+    receipt_path.write_bytes(receipt_response.content)
+
+    import fitz
+
+    with fitz.open(receipt_path) as doc:
+        assert doc.page_count == 1
+        text = " ".join(" ".join(page.get_text() for page in doc).split())
+    signed_sha = hashlib.sha256(signed_response.content).hexdigest()
+    assert "Test Signer" in text
+    assert "TRUSTED" in text
+    assert "VERIFIED" in text
+    assert signed_sha in "".join(text.split()).lower()
+
+    payload_uri = extract_receipt_qr_payload(receipt_path)
+    assert payload_uri is not None
+    payload = parse_qr_payload(payload_uri)
+    assert isinstance(payload, QRPayload)
+    assert payload.scope == "file"
+    assert payload.digest_bytes == hashlib.sha256(signed_response.content).digest()
+    report = await asyncio.to_thread(
+        verify_qr_payload,
+        signed_path,
+        payload,
+        None,
+        policy=ValidationPolicy(use_system_roots=False, allow_network=False),
+    )
+    assert report.scope == "file"
+    assert report.file_hash_matches is True
+    assert report.qr_matches_signature is True
+    assert report.signature_valid is True
+    assert report.verified is True
+
+    signed_again = await client.get(job_status["download_url"], headers=auth_headers)
+    assert signed_again.status_code == status.HTTP_200_OK
+    assert signed_again.content == signed_response.content
+
+
+async def test_receipt_false_has_no_receipt_download(
+    client, auth_headers, configured_signing: SimpleNamespace
+):
+    response = await client.post(
+        "/api/v1/sign/",
+        files={"file": ("document.pdf", _make_pdf_bytes(), "application/pdf")},
+        data={"embed_ltv": "false"},
+        headers=auth_headers,
+    )
+    assert response.status_code == status.HTTP_200_OK, response.text
+    job_id = response.json()["job_id"]
+    job_status = await _wait_for_status(client, auth_headers, job_id)
+    assert job_status["status"] == "completed", job_status
+    assert job_status["receipt_available"] is False
+    assert job_status.get("receipt_url") is None
+
+    receipt = await client.get(f"/api/v1/sign/{job_id}/receipt", headers=auth_headers)
+    assert receipt.status_code == status.HTTP_404_NOT_FOUND
+    assert receipt.json()["detail"] == "Verification receipt is not available for this job"
+
+
+async def test_encrypted_receipt_uses_request_password_without_leaking(
+    client, auth_headers, configured_signing: SimpleNamespace, tmp_path: Path
+):
+    response = await client.post(
+        "/api/v1/sign/",
+        files={"file": ("encrypted.pdf", _make_encrypted_pdf_bytes(), "application/pdf")},
+        data={
+            "embed_ltv": "false",
+            "pdf_password": TEST_USER_PASSWORD,
+            "receipt": "true",
+        },
+        headers=auth_headers,
+    )
+    assert response.status_code == status.HTTP_200_OK, response.text
+    job_id = response.json()["job_id"]
+    job_status = await _wait_for_status(client, auth_headers, job_id)
+    assert job_status["status"] == "completed", job_status
+    assert job_status["verified"] is True
+    assert job_status["receipt_available"] is True
+    assert TEST_USER_PASSWORD not in str(job_status)
+    assert TEST_USER_PASSWORD not in response.text
+
+    signed_response = await client.get(job_status["download_url"], headers=auth_headers)
+    receipt_response = await client.get(job_status["receipt_url"], headers=auth_headers)
+    assert receipt_response.status_code == status.HTTP_200_OK
+    assert TEST_USER_PASSWORD.encode() not in receipt_response.content
+    import fitz
+
+    receipt_path = tmp_path / "encrypted_receipt.pdf"
+    receipt_path.write_bytes(receipt_response.content)
+    with fitz.open(receipt_path) as doc:
+        text = " ".join(" ".join(page.get_text() for page in doc).split())
+    assert "Encrypted PDF" in text
+    assert TEST_USER_PASSWORD not in text
+    payload_uri = extract_receipt_qr_payload(receipt_path)
+    assert payload_uri is not None
+    signed_path = tmp_path / "encrypted_signed.pdf"
+    signed_path.write_bytes(signed_response.content)
+    report = await asyncio.to_thread(
+        verify_qr_payload,
+        signed_path,
+        payload_uri,
+        TEST_USER_PASSWORD,
+        policy=ValidationPolicy(use_system_roots=False, allow_network=False),
+    )
+    assert report.scope == "file"
+    assert report.encrypted is True
+    assert report.file_hash_matches is True
+    assert report.qr_matches_signature is True
+    assert report.signature_intact is True
+
+
+async def test_receipt_not_generated_on_verification_failure(
+    client,
+    auth_headers,
+    configured_signing: SimpleNamespace,
+    tmp_path: Path,
+    monkeypatch,
+):
+    unsigned_pdf = _make_pdf_bytes()
+
+    class UnsignedPDFSigner:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def sign_pdf(self, **kwargs):
+            output = Path(kwargs["output_path"])
+            output.write_bytes(unsigned_pdf)
+            return SigningResult(
+                success=True,
+                input_path=kwargs["input_path"],
+                output_path=output,
+                warnings=[],
+            )
+
+    monkeypatch.setattr(signing_service_module, "PDFSigner", UnsignedPDFSigner)
+    response = await client.post(
+        "/api/v1/sign/",
+        files={"file": ("document.pdf", _make_pdf_bytes(), "application/pdf")},
+        data={"embed_ltv": "false", "receipt": "true"},
+        headers=auth_headers,
+    )
+    assert response.status_code == status.HTTP_200_OK, response.text
+    job_id = response.json()["job_id"]
+    job_status = await _wait_for_status(client, auth_headers, job_id)
+    assert job_status["status"] == "failed", job_status
+    assert job_status["error_code"] == "verification_failed"
+    assert job_status["verified"] is False
+    assert job_status["receipt_available"] is False
+    assert job_status.get("receipt_url") is None
+    receipt = await client.get(f"/api/v1/sign/{job_id}/receipt", headers=auth_headers)
+    assert receipt.status_code == status.HTTP_400_BAD_REQUEST
+    assert not list(configured_signing.temp_dir.glob("*receipt*"))
+
+
+async def test_untrusted_receipt_reflects_not_trusted_state_honestly(
+    client, auth_headers, configured_signing: SimpleNamespace, tmp_path: Path
+):
+    response = await client.post(
+        "/api/v1/sign/",
+        files={"file": ("document.pdf", _make_pdf_bytes(), "application/pdf")},
+        data={"embed_ltv": "false", "receipt": "true"},
+        headers=auth_headers,
+    )
+    assert response.status_code == status.HTTP_200_OK, response.text
+    job_id = response.json()["job_id"]
+    job_status = await _wait_for_status(client, auth_headers, job_id)
+    assert job_status["status"] == "completed", job_status
+    assert job_status["verified"] is True
+    assert job_status["trusted"] is False
+    assert job_status["receipt_available"] is True
+    assert any("not trusted" in warning.lower() for warning in job_status["warnings"])
+
+    signed_response = await client.get(job_status["download_url"], headers=auth_headers)
+    receipt_response = await client.get(job_status["receipt_url"], headers=auth_headers)
+    assert receipt_response.status_code == status.HTTP_200_OK
+    assert P12_PASSWORD.encode() not in receipt_response.content
+    receipt_path = tmp_path / "untrusted_receipt.pdf"
+    receipt_path.write_bytes(receipt_response.content)
+    signed_path = tmp_path / "untrusted_signed.pdf"
+    signed_path.write_bytes(signed_response.content)
+
+    import fitz
+
+    with fitz.open(receipt_path) as doc:
+        flat = " ".join(" ".join(page.get_text() for page in doc).split())
+    compact = "".join(flat.split())
+    assert "NOT TRUSTED" in flat
+    assert "NOT VERIFIED" in flat
+    assert "TRUSTED" not in flat.replace("NOT TRUSTED", "")
+    assert "VERIFIED" not in flat.replace("NOT VERIFIED", "")
+    assert "Signer certificate is not trusted" in flat
+    assert hashlib.sha256(signed_response.content).hexdigest() in compact.lower()
+
+    payload_uri = extract_receipt_qr_payload(receipt_path)
+    assert payload_uri is not None
+    payload = parse_qr_payload(payload_uri)
+    assert isinstance(payload, QRPayload)
+    assert payload.scope == "file"
+    report = await asyncio.to_thread(
+        verify_qr_payload,
+        signed_path,
+        payload,
+        None,
+        policy=ValidationPolicy(use_system_roots=False, allow_network=False),
+    )
+    assert report.scope == "file"
+    assert report.file_hash_matches is True
+    assert report.qr_matches_signature is True
+    assert report.signature_intact is True
+    assert report.signature_trusted is False
+    assert report.signature_valid is False
+    assert report.verified is False
