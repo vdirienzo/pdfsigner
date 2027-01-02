@@ -980,3 +980,47 @@ class TestSignFieldOptionCLI:
         output = sample_pdf.parent / f"{sample_pdf.stem}_signed.pdf"
         assert output.exists()
         assert output.stat().st_size > 0
+
+
+class TestVerifyQRCommand:
+    """Tests for the offline QR verification CLI subcommand."""
+
+    def test_verify_qr_help_shows_expected_options(self):
+        result = subprocess.run(  # noqa: S603, S607
+            ["uv", "run", "pdfsigner", "verify-qr", "--help"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert result.returncode == 0
+        assert "--payload" in result.stdout
+        assert "--qr-image" in result.stdout
+        assert "--password-stdin" in result.stdout
+        assert "--password " not in result.stdout
+
+    def test_verify_qr_rejects_invalid_payload_without_traceback(self, tmp_path):
+        pdf_path = tmp_path / "sample.pdf"
+        doc = fitz.open()
+        page = doc.new_page(width=400, height=600)
+        page.insert_text((72, 72), "Verify QR sample")
+        doc.save(str(pdf_path))
+        doc.close()
+
+        result = subprocess.run(  # noqa: S603, S607
+            [
+                "uv",
+                "run",
+                "pdfsigner",
+                "verify-qr",
+                str(pdf_path),
+                "--payload",
+                "not-a-valid-payload",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.returncode != 0
+        output = result.stdout + result.stderr
+        assert "invalid qr payload" in output.lower()
+        assert "Traceback" not in output

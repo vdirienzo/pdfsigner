@@ -1060,3 +1060,17 @@ class TestPositionPreviewDialogAsync:
     def test_pdf_preview_module_render_error_type(self):
         assert issubclass(PdfPreviewError, Exception)
         assert pdf_preview.PdfPreviewError is PdfPreviewError
+
+
+def test_render_template_qimage_overlays_preview_qr_only_for_plain_templates(qapp):
+    base = render_template_qimage("minimal", width_px=240)
+    left = render_template_qimage("minimal", width_px=240, qr_enabled=True, qr_position="left")
+    right = render_template_qimage("minimal", width_px=240, qr_enabled=True, qr_position="right")
+    with_qr = render_template_qimage("with_qr", width_px=240, qr_enabled=True)
+    with_qr_off = render_template_qimage("with_qr", width_px=240, qr_enabled=False)
+
+    assert base is not None and left is not None and right is not None
+    assert with_qr is not None and with_qr_off is not None
+    assert bytes(left.constBits()) != bytes(base.constBits())
+    assert bytes(right.constBits()) != bytes(left.constBits())
+    assert bytes(with_qr.constBits()) == bytes(with_qr_off.constBits())

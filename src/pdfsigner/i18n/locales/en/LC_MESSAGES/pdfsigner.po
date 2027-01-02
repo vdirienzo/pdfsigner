@@ -951,3 +951,69 @@ msgstr "One digital signature is applied; stamps on other pages are visual-only 
 
 msgid "Multi-page signing notice"
 msgstr "Multi-page signing notice"
+
+msgid "QR code size is invalid; use a positive pixel size."
+msgstr "QR code size is invalid; use a positive pixel size."
+
+msgid "QR code is too small or dense to scan reliably ({modules} modules in {size} px; minimum {minimum:g} px per module)."
+msgstr "QR code is too small or dense to scan reliably ({modules} modules in {size} px; minimum {minimum:g} px per module)."
+
+msgid "QR image decoding is unavailable: install the optional 'qr' extra (zxing-cpp) to decode --qr-image."
+msgstr "QR image decoding is unavailable: install the optional 'qr' extra (zxing-cpp) to decode --qr-image."
+
+msgid "Could not open QR image: {}"
+msgstr "Could not open QR image: {}"
+
+msgid "Could not decode QR image: {}"
+msgstr "Could not decode QR image: {}"
+
+msgid "No QR code was found in the image."
+msgstr "No QR code was found in the image."
+
+msgid "✗ {}: legacy QR payload is unverifiable"
+msgstr "✗ {}: legacy QR payload is unverifiable"
+
+msgid "✗ {}: invalid QR payload"
+msgstr "✗ {}: invalid QR payload"
+
+msgid "File: {}"
+msgstr "File: {}"
+
+msgid "QR field: {}"
+msgstr "QR field: {}"
+
+msgid "QR payload scope: {}"
+msgstr "QR payload scope: {}"
+
+msgid "yes"
+msgstr "yes"
+
+msgid "no"
+msgstr "no"
+
+msgid "QR matches signature: {}"
+msgstr "QR matches signature: {}"
+
+msgid "Signature valid: {}"
+msgstr "Signature valid: {}"
+
+msgid "Signature trusted: {}"
+msgstr "Signature trusted: {}"
+
+msgid "✓ PDF matches the QR payload and its signature is valid"
+msgstr "✓ PDF matches the QR payload and its signature is valid"
+
+msgid "✗ PDF verification failed"
+msgstr "✗ PDF verification failed"
+
+msgid "Note: A QR payload only locates a signature; verification relies on the embedded signature."
+msgstr "Note: A QR payload only locates a signature; verification relies on the embedded signature."
+
+msgid "Provide either --payload or --qr-image, not both"
+msgstr "Provide either --payload or --qr-image, not both"
+
+msgid "✗ {}"
+msgstr "✗ {}"
+
+msgid "Provide a QR payload with --payload or --qr-image"
+msgstr "Provide a QR payload with --payload or --qr-image"

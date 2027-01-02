@@ -952,3 +952,69 @@ msgstr "Une seule signature numérique est appliquée ; les tampons des autres p
 
 msgid "Multi-page signing notice"
 msgstr "Avis de signature multipage"
+
+msgid "QR code size is invalid; use a positive pixel size."
+msgstr "La taille du code QR est invalide ; utilisez une taille positive en pixels."
+
+msgid "QR code is too small or dense to scan reliably ({modules} modules in {size} px; minimum {minimum:g} px per module)."
+msgstr "Le code QR est trop petit ou trop dense pour être scanné de manière fiable ({modules} modules en {size} px ; minimum {minimum:g} px par module)."
+
+msgid "QR image decoding is unavailable: install the optional 'qr' extra (zxing-cpp) to decode --qr-image."
+msgstr "Le décodage d'images QR est indisponible : installez l'extra optionnel 'qr' (zxing-cpp) pour décoder --qr-image."
+
+msgid "Could not open QR image: {}"
+msgstr "Impossible d'ouvrir l'image QR : {}"
+
+msgid "Could not decode QR image: {}"
+msgstr "Impossible de décoder l'image QR : {}"
+
+msgid "No QR code was found in the image."
+msgstr "Aucun code QR n'a été trouvé dans l'image."
+
+msgid "✗ {}: legacy QR payload is unverifiable"
+msgstr "✗ {} : la charge utile QR héritée n'est pas vérifiable"
+
+msgid "✗ {}: invalid QR payload"
+msgstr "✗ {} : charge utile QR invalide"
+
+msgid "File: {}"
+msgstr "Fichier : {}"
+
+msgid "QR field: {}"
+msgstr "Champ QR : {}"
+
+msgid "QR payload scope: {}"
+msgstr "Portée de la charge utile QR : {}"
+
+msgid "yes"
+msgstr "oui"
+
+msgid "no"
+msgstr "non"
+
+msgid "QR matches signature: {}"
+msgstr "Le QR correspond à la signature : {}"
+
+msgid "Signature valid: {}"
+msgstr "Signature valide : {}"
+
+msgid "Signature trusted: {}"
+msgstr "Signature fiable : {}"
+
+msgid "✓ PDF matches the QR payload and its signature is valid"
+msgstr "✓ Le PDF correspond à la charge utile QR et sa signature est valide"
+
+msgid "✗ PDF verification failed"
+msgstr "✗ La vérification du PDF a échoué"
+
+msgid "Note: A QR payload only locates a signature; verification relies on the embedded signature."
+msgstr "Remarque : Une charge utile QR ne fait que localiser une signature ; la vérification repose sur la signature intégrée."
+
+msgid "Provide either --payload or --qr-image, not both"
+msgstr "Fournissez --payload ou --qr-image, pas les deux"
+
+msgid "✗ {}"
+msgstr "✗ {}"
+
+msgid "Provide a QR payload with --payload or --qr-image"
+msgstr "Fournissez une charge utile QR avec --payload ou --qr-image"

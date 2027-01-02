@@ -160,3 +160,80 @@ class TestGenerateQRBytes:
 
         assert output_file.exists()
         assert output_file.stat().st_size > 0
+
+
+class TestVerifiablePayloadGeneration:
+    """Tests for the new verifiable payload QR generation path."""
+
+    def test_generate_qr_image_accepts_payload_string_and_qrpayload(self):
+        from pdfsigner.core.stamp.qr_payload import encode_qr_payload, parse_qr_payload
+
+        payload = encode_qr_payload(
+            field_name="Signature1",
+            cert_der=b"cert",
+            prefix=b"%PDF-1.7\n",
+        )
+        parsed = parse_qr_payload(payload)
+        assert parsed is not None
+
+        img_from_str = generate_qr_image(payload, size_px=240)
+        img_from_obj = generate_qr_image(parsed, size_px=240)
+        img_from_bytes = generate_qr_bytes(payload, size_px=150)
+
+        assert img_from_str.size == (240, 240)
+        assert img_from_obj.size == (240, 240)
+        assert img_from_bytes[:8] == b"\x89PNG\r\n\x1a\n"
+
+    def test_generate_qr_image_encodes_payload_text(self, monkeypatch):
+        import qrcode
+
+        from pdfsigner.core.stamp.qr_payload import encode_qr_payload
+
+        payload = encode_qr_payload(
+            field_name="Signature1",
+            cert_der=b"cert",
+            prefix=b"%PDF-1.7\n",
+        )
+        added: list[str] = []
+        original = qrcode.QRCode.add_data
+
+        def spy(self, data, *args, **kwargs):
+            added.append(data)
+            return original(self, data, *args, **kwargs)
+
+        monkeypatch.setattr(qrcode.QRCode, "add_data", spy)
+        generate_qr_image(payload, size_px=240)
+        assert added == [payload]
+
+    def test_density_warning_threshold_and_logging(self, monkeypatch):
+        from pdfsigner.core.stamp import qr_generator
+        from pdfsigner.core.stamp.qr_payload import encode_qr_payload
+
+        payload = encode_qr_payload(
+            field_name="Signature1",
+            cert_der=b"cert",
+            prefix=b"%PDF-1.7\n",
+        )
+        assert qr_generator.qr_density_warning(payload, 80) is not None
+        assert qr_generator.qr_density_warning(payload, 900) is None
+        assert qr_generator.qr_density_warning(payload, 0) is not None
+
+        warnings: list[str] = []
+        monkeypatch.setattr(
+            qr_generator.logger,
+            "warning",
+            lambda message, *args, **kwargs: warnings.append(str(message)),
+        )
+        generate_qr_image(payload, size_px=80)
+        assert warnings and "dense" in warnings[0].lower()
+
+    def test_payload_uri_stays_compact_for_qr(self):
+        from pdfsigner.core.stamp.qr_payload import encode_qr_payload
+
+        payload = encode_qr_payload(
+            field_name="Signature1",
+            cert_der=b"x" * 800,
+            prefix=b"y" * 5000,
+        )
+        assert len(payload) < 200
+        assert payload.startswith("pdfsigner://verify/1?")

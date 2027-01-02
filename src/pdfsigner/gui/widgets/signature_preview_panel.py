@@ -172,6 +172,8 @@ def compose_page_preview(
     field_rect: tuple[float, float, float, float] | None = None,
     field_name: str | None = None,
     field_replace: bool = False,
+    qr_enabled: bool = False,
+    qr_position: str = "left",
 ) -> QImage:
     """Return a copy of the rendered page with the stamp or field overlaid."""
     result = page_image.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
@@ -202,7 +204,14 @@ def compose_page_preview(
         clip_path = QPainterPath()
         clip_path.addRoundedRect(box, radius, radius)
         template_image = (
-            render_template_qimage(template, width_px=240) if template and field_replace else None
+            render_template_qimage(
+                template,
+                width_px=240,
+                qr_enabled=qr_enabled,
+                qr_position=qr_position,
+            )
+            if template and field_replace
+            else None
         )
         painter = QPainter(result)
         try:
@@ -287,7 +296,16 @@ def compose_page_preview(
     clip_path = QPainterPath()
     clip_path.addRoundedRect(box, radius, radius)
 
-    template_image = render_template_qimage(template, width_px=240) if template else None
+    template_image = (
+        render_template_qimage(
+            template,
+            width_px=240,
+            qr_enabled=qr_enabled,
+            qr_position=qr_position,
+        )
+        if template
+        else None
+    )
 
     painter = QPainter(result)
     try:
@@ -365,6 +383,8 @@ class _PreviewSnapshot:
     field_page: int | None = None
     field_name: str | None = None
     field_replace: bool = False
+    qr_enabled: bool = False
+    qr_position: str = "left"
 
 
 @dataclass(frozen=True)
@@ -420,6 +440,8 @@ def render_preview_snapshot(
         field_rect=snapshot.field_rect,
         field_name=snapshot.field_name,
         field_replace=snapshot.field_replace,
+        qr_enabled=snapshot.qr_enabled,
+        qr_position=snapshot.qr_position,
     )
     if composite.isNull():
         raise ValueError("Rendered preview is empty")
@@ -761,6 +783,10 @@ class SignaturePreviewPanel(QWidget):
         path = self._files[0]
         password = self._pdf_passwords.get(normalize_pdf_path(path))
         field_replace = bool(getattr(self._appearance, "replace_field_appearance", False))
+        qr_enabled = bool(getattr(self._appearance, "qr_enabled", False))
+        qr_position = getattr(self._appearance, "qr_position", "left")
+        if qr_position not in ("left", "right"):
+            qr_position = "left"
         return _PreviewSnapshot(
             path=path,
             page_spec=self._page_spec or "last",
@@ -775,6 +801,8 @@ class SignaturePreviewPanel(QWidget):
             field_page=self._field_page,
             field_name=self._field_name,
             field_replace=field_replace,
+            qr_enabled=qr_enabled,
+            qr_position=qr_position,
         )
 
     @Slot()

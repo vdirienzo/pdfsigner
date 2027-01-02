@@ -92,7 +92,49 @@ def format_preview_error(error: PdfPreviewError) -> str:
     return _("The PDF preview could not be generated. Choose a named position to continue.")
 
 
-def render_template_qimage(template_name: str, width_px: int = 240) -> QImage | None:
+def overlay_preview_qr_placeholder(
+    image,
+    qr_position: str = "left",
+):
+    """Draw a generic QR placeholder on a template preview lacking a QR layer."""
+    from PIL import ImageDraw
+
+    from pdfsigner.gui import theme
+
+    tokens = theme.current_tokens()
+    ink = tokens["ink"]
+    surface = tokens["surface"]
+    base = image.convert("RGB")
+    width, height = base.size
+    if width <= 0 or height <= 0:
+        return base
+    padding = max(1, int(min(width, height) * 0.08))
+    qr_size = max(1, min(height - 2 * padding, int(width * 0.40)))
+    x = width - qr_size - padding if qr_position == "right" else padding
+    y = (height - qr_size) // 2
+    draw = ImageDraw.Draw(base)
+    draw.rectangle((x, y, x + qr_size, y + qr_size), fill=surface, outline=ink)
+    inner = max(1, int(qr_size * 0.12))
+    for row in range(4):
+        for col in range(4):
+            if (row + col) % 2 == 0:
+                cell = (qr_size - 2 * inner) / 4
+                cx = x + inner + col * cell
+                cy = y + inner + row * cell
+                draw.rectangle(
+                    (cx, cy, cx + cell - 1, cy + cell - 1),
+                    fill=ink,
+                )
+    return base
+
+
+def render_template_qimage(
+    template_name: str,
+    width_px: int = 240,
+    *,
+    qr_enabled: bool = False,
+    qr_position: str = "left",
+) -> QImage | None:
     """Render a template preview as a QImage, or return None on failure."""
     if not template_name:
         return None
@@ -105,6 +147,12 @@ def render_template_qimage(template_name: str, width_px: int = 240) -> QImage | 
             width_px=width_px,
             templates_dir=get_builtin_templates_dir(),
         )
+        has_qr_layer = any(
+            getattr(layer, "type", None) == "qr"
+            for layer in (getattr(template, "layers", None) or [])
+        )
+        if qr_enabled and not has_qr_layer:
+            image = overlay_preview_qr_placeholder(image, qr_position)
         rgb_image = image.convert("RGB")
         result = qimage_from_pil(rgb_image)
         if result.isNull():

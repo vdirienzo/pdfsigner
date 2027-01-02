@@ -36,7 +36,10 @@ from pdfsigner.core.signer.appearance_defaults import appearance_from_settings
 from pdfsigner.core.signer.pdf_signer import SignatureAppearance
 from pdfsigner.core.signer.signature_fields import SignatureFieldInfo, list_signature_fields
 from pdfsigner.gui import icons
-from pdfsigner.gui.dialogs.position_preview_dialog import PositionPreviewDialog
+from pdfsigner.gui.dialogs.position_preview_dialog import (
+    PositionPreviewDialog,
+    overlay_preview_qr_placeholder,
+)
 from pdfsigner.gui.models import normalize_pdf_passwords, normalize_pdf_path
 from pdfsigner.gui.signature_options import (
     CUSTOM_POSITION_ID,
@@ -712,6 +715,16 @@ class SignatureOptionsDialog(QDialog):
                 width_px=280,
                 templates_dir=get_builtin_templates_dir(),
             )
+            has_qr_layer = any(
+                getattr(layer, "type", None) == "qr"
+                for layer in (getattr(template, "layers", None) or [])
+            )
+            preview_appearance = self._build_preview_appearance()
+            if not has_qr_layer and bool(getattr(preview_appearance, "qr_enabled", False)):
+                image = overlay_preview_qr_placeholder(
+                    image,
+                    getattr(preview_appearance, "qr_position", "left"),
+                )
             pixmap = _pil_to_pixmap(image)
             if pixmap.isNull():
                 raise ValueError("Empty preview")

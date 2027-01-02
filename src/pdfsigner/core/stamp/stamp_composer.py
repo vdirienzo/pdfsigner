@@ -14,7 +14,9 @@ from pathlib import Path
 from loguru import logger
 from PIL import Image, ImageDraw, ImageFont
 
-from pdfsigner.core.stamp.qr_generator import QRData, generate_qr_image
+from pdfsigner.core.stamp import qr_generator
+from pdfsigner.core.stamp.qr_generator import QRData
+from pdfsigner.core.stamp.qr_payload import QRPayload
 
 # Default stamp dimensions in pixels (at 300 DPI for high quality print)
 # PDF uses 72 DPI, so we use 4x scale factor (300/72 ≈ 4.17)
@@ -60,10 +62,13 @@ def _load_fonts(
 def compose_stamp_with_qr(
     signer_name: str,
     timestamp: datetime,
-    qr_data: QRData,
+    qr_payload: str | QRPayload | QRData | None = None,
     width_px: int = DEFAULT_WIDTH_PX,
     height_px: int = DEFAULT_HEIGHT_PX,
     qr_position: str = "left",
+    *,
+    qr_data: QRData | str | QRPayload | None = None,
+    warnings: list[str] | None = None,
 ) -> Path:
     """
     Compose a signature stamp image with embedded QR code.
@@ -75,19 +80,31 @@ def compose_stamp_with_qr(
     Args:
         signer_name: Name of the signer (from certificate CN)
         timestamp: Signing timestamp
-        qr_data: Data for QR code generation
+        qr_payload: Verifiable payload string or :class:`QRPayload`
         width_px: Total stamp width in pixels
         height_px: Total stamp height in pixels
         qr_position: "left" or "right" for QR placement
+        qr_data: Backwards-compatible alias for ``qr_payload``
+        warnings: Optional list collecting non-fatal QR density warnings
 
     Returns:
         Path to temporary PNG file with composed stamp
     """
+    payload_content = qr_payload if qr_payload is not None else qr_data
+    if payload_content is None:
+        raise ValueError("QR payload is required")
+
     # Calculate QR size based on stamp height
-    qr_size = min(height_px - 2 * PADDING_PX, QR_SIZE_PX)
+    qr_size = max(1, min(height_px - 2 * PADDING_PX, QR_SIZE_PX))
+
+    density_warning = qr_generator.qr_density_warning(payload_content, qr_size)
+    if density_warning:
+        logger.warning(density_warning)
+        if warnings is not None and density_warning not in warnings:
+            warnings.append(density_warning)
 
     # Generate QR code
-    qr_img = generate_qr_image(qr_data, size_px=qr_size)
+    qr_img = qr_generator.generate_qr_image(payload_content, size_px=qr_size)
 
     # Create stamp canvas with white background
     stamp = Image.new("RGB", (width_px, height_px), color="white")

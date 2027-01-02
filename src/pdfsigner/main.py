@@ -22,6 +22,7 @@ from pdfsigner.cli import (
     cmd_scan_pii,
     cmd_sign,
     cmd_validate,
+    cmd_verify_qr,
 )
 from pdfsigner.cli.sign import set_dry_run_mode
 from pdfsigner.config.settings import get_settings
@@ -105,6 +106,26 @@ def main() -> int:
         "-r", "--recursive", action="store_true", help="Search in subfolders"
     )
     validate_parser.add_argument(
+        "--password-stdin",
+        action="store_true",
+        help="Read the PDF password from standard input (one line) instead of prompting",
+    )
+
+    # Command: verify-qr
+    verify_qr_parser = subparsers.add_parser(
+        "verify-qr", help="Verify a signed PDF against an offline QR payload"
+    )
+    verify_qr_parser.add_argument("pdf", type=Path, help="Signed PDF file")
+    verify_qr_parser.add_argument(
+        "--payload",
+        help="QR payload text (pdfsigner://verify/1?...); mutually exclusive with --qr-image",
+    )
+    verify_qr_parser.add_argument(
+        "--qr-image",
+        type=Path,
+        help="Decode the payload from a QR image (requires optional [qr] extra)",
+    )
+    verify_qr_parser.add_argument(
         "--password-stdin",
         action="store_true",
         help="Read the PDF password from standard input (one line) instead of prompting",
@@ -238,6 +259,7 @@ def main() -> int:
         print("  pdfsigner sign ./folder/ -r --visible")
         print("  pdfsigner --dry-run sign document.pdf    # Simulate without token")
         print("  pdfsigner validate signed_document.pdf")
+        print("  pdfsigner verify-qr signed_document.pdf --payload 'pdfsigner://verify/1?...'")
         print("  pdfsigner list-certs")
         print("  pdfsigner archive-ts signed_document.pdf")
         print("  pdfsigner encrypt document.pdf -p mypassword")
@@ -251,6 +273,7 @@ def main() -> int:
     commands = {
         "sign": cmd_sign,
         "validate": cmd_validate,
+        "verify-qr": cmd_verify_qr,
         "list-certs": cmd_list_certs,
         "archive-ts": cmd_archive_ts,
         "encrypt": cmd_encrypt,

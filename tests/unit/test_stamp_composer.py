@@ -206,3 +206,67 @@ class TestCleanup:
         # Should be able to delete
         result.unlink()
         assert not result.exists()
+
+
+class TestComposeStampWithVerifiablePayload:
+    """The composer must forward the exact v1 payload to the QR generator."""
+
+    def test_compose_accepts_qr_payload_and_forwards_it(self, monkeypatch):
+        from pdfsigner.core.stamp import qr_generator
+        from pdfsigner.core.stamp.qr_payload import encode_qr_payload
+
+        payload = encode_qr_payload(
+            field_name="Signature1",
+            cert_der=b"cert",
+            prefix=b"%PDF-1.7\n",
+        )
+        calls: list[object] = []
+        original = qr_generator.generate_qr_image
+
+        def spy(data, *args, **kwargs):
+            calls.append(data)
+            return original(data, *args, **kwargs)
+
+        monkeypatch.setattr(qr_generator, "generate_qr_image", spy)
+        result = compose_stamp_with_qr(
+            signer_name="Test User",
+            timestamp=datetime.now(UTC),
+            qr_payload=payload,
+        )
+        try:
+            assert result.exists()
+            assert calls == [payload]
+        finally:
+            result.unlink(missing_ok=True)
+
+    def test_compose_requires_payload(self):
+        import pytest
+
+        with pytest.raises(ValueError):
+            compose_stamp_with_qr(
+                signer_name="Test User",
+                timestamp=datetime.now(UTC),
+            )
+
+    def test_compose_collects_density_warning(self):
+        from pdfsigner.core.stamp.qr_payload import encode_qr_payload
+
+        payload = encode_qr_payload(
+            field_name="Signature1",
+            cert_der=b"cert",
+            prefix=b"%PDF-1.7\n",
+        )
+        warnings: list[str] = []
+        result = compose_stamp_with_qr(
+            signer_name="Test",
+            timestamp=datetime.now(UTC),
+            qr_payload=payload,
+            width_px=200,
+            height_px=80,
+            warnings=warnings,
+        )
+        try:
+            assert result.exists()
+            assert warnings and ("dense" in warnings[0].lower() or "small" in warnings[0].lower())
+        finally:
+            result.unlink(missing_ok=True)

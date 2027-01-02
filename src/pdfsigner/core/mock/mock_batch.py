@@ -232,6 +232,7 @@ class MockBatchManager:
         custom_position: CustomPosition | None = None
         width_mm: float | None = None
         height_mm: float | None = None
+        qr_position = "left"
 
         # Extract settings from appearance if provided. New attributes are only
         # accepted when they have the expected runtime shape so MagicMock
@@ -258,6 +259,10 @@ class MockBatchManager:
             appearance_qr = getattr(appearance, "qr_enabled", None)
             if isinstance(appearance_qr, bool):
                 qr_enabled = appearance_qr
+
+            appearance_qr_position = getattr(appearance, "qr_position", None)
+            if appearance_qr_position in ("left", "right"):
+                qr_position = appearance_qr_position
 
             appearance_custom = getattr(appearance, "custom_position", None)
             if isinstance(appearance_custom, CustomPosition):
@@ -332,6 +337,7 @@ class MockBatchManager:
                             stamp_width_pt=stamp_width_pt,
                             stamp_height_pt=stamp_height_pt,
                             template_name=template_name,
+                            qr_position=qr_position,
                         )
                     commit_output(temp_output, output_path)
                 except BaseException:

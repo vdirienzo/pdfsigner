@@ -952,3 +952,69 @@ msgstr "Es wird eine einzige digitale Signatur angewendet; die Stempel auf den a
 
 msgid "Multi-page signing notice"
 msgstr "Hinweis zur mehrseitigen Signatur"
+
+msgid "QR code size is invalid; use a positive pixel size."
+msgstr "Die QR-Code-Größe ist ungültig; verwenden Sie eine positive Pixelgröße."
+
+msgid "QR code is too small or dense to scan reliably ({modules} modules in {size} px; minimum {minimum:g} px per module)."
+msgstr "Der QR-Code ist zu klein oder zu dicht, um zuverlässig gescannt zu werden ({modules} Module in {size} px; mindestens {minimum:g} px pro Modul)."
+
+msgid "QR image decoding is unavailable: install the optional 'qr' extra (zxing-cpp) to decode --qr-image."
+msgstr "Die QR-Bilddekodierung ist nicht verfügbar: Installieren Sie das optionale Extra 'qr' (zxing-cpp), um --qr-image zu dekodieren."
+
+msgid "Could not open QR image: {}"
+msgstr "QR-Bild konnte nicht geöffnet werden: {}"
+
+msgid "Could not decode QR image: {}"
+msgstr "QR-Bild konnte nicht dekodiert werden: {}"
+
+msgid "No QR code was found in the image."
+msgstr "Im Bild wurde kein QR-Code gefunden."
+
+msgid "✗ {}: legacy QR payload is unverifiable"
+msgstr "✗ {}: Legacy-QR-Nutzlast ist nicht verifizierbar"
+
+msgid "✗ {}: invalid QR payload"
+msgstr "✗ {}: ungültige QR-Nutzlast"
+
+msgid "File: {}"
+msgstr "Datei: {}"
+
+msgid "QR field: {}"
+msgstr "QR-Feld: {}"
+
+msgid "QR payload scope: {}"
+msgstr "Geltungsbereich der QR-Nutzlast: {}"
+
+msgid "yes"
+msgstr "ja"
+
+msgid "no"
+msgstr "nein"
+
+msgid "QR matches signature: {}"
+msgstr "QR stimmt mit Signatur überein: {}"
+
+msgid "Signature valid: {}"
+msgstr "Signatur gültig: {}"
+
+msgid "Signature trusted: {}"
+msgstr "Signatur vertrauenswürdig: {}"
+
+msgid "✓ PDF matches the QR payload and its signature is valid"
+msgstr "✓ Das PDF stimmt mit der QR-Nutzlast überein und seine Signatur ist gültig"
+
+msgid "✗ PDF verification failed"
+msgstr "✗ PDF-Verifizierung fehlgeschlagen"
+
+msgid "Note: A QR payload only locates a signature; verification relies on the embedded signature."
+msgstr "Hinweis: Eine QR-Nutzlast lokalisiert nur eine Signatur; die Verifizierung stützt sich auf die eingebettete Signatur."
+
+msgid "Provide either --payload or --qr-image, not both"
+msgstr "Geben Sie entweder --payload oder --qr-image an, nicht beides"
+
+msgid "✗ {}"
+msgstr "✗ {}"
+
+msgid "Provide a QR payload with --payload or --qr-image"
+msgstr "Geben Sie eine QR-Nutzlast mit --payload oder --qr-image an"

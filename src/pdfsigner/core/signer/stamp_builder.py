@@ -23,6 +23,7 @@ from pdfsigner.exceptions import SigningError
 if TYPE_CHECKING:
     from pdfsigner.core.signature.template import Template
     from pdfsigner.core.signer.pdf_signer import SignatureAppearance
+    from pdfsigner.core.stamp.qr_payload import QRPayload
 
 
 _PAGE_ROTATION_TRANSPOSE = {
@@ -206,26 +207,62 @@ def _template_has_qr_layer(template: Template) -> bool:
     return any(getattr(layer, "type", None) == "qr" for layer in template.layers)
 
 
+def _template_qr_size_px(template: Template) -> int:
+    """Return the rendered pixel size of a template's QR layer."""
+    width_px = _mm_to_px(getattr(template, "width_mm", 60))
+    height_px = _mm_to_px(getattr(template, "height_mm", 25))
+    for layer in getattr(template, "layers", []) or []:
+        if getattr(layer, "type", None) != "qr":
+            continue
+        layer_w = int((getattr(layer, "width", None) or 0) / 100 * width_px)
+        layer_h = int((getattr(layer, "height", None) or 0) / 100 * height_px)
+        if layer_w > 0 and layer_h > 0:
+            return min(layer_w, layer_h)
+        if layer_w > 0:
+            return layer_w
+        if layer_h > 0:
+            return layer_h
+        return min(width_px, height_px)
+    return min(width_px, height_px)
+
+
+def _append_qr_density_warning(
+    warnings: list[str] | None,
+    qr_payload: str | QRPayload | None,
+    size_px: int,
+) -> None:
+    if warnings is None or qr_payload is None:
+        return
+    try:
+        from pdfsigner.core.stamp.qr_generator import qr_density_warning
+
+        warning = qr_density_warning(qr_payload, size_px)
+    except Exception as exc:
+        logger.debug(f"Could not evaluate QR density: {exc}")
+        return
+    if warning and warning not in warnings:
+        warnings.append(warning)
+
+
 def _generate_qr_image(
     input_path: Path | None,
     signer_name: str | None,
+    qr_payload: str | QRPayload | None = None,
+    *,
+    size_px: int | None = None,
+    warnings: list[str] | None = None,
 ) -> Image.Image | None:
-    """Generate a QR image for the input document, returning None on failure."""
-    if not input_path:
+    """Generate a QR image from the precomputed payload, or None on failure."""
+    _ = (input_path, signer_name)
+    if qr_payload is None:
+        logger.debug("QR payload not available; skipping QR image generation")
         return None
     try:
-        from pdfsigner.core.stamp.qr_generator import (
-            QRData,
-            calculate_document_hash,
-            generate_qr_image,
-        )
+        from pdfsigner.core.stamp.qr_generator import generate_qr_image
 
-        doc_hash = calculate_document_hash(input_path)
-        qr_data = QRData(
-            document_hash=doc_hash,
-            signer_name=signer_name or "Digital Signature",
-        )
-        return generate_qr_image(qr_data)
+        if size_px is not None:
+            _append_qr_density_warning(warnings, qr_payload, size_px)
+        return generate_qr_image(qr_payload)
     except Exception as exc:
         logger.warning(f"Could not generate QR stamp image: {exc}")
         return None
@@ -235,6 +272,9 @@ def _overlay_qr_on_image(
     stamp_image: Image.Image,
     qr_image: Image.Image,
     qr_position: str = "left",
+    *,
+    qr_payload: str | QRPayload | None = None,
+    warnings: list[str] | None = None,
 ) -> Image.Image:
     """Overlay a QR image on a rendered stamp at left or right."""
     base = stamp_image.convert("RGBA")
@@ -245,6 +285,7 @@ def _overlay_qr_on_image(
     available_height = max(1, height - 2 * padding)
     available_width = max(1, int(width * 0.45))
     qr_size = max(1, min(available_height, available_width))
+    _append_qr_density_warning(warnings, qr_payload, qr_size)
     qr_resized = qr_image.convert("RGBA").resize(
         (qr_size, qr_size),
         Image.Resampling.LANCZOS,
@@ -264,19 +305,38 @@ def _maybe_overlay_template_qr(
     appearance: SignatureAppearance,
     input_path: Path | None,
     signer_name: str | None,
+    qr_payload: str | QRPayload | None = None,
+    warnings: list[str] | None = None,
 ) -> Image.Image:
     """Overlay a QR code on templates without a QR layer when enabled."""
     if _template_has_qr_layer(template):
         return stamp_image
     if not getattr(appearance, "qr_enabled", False):
         return stamp_image
-    qr_image = _generate_qr_image(input_path, signer_name)
+    base = stamp_image.convert("RGBA")
+    width, height = base.size
+    if width > 0 and height > 0:
+        padding = max(1, int(min(width, height) * 0.05))
+        available_height = max(1, height - 2 * padding)
+        available_width = max(1, int(width * 0.45))
+        overlay_size = max(1, min(available_height, available_width))
+    else:
+        overlay_size = 1
+    qr_image = _generate_qr_image(
+        input_path,
+        signer_name,
+        qr_payload,
+        size_px=overlay_size,
+        warnings=warnings,
+    )
     if qr_image is None:
         return stamp_image
     return _overlay_qr_on_image(
         stamp_image,
         qr_image,
         getattr(appearance, "qr_position", "left"),
+        qr_payload=qr_payload,
+        warnings=warnings,
     )
 
 
@@ -285,6 +345,8 @@ def _prepare_template_stamp(
     signer_name: str | None,
     input_path: Path | None,
     organization: str | None,
+    qr_payload: str | QRPayload | None = None,
+    warnings: list[str] | None = None,
 ) -> tuple[Template, dict[str, str], Path, Image.Image | None] | None:
     """Load a template and prepare its rendering variables and QR image."""
     from pdfsigner.core.signature import get_builtin_templates_dir, load_template
@@ -303,7 +365,15 @@ def _prepare_template_stamp(
 
     # Check if template has QR layer and generate QR if needed
     qr_image = (
-        _generate_qr_image(input_path, signer_name) if _template_has_qr_layer(template) else None
+        _generate_qr_image(
+            input_path,
+            signer_name,
+            qr_payload,
+            size_px=_template_qr_size_px(template),
+            warnings=warnings,
+        )
+        if _template_has_qr_layer(template)
+        else None
     )
 
     templates_dir = get_builtin_templates_dir()
@@ -316,15 +386,19 @@ def render_template_stamp_image(
     input_path: Path | None,
     appearance: SignatureAppearance,
     organization: str | None = None,
+    qr_payload: str | QRPayload | None = None,
+    warnings: list[str] | None = None,
 ) -> Image.Image | None:
     """Render a signature stamp template directly to an RGB PIL image.
 
     Args:
         template_name: Name of template to use
         signer_name: Certificate CN for {signer_name} variable
-        input_path: PDF path (for QR hash if template has QR layer)
+        input_path: Original PDF path (kept for call compatibility)
         appearance: Signature appearance config
         organization: Organization from certificate for {org} variable
+        qr_payload: Precomputed verifiable QR payload for template QR layers
+        warnings: Optional list collecting non-fatal QR density warnings
 
     Returns:
         Rendered PIL image or None if failed
@@ -337,6 +411,8 @@ def render_template_stamp_image(
             signer_name,
             input_path,
             organization,
+            qr_payload=qr_payload,
+            warnings=warnings,
         )
         if prepared is None:
             return None
@@ -354,6 +430,8 @@ def render_template_stamp_image(
             appearance,
             input_path,
             signer_name,
+            qr_payload=qr_payload,
+            warnings=warnings,
         )
 
         logger.debug(f"Rendered template stamp image: {template_name}")
@@ -370,6 +448,8 @@ def render_template_stamp(
     input_path: Path | None,
     appearance: SignatureAppearance,
     organization: str | None = None,
+    qr_payload: str | QRPayload | None = None,
+    warnings: list[str] | None = None,
 ) -> Path | None:
     """Render a signature stamp using a template to a temporary PNG path.
 
@@ -379,9 +459,11 @@ def render_template_stamp(
     Args:
         template_name: Name of template to use
         signer_name: Certificate CN for {signer_name} variable
-        input_path: PDF path (for QR hash if template has QR layer)
+        input_path: Original PDF path (kept for call compatibility)
         appearance: Signature appearance config
         organization: Organization from certificate for {org} variable
+        qr_payload: Precomputed verifiable QR payload for template QR layers
+        warnings: Optional list collecting non-fatal QR density warnings
 
     Returns:
         Path to rendered PNG or None if failed
@@ -395,6 +477,8 @@ def render_template_stamp(
             signer_name,
             input_path,
             organization,
+            qr_payload=qr_payload,
+            warnings=warnings,
         )
         if prepared is None:
             return None
@@ -410,15 +494,24 @@ def render_template_stamp(
             stamp_path
             and not _template_has_qr_layer(template)
             and getattr(appearance, "qr_enabled", False)
-            and input_path
+            and qr_payload is not None
         ):
-            qr_image_overlay = _generate_qr_image(input_path, signer_name)
+            base_size = _template_qr_size_px(template)
+            qr_image_overlay = _generate_qr_image(
+                input_path,
+                signer_name,
+                qr_payload,
+                size_px=base_size,
+                warnings=warnings,
+            )
             if qr_image_overlay is not None:
                 with Image.open(stamp_path) as base_image:
                     overlaid = _overlay_qr_on_image(
                         base_image,
                         qr_image_overlay,
                         getattr(appearance, "qr_position", "left"),
+                        qr_payload=qr_payload,
+                        warnings=warnings,
                     )
                 overlaid.save(stamp_path, "PNG", dpi=(300, 300))
 
@@ -437,6 +530,8 @@ def render_raw_stamp_image(
     input_path: Path | None = None,
     signer_name: str | None = None,
     organization: str | None = None,
+    qr_payload: str | QRPayload | None = None,
+    warnings: list[str] | None = None,
 ) -> Image.Image | None:
     """Render a non-template text/image/QR stamp at the appearance size."""
     if not appearance.visible:
@@ -450,6 +545,8 @@ def render_raw_stamp_image(
         signer_name=signer_name,
         organization=organization,
         template_override="",
+        qr_payload=qr_payload,
+        warnings=warnings,
     )
     if style is None:
         return None
@@ -479,6 +576,8 @@ def render_raw_stamp(
     input_path: Path | None = None,
     signer_name: str | None = None,
     organization: str | None = None,
+    qr_payload: str | QRPayload | None = None,
+    warnings: list[str] | None = None,
 ) -> Path | None:
     """Render a non-template stamp image to a temporary PNG path."""
     image = render_raw_stamp_image(
@@ -486,6 +585,8 @@ def render_raw_stamp(
         input_path=input_path,
         signer_name=signer_name,
         organization=organization,
+        qr_payload=qr_payload,
+        warnings=warnings,
     )
     if image is None:
         return None
@@ -550,6 +651,8 @@ def render_stamp_image(
     signer_name: str | None = None,
     organization: str | None = None,
     template_override: str | None = None,
+    qr_payload: str | QRPayload | None = None,
+    warnings: list[str] | None = None,
 ) -> Image.Image | None:
     """Render the visual stamp once as a PIL image without touching the PDF.
 
@@ -567,6 +670,8 @@ def render_stamp_image(
         organization=organization,
         template_override=template_override,
         page_rotation=0,
+        qr_payload=qr_payload,
+        warnings=warnings,
     )
     if style is None:
         return None
@@ -610,14 +715,16 @@ def build_stamp_style(
     *,
     page_rotation: int = 0,
     stretch_to_rect: bool = False,
+    qr_payload: str | QRPayload | None = None,
+    warnings: list[str] | None = None,
 ):
     """
     Build the visual stamp style for visible signatures.
 
     Args:
         appearance: Signature appearance configuration
-        input_path: Path to PDF (needed for QR hash calculation)
-        signer_name: Name of signer from certificate (for QR)
+        input_path: Path to PDF (kept for call compatibility)
+        signer_name: Name of signer from certificate (for stamp text)
         organization: Organization name from certificate (for {org} variable)
         template_override: Template name to use instead of settings default
         page_rotation: Target page /Rotate value (0, 90, 180 or 270); the
@@ -625,6 +732,9 @@ def build_stamp_style(
         stretch_to_rect: Stretch the stamp background to fill the target
             rectangle instead of preserving its aspect ratio. Used when
             replacing the appearance of an existing field.
+        qr_payload: Precomputed verifiable QR payload shared by all visual
+            copies and the signed page appearance.
+        warnings: Optional list collecting non-fatal QR density warnings.
 
     Returns:
         TextStampStyle if visible signature, None otherwise
@@ -656,6 +766,8 @@ def build_stamp_style(
             input_path,
             appearance,
             organization=organization,
+            qr_payload=qr_payload,
+            warnings=warnings,
         )
         if stamp_image is not None:
             try:
@@ -675,23 +787,13 @@ def build_stamp_style(
     # If QR is enabled and no template is used, generate composed stamp image.
     # Template QR layers are rendered above; templates without a QR layer can
     # receive an overlay inside render_template_stamp_image().
-    if not has_template and appearance.qr_enabled and input_path:
+    if not has_template and appearance.qr_enabled and qr_payload is not None:
         stamp_image_path = None
         try:
-            from pdfsigner.core.stamp.qr_generator import QRData, calculate_document_hash
             from pdfsigner.core.stamp.stamp_composer import compose_stamp_with_qr
-
-            # Calculate document hash
-            doc_hash = calculate_document_hash(input_path)
 
             # Get signer name (fallback to generic)
             name = signer_name or "Digital Signature"
-
-            # Create QR data
-            qr_data = QRData(
-                document_hash=doc_hash,
-                signer_name=name,
-            )
 
             width_px, height_px = _stamp_pixel_dimensions(
                 appearance.width_mm,
@@ -701,10 +803,11 @@ def build_stamp_style(
             stamp_image_path = compose_stamp_with_qr(
                 signer_name=name,
                 timestamp=datetime.now(UTC),
-                qr_data=qr_data,
+                qr_payload=qr_payload,
                 width_px=width_px,
                 height_px=height_px,
                 qr_position=appearance.qr_position,
+                warnings=warnings,
             )
 
             logger.debug(f"Generated QR stamp: {stamp_image_path}")
