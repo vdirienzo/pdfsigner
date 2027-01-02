@@ -680,6 +680,18 @@ class TestWindowsPackaging:
         assert "windows-latest" in content
         assert "build-windows.ps1" in content
 
+    def test_windows_build_avoids_pefile_regression_and_heavy_qt(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        script = (repo_root / "scripts" / "build-windows.ps1").read_text(encoding="utf-8")
+        spec = (repo_root / "scripts" / "PDFSigner.windows.spec").read_text(encoding="utf-8")
+
+        # pefile 2024.8.26 makes PyInstaller's Windows binary analysis take
+        # tens of minutes; unused Qt/WebEngine components must not be bundled.
+        assert "pefile!=2024.8.26" in script
+        assert "pyside6-webengine" in script
+        assert "PySide6.QtWebEngineCore" in spec
+        assert "filter_submodules" in spec
+
     def test_generate_windows_assets_creates_ico_and_version_files(self, tmp_path: Path) -> None:
         from PIL import Image
 

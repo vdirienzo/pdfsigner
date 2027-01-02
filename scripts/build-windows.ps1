@@ -59,10 +59,28 @@ foreach ($stale in @($BundleDir, $ZipPath, $InstallerPath)) {
 Write-Host "[1/5] Syncing Python 3.12 build environment..."
 $Venv = Join-Path $BuildDir "venv"
 $env:UV_PROJECT_ENVIRONMENT = $Venv
-& uv sync --frozen --python 3.12 --no-dev | Out-Null
+# Skip unused heavy wheels/components in the build venv: the GUI only uses
+# PySide6-Essentials (QtCore/QtGui/QtWidgets/QtSvg), and nltk/pdfminer are not
+# imported by PDFSigner. Avoiding Addons/WebEngine also keeps PyInstaller from
+# ever scanning their multi-hundred-MB DLLs on Windows.
+$SkipPackages = @(
+    "pyside6-webengine",
+    "pyside6-addons",
+    "pyside6-pdf",
+    "nltk",
+    "pdfminer-six"
+)
+$SyncArgs = @("sync", "--frozen", "--python", "3.12", "--no-dev")
+foreach ($pkg in $SkipPackages) {
+    $SyncArgs += @("--no-install-package", $pkg)
+}
+& uv @SyncArgs | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "uv sync failed" }
 $Python = Join-Path $Venv "Scripts\python.exe"
-& uv pip install --python $Python pyinstaller | Out-Null
+# pefile 2024.8.26 forces gc.collect() in PE.close(), which turns PyInstaller's
+# Windows binary classification/dependency analysis into a 30-45 minute stall
+# (pyinstaller#8762, pyinstaller#8832, pefile#420). Pin around that release.
+& uv pip install --python $Python pyinstaller "pefile!=2024.8.26" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Installing PyInstaller failed" }
 
 Write-Host "[2/5] Generating Windows icon and version metadata..."
@@ -73,15 +91,29 @@ Write-Host "[2/5] Generating Windows icon and version metadata..."
 if ($LASTEXITCODE -ne 0) { throw "Generating Windows assets failed" }
 
 Write-Host "[3/5] Building PyInstaller bundle..."
+Write-Host "      Started: $(Get-Date -Format o)"
 $PyiLog = Join-Path $BuildDir "pyinstaller.log"
-& $Python -m PyInstaller --noconfirm --clean `
+$env:PYTHONUNBUFFERED = "1"
+# Stream PyInstaller output to the CI log while keeping a log file. Avoid
+# silently redirecting all output to a file: on timeout there is otherwise no
+# indication of which build phase was running.
+$PreviousErrorAction = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+& $Python -m PyInstaller --noconfirm --clean --log-level INFO `
     --distpath $DistDir `
     --workpath $WorkDir `
-    (Join-Path $Root "scripts\PDFSigner.windows.spec") *> $PyiLog
-if ($LASTEXITCODE -ne 0) {
+    (Join-Path $Root "scripts\PDFSigner.windows.spec") 2>&1 |
+    Tee-Object -FilePath $PyiLog
+$PyiExitCode = $LASTEXITCODE
+$ErrorActionPreference = $PreviousErrorAction
+if ($PyiExitCode -ne 0) {
     if (Test-Path $PyiLog) { Get-Content $PyiLog -Tail 100 }
-    throw "PyInstaller build failed; see $PyiLog"
+    throw "PyInstaller build failed with exit code $PyiExitCode; see $PyiLog"
 }
+Write-Host "      Finished: $(Get-Date -Format o)"
+$BundleStats = Get-ChildItem -Path $BundleDir -Recurse -File |
+    Measure-Object -Property Length -Sum
+Write-Host ("      Bundle: {0} files, {1:N1} MB" -f $BundleStats.Count, ($BundleStats.Sum / 1MB))
 
 $GuiExe = Join-Path $BundleDir "PDFSigner.exe"
 $CliExe = Join-Path $BundleDir "PDFSignerCLI.exe"
