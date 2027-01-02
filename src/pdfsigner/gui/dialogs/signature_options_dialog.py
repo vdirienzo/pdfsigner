@@ -11,9 +11,10 @@ from typing import Any, Literal
 from loguru import logger
 from PIL import Image
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QCloseEvent, QPixmap
+from PySide6.QtGui import QCloseEvent, QPixmap, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -26,6 +27,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -104,6 +107,7 @@ class SignatureOptionsDialog(QDialog):
         overrides: Mapping[Path, SigningPlanOverride] | None = None,
     ) -> None:
         super().__init__(parent)
+        self.setObjectName("signatureOptionsDialog")
         self.setWindowTitle(_("Signature Options"))
         self.setModal(True)
 
@@ -164,14 +168,21 @@ class SignatureOptionsDialog(QDialog):
         self._single_status_shown = False
 
         if self._batch_mode:
-            self.resize(1040, 1060)
-            self.setMinimumSize(900, 760)
+            desired_size = (920, 680)
+            minimum_size = (680, 520)
         elif self._first_preview_path() is not None:
-            self.resize(880, 700)
-            self.setMinimumSize(760, 660)
+            desired_size = (840, 640)
+            minimum_size = (640, 500)
         else:
-            self.resize(820, 620)
-            self.setMinimumSize(680, 580)
+            desired_size = (740, 540)
+            minimum_size = (600, 520)
+        fitted_width, fitted_height = self._fit_initial_size(*desired_size)
+        self.resize(fitted_width, fitted_height)
+        self.setMinimumSize(
+            min(minimum_size[0], fitted_width),
+            min(minimum_size[1], fitted_height),
+        )
+        self.setSizeGripEnabled(True)
 
         self._updating_position = False
         self._preview_dialog: PositionPreviewDialog | None = None
@@ -207,6 +218,38 @@ class SignatureOptionsDialog(QDialog):
         self._refresh_live_preview()
         passwords_ref = self._pdf_passwords
         self.destroyed.connect(lambda *_args, p=passwords_ref: p.clear())
+
+    @staticmethod
+    def _fit_initial_size(width: int, height: int) -> tuple[int, int]:
+        """Keep the initial dialog size inside the screen with visible margins."""
+        screen = QApplication.primaryScreen()
+        if screen is None:
+            return width, height
+        available = screen.availableGeometry()
+        margin = 24
+        max_width = max(320, available.width() - 2 * margin)
+        max_height = max(360, available.height() - 2 * margin)
+        return min(width, max_width), min(height, max_height)
+
+    def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 - Qt override
+        super().showEvent(event)
+        self._center_on_screen()
+
+    def _center_on_screen(self) -> None:
+        """Center the dialog inside the available screen area, away from edges."""
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return
+        available = screen.availableGeometry()
+        frame = self.frameGeometry()
+        margin = 24
+        x = available.x() + max(margin, (available.width() - frame.width()) // 2)
+        y = available.y() + max(margin, (available.height() - frame.height()) // 2)
+        max_x = available.x() + available.width() - margin - frame.width()
+        max_y = available.y() + available.height() - margin - frame.height()
+        x = max(available.x() + margin, min(x, max_x))
+        y = max(available.y() + margin, min(y, max_y))
+        self.move(x, y)
 
     def _build_text_default_appearance(
         self,
@@ -295,8 +338,8 @@ class SignatureOptionsDialog(QDialog):
 
     def _build_ui(self, settings: Any) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 20, 22, 16)
-        layout.setSpacing(14)
+        layout.setContentsMargins(16, 12, 16, 10)
+        layout.setSpacing(10)
 
         self.header = DialogHeader(
             _("Signature options"),
@@ -305,14 +348,28 @@ class SignatureOptionsDialog(QDialog):
         )
         layout.addWidget(self.header)
 
+        self.scroll_area = QScrollArea(self)
+        self.scroll_area.setObjectName("signingSheetScroll")
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+
+        self.sheet_content = QWidget(self.scroll_area)
+        self.sheet_content.setObjectName("signingSheet")
+        content_layout = QVBoxLayout(self.sheet_content)
+        content_layout.setContentsMargins(0, 0, 4, 0)
+        content_layout.setSpacing(10)
+
         if self._batch_mode:
-            self._build_plan_section(layout)
+            self._build_plan_section(content_layout)
 
         columns = QHBoxLayout()
         columns.setContentsMargins(0, 0, 0, 0)
-        columns.setSpacing(14)
+        columns.setSpacing(12)
 
-        left_column = QWidget(self)
+        left_column = QWidget(self.sheet_content)
+        left_column.setMinimumWidth(340)
         left_layout = QVBoxLayout(left_column)
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.setSpacing(8)
@@ -320,16 +377,16 @@ class SignatureOptionsDialog(QDialog):
         form_card = QFrame(left_column)
         form_card.setObjectName("card")
         form_layout = QVBoxLayout(form_card)
-        form_layout.setContentsMargins(16, 12, 16, 12)
-        form_layout.setSpacing(8)
+        form_layout.setContentsMargins(14, 10, 14, 10)
+        form_layout.setSpacing(6)
 
         self.placement_title = QLabel(_("Stamp and placement"), form_card)
         self.placement_title.setObjectName("sectionTitle")
         form_layout.addWidget(self.placement_title)
 
         grid = QGridLayout()
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(6)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(5)
         grid.setColumnStretch(1, 1)
         form_layout.addLayout(grid)
 
@@ -469,10 +526,11 @@ class SignatureOptionsDialog(QDialog):
             self._select_combo_data(self.page_combo, "last")
 
         self.metadata_group = QGroupBox(_("Additional information"), self)
+        self.metadata_group.setObjectName("metadataGroup")
         info_layout = QFormLayout(self.metadata_group)
         info_layout.setContentsMargins(4, 0, 4, 2)
-        info_layout.setHorizontalSpacing(16)
-        info_layout.setVerticalSpacing(6)
+        info_layout.setHorizontalSpacing(12)
+        info_layout.setVerticalSpacing(4)
         self.metadata_group.setAccessibleName(_("Additional information"))
 
         self.reason_entry = self._add_info_field(
@@ -516,13 +574,14 @@ class SignatureOptionsDialog(QDialog):
 
         left_layout.addWidget(self.metadata_group)
         left_layout.addStretch(1)
-        columns.addWidget(left_column, 1)
+        columns.addWidget(left_column, 3)
 
-        preview_card = QFrame(self)
+        preview_card = QFrame(self.sheet_content)
         preview_card.setObjectName("card")
+        preview_card.setMinimumWidth(300)
         preview_layout = QVBoxLayout(preview_card)
-        preview_layout.setContentsMargins(16, 16, 16, 16)
-        preview_layout.setSpacing(10)
+        preview_layout.setContentsMargins(14, 12, 14, 12)
+        preview_layout.setSpacing(8)
 
         self.preview_title = QLabel(_("Live preview"), preview_card)
         self.preview_title.setObjectName("sectionTitle")
@@ -534,15 +593,15 @@ class SignatureOptionsDialog(QDialog):
 
         stamp_row = QHBoxLayout()
         stamp_row.setContentsMargins(0, 0, 0, 0)
-        stamp_row.setSpacing(12)
+        stamp_row.setSpacing(10)
 
         self.template_preview_label = QLabel(preview_card)
         self.template_preview_label.setObjectName("templatePreviewLabel")
         self.template_preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.template_preview_label.setWordWrap(True)
-        self.template_preview_label.setFixedSize(200, 78)
+        self.template_preview_label.setFixedSize(156, 62)
         self.preview_label = self.template_preview_label
-        stamp_row.addWidget(self.template_preview_label)
+        stamp_row.addWidget(self.template_preview_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.template_tip_label = QLabel("", preview_card)
         self.template_tip_label.setObjectName("caption")
@@ -558,14 +617,16 @@ class SignatureOptionsDialog(QDialog):
         )
         self.position_summary_label.setVisible(False)
         preview_layout.addWidget(self.position_summary_label)
-        columns.addWidget(preview_card, 1)
+        columns.addWidget(preview_card, 2)
 
-        layout.addLayout(columns, 1)
+        content_layout.addLayout(columns, 1)
+        self.scroll_area.setWidget(self.sheet_content)
+        layout.addWidget(self.scroll_area, 1)
 
         footer = QFrame(self)
         footer.setObjectName("dialogFooter")
         footer_layout = QHBoxLayout(footer)
-        footer_layout.setContentsMargins(0, 12, 0, 0)
+        footer_layout.setContentsMargins(0, 8, 0, 0)
         footer_layout.setSpacing(8)
         footer_layout.addStretch(1)
 
@@ -591,12 +652,30 @@ class SignatureOptionsDialog(QDialog):
         self.plan_section = QFrame(self)
         self.plan_section.setObjectName("card")
         plan_layout = QVBoxLayout(self.plan_section)
-        plan_layout.setContentsMargins(12, 10, 12, 10)
-        plan_layout.setSpacing(6)
+        plan_layout.setContentsMargins(12, 8, 12, 8)
+        plan_layout.setSpacing(5)
+
+        plan_header = QHBoxLayout()
+        plan_header.setContentsMargins(0, 0, 0, 0)
+        plan_header.setSpacing(10)
 
         self.plan_title = QLabel(_("Signing plan"), self.plan_section)
         self.plan_title.setObjectName("sectionTitle")
-        plan_layout.addWidget(self.plan_title)
+        plan_header.addWidget(self.plan_title)
+        plan_header.addStretch(1)
+
+        self.skip_file_checkbox = QCheckBox(_("Skip this file"), self.plan_section)
+        self.skip_file_checkbox.setAccessibleName(_("Skip this file"))
+        self.skip_file_checkbox.setToolTip(_("Exclude this file from batch signing."))
+        plan_header.addWidget(self.skip_file_checkbox)
+
+        self.pin_override_checkbox = QCheckBox(_("Pin this file's choices"), self.plan_section)
+        self.pin_override_checkbox.setAccessibleName(_("Pin this file's choices"))
+        self.pin_override_checkbox.setToolTip(
+            _("Keep this file's target and placement when shared options change.")
+        )
+        plan_header.addWidget(self.pin_override_checkbox)
+        plan_layout.addLayout(plan_header)
 
         self.plan_table = QTableWidget(0, 4, self.plan_section)
         self.plan_table.setHorizontalHeaderLabels(
@@ -609,44 +688,44 @@ class SignatureOptionsDialog(QDialog):
         self.plan_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.plan_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.plan_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.plan_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.plan_table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.plan_table.verticalHeader().setVisible(False)
-        self.plan_table.verticalHeader().setDefaultSectionSize(38)
+        self.plan_table.verticalHeader().setDefaultSectionSize(30)
+        self.plan_table.horizontalHeader().setFixedHeight(28)
         self.plan_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.plan_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.plan_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self.plan_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        self.plan_table.setMaximumHeight(165)
-        self.plan_table.setMinimumHeight(96)
+        self.plan_table.horizontalHeader().setSectionResizeMode(
+            3, QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.plan_table.setMinimumHeight(88)
         plan_layout.addWidget(self.plan_table)
 
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(12)
-        self.pin_override_checkbox = QCheckBox(_("Pin this file's choices"), self.plan_section)
-        self.pin_override_checkbox.setAccessibleName(_("Pin this file's choices"))
-        self.pin_override_checkbox.setToolTip(
-            _("Keep this file's target and placement when shared options change.")
-        )
-        row.addWidget(self.pin_override_checkbox)
-
-        self.skip_file_checkbox = QCheckBox(_("Skip this file"), self.plan_section)
-        self.skip_file_checkbox.setAccessibleName(_("Skip this file"))
-        self.skip_file_checkbox.setToolTip(_("Exclude this file from batch signing."))
-        row.addWidget(self.skip_file_checkbox)
-        row.addStretch(1)
-        plan_layout.addLayout(row)
+        summary_row = QHBoxLayout()
+        summary_row.setContentsMargins(0, 0, 0, 0)
+        summary_row.setSpacing(12)
 
         self.plan_outputs_label = QLabel(self.plan_section)
         self.plan_outputs_label.setObjectName("caption")
-        self.plan_outputs_label.setWordWrap(True)
+        self.plan_outputs_label.setWordWrap(False)
+        self.plan_outputs_label.setMinimumWidth(0)
+        self.plan_outputs_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
         self.plan_outputs_label.setAccessibleName(_("Predicted outputs"))
-        plan_layout.addWidget(self.plan_outputs_label)
+        summary_row.addWidget(self.plan_outputs_label, 3)
 
         self.plan_conflicts_label = QLabel(self.plan_section)
         self.plan_conflicts_label.setObjectName("caption")
-        self.plan_conflicts_label.setWordWrap(True)
+        self.plan_conflicts_label.setWordWrap(False)
+        self.plan_conflicts_label.setMinimumWidth(0)
+        self.plan_conflicts_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
         self.plan_conflicts_label.setAccessibleName(_("Predicted output conflicts"))
-        plan_layout.addWidget(self.plan_conflicts_label)
+        summary_row.addWidget(self.plan_conflicts_label, 2)
+        plan_layout.addLayout(summary_row)
         parent_layout.addWidget(self.plan_section)
 
     def _add_info_field(
@@ -1082,9 +1161,27 @@ class SignatureOptionsDialog(QDialog):
                     details.append(_("Predicted output: {output}").format(output=entry.output_hint))
                 status_item.setToolTip("\n".join(details))
                 self.plan_table.setItem(row, 3, status_item)
+            self._fit_plan_table_height()
             self.plan_table.blockSignals(False)
         finally:
             self._updating_table = False
+
+    def _fit_plan_table_height(self) -> None:
+        """Size the plan table to its rows, capped so long batches stay compact."""
+        if not hasattr(self, "plan_table"):
+            return
+        rows = self.plan_table.rowCount()
+        row_height = 30
+        for row in range(rows):
+            widget = self.plan_table.cellWidget(row, 1)
+            if widget is not None:
+                row_height = max(row_height, widget.sizeHint().height() + 2)
+        self.plan_table.verticalHeader().setDefaultSectionSize(row_height)
+        header_height = self.plan_table.horizontalHeader().height() or 28
+        border = 2 * max(2, self.plan_table.frameWidth())
+        content_height = header_height + rows * row_height + border + 2
+        max_height = header_height + 4 * row_height + border + 2
+        self.plan_table.setFixedHeight(max(88, min(content_height, max_height)) if rows else 96)
 
     def _select_plan_row(self, row: int) -> None:
         if not hasattr(self, "plan_table") or not self._plan or not self._plan.entries:
@@ -1401,8 +1498,8 @@ class SignatureOptionsDialog(QDialog):
             if pixmap.isNull():
                 raise ValueError("Empty preview")
             pixmap = pixmap.scaled(
-                180,
-                56,
+                138,
+                44,
                 Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation,
             )

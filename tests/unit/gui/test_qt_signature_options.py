@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 import fitz
 import pytest
 from PySide6.QtCore import QBuffer, QByteArray, QCoreApplication, QEvent, QIODevice, QPoint
-from PySide6.QtWidgets import QDialog
+from PySide6.QtWidgets import QApplication, QDialog
 
 from pdfsigner.core.pdf_analyzer.page_geometry import CustomPosition
 from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
@@ -1299,8 +1299,11 @@ class TestSignatureOptionsDialogPreviewIntegration:
             assert isinstance(dialog.preview_panel, SignaturePreviewPanel)
             assert dialog.preview_panel.accessibleName() == "Signature preview"
             assert dialog.preview_panel.files == [pdf]
-            assert dialog.width() == 880
-            assert dialog.height() == 700
+            available = QApplication.primaryScreen().availableGeometry()
+            assert dialog.width() <= min(840, available.width() - 48)
+            assert dialog.height() <= min(640, available.height() - 48)
+            assert dialog.width() >= dialog.minimumWidth()
+            assert dialog.scroll_area.objectName() == "signingSheetScroll"
             assert dialog.placement_title.objectName() == "sectionTitle"
             assert dialog.preview_title.objectName() == "sectionTitle"
 

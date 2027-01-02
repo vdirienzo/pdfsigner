@@ -159,6 +159,7 @@ class TestHelpDialog:
             assert dialog.styleSheet() == ""
 
             plain = browser.toPlainText()
+            assert f"Version {__version__}" in plain
             assert "PySide6" in plain
             assert "GTK" not in plain
             assert "Built with Python, PySide6 and pyHanko." in plain

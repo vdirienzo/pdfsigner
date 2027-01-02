@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pdfsigner import __version__
 from pdfsigner.gui import icons, theme
 from pdfsigner.gui.components import IconLabel
 from pdfsigner.gui.widgets.ui_kit import DialogHeader
@@ -58,6 +59,7 @@ def _help_css(tokens: dict[str, str]) -> str:
             f"border: 1px solid {tokens['border_strong']}; padding: 1px 4px; }}"
         ),
         f".lead {{ margin: 0 0 16px 0; color: {tokens['muted']}; }}",
+        f".caption {{ margin: 0 0 12px 0; color: {tokens['muted']}; font-size: 12px; }}",
         f".footer {{ margin-top: 14px; color: {tokens['muted']}; }}",
         "</style>",
     ]
@@ -113,6 +115,7 @@ def help_html() -> str:
     sections: list[str] = []
 
     sections.append(f"<h1>{_('PDFSigner Help')}</h1>")
+    sections.append(f'<p class="caption">{_("Version {version}").format(version=__version__)}</p>')
     sections.append(
         '<p class="lead">'
         + _(

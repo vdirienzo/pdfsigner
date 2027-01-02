@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pdfsigner import __version__
 from pdfsigner.config.settings import Settings, get_settings
 from pdfsigner.core.certificate.pkcs12_certificate import pkcs12_file_fingerprint
 from pdfsigner.core.reports.verification_receipt import build_verification_receipt
@@ -342,13 +343,23 @@ class MainWindow(QMainWindow):
 
         title_box = QVBoxLayout()
         title_box.setSpacing(0)
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(8)
         self.title_label = QLabel(_("PDFSigner"), header)
         self.title_label.setObjectName("wordmark")
+        title_row.addWidget(self.title_label)
+        self.version_label = QLabel(f"v{__version__}", header)
+        self.version_label.setObjectName("versionBadge")
+        self.version_label.setAccessibleName(f"PDFSigner {__version__}")
+        self.version_label.setToolTip(_("Version {version}").format(version=__version__))
+        title_row.addWidget(self.version_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        title_row.addStretch(1)
+        title_box.addLayout(title_row)
         self.subtitle_label = QLabel(
             _("Sign PDF documents with your cryptographic USB token"), header
         )
         self.subtitle_label.setObjectName("muted")
-        title_box.addWidget(self.title_label)
         title_box.addWidget(self.subtitle_label)
         header_layout.addLayout(title_box)
         header_layout.addStretch(1)

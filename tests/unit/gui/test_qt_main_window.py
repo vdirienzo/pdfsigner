@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QToolButton,
 )
 
+from pdfsigner import __version__
 from pdfsigner.config.settings import Settings
 from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
 from pdfsigner.core.signer.pdf_signer import SignatureAppearance
@@ -391,6 +392,10 @@ class TestMainWindowStructure:
         assert not window.brand_tile.pixmap().isNull()
         assert window.title_label.objectName() == "wordmark"
         assert window.title_label.text() == "PDFSigner"
+        assert window.version_label.objectName() == "versionBadge"
+        assert window.version_label.text() == f"v{__version__}"
+        assert window.version_label.accessibleName() == f"PDFSigner {__version__}"
+        assert __version__ in window.version_label.toolTip()
         assert window.subtitle_label.text()
         assert window.findChild(QToolBar) is None
         assert window.rail_panel.isAncestorOf(window.job_panel)

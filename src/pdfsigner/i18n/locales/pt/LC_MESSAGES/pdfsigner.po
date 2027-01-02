@@ -1779,3 +1779,6 @@ msgstr "Na CLI, passe --receipt para pdfsigner sign para criar <output>_receipt.
 
 msgid "Verification receipt not generated: path collides with the report path"
 msgstr "Recibo de verificação não gerado: o caminho colide com o caminho do relatório"
+
+msgid "Version {version}"
+msgstr "Versão {version}"

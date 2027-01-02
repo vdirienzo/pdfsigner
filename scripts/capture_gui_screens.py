@@ -379,6 +379,7 @@ def capture(out: Path) -> int:
             ),
         )
         options.template_combo.setCurrentIndex(1)
+        options.resize(840, 640)
         options.show()
         _pump(app, 0.25)
         options.grab().save(str(out / f"04_options_visible_{theme}.png"))
@@ -478,6 +479,7 @@ def capture(out: Path) -> int:
 
         apply_theme(app, theme)
         plan_dialog = SignatureOptionsDialog(plan=plan)
+        plan_dialog.resize(920, 680)
         plan_dialog.show()
         _pump(app, 0.3)
         plan_dialog.grab().save(str(out / f"16_batch_plan_{theme}.png"))
