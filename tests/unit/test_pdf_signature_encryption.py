@@ -23,14 +23,12 @@ from pdfsigner.core.pdf_security import (
 from pdfsigner.core.signer.batch_manager import BatchManager
 from pdfsigner.core.signer.pdf_signer import (
     PDFSigner,
-    SignatureAppearance,
     SigningResult,
 )
 from pdfsigner.core.signer.signature_field import StampPosition
 from pdfsigner.core.signer.signing_pipeline import (
     _ensure_indirect_encrypt,
     _get_target_page_rotation,
-    preprocess_pdf_with_stamps,
 )
 from pdfsigner.core.signer.stamp_builder import add_visual_stamps_to_pdf
 from pdfsigner.exceptions import PDFCorruptedError, PDFProtectedError, SigningError
@@ -144,29 +142,7 @@ def test_get_target_page_rotation_authenticates_encrypted_pdf(tmp_path: Path) ->
         _get_target_page_rotation(pdf_path, field_spec, password=WRONG_PASSWORD)
 
 
-def test_preprocess_pdf_with_stamps_rejects_encrypted_pdf(tmp_path: Path) -> None:
-    pdf_path = _create_encrypted_pdf(tmp_path / "encrypted.pdf", rotations=[0, 90])
-    original = pdf_path.read_bytes()
-    stamps = [StampPosition(page=1, x=10, y=10, width=100, height=50)]
-
-    with pytest.raises(SigningError) as exc_info:
-        preprocess_pdf_with_stamps(
-            pdf_path,
-            stamps,
-            None,
-            "Test Signer",
-            SignatureAppearance(visible=True, page="all"),
-            "Test Org",
-            password=USER_PASSWORD,
-        )
-
-    message = str(exc_info.value).lower()
-    assert "multi-page" in message
-    assert "encrypted" in message
-    assert pdf_path.read_bytes() == original
-
-
-def test_add_visual_stamps_to_pdf_refuses_encrypted_rewrite(tmp_path: Path) -> None:
+def test_legacy_rewrite_stubs_refuse_encrypted_rewrite(tmp_path: Path) -> None:
     pdf_path = _create_encrypted_pdf(tmp_path / "encrypted.pdf")
     original = pdf_path.read_bytes()
     output_path = tmp_path / "stamped.pdf"

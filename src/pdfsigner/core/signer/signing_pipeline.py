@@ -4,7 +4,7 @@ signing_pipeline.py - Signing pipeline execution steps
 Author: Homero Thompson del Lago del Terror
 
 Contains the execution steps for the PDF signing pipeline:
-- PDF preprocessing with visual stamps
+- Incremental multi-page visual stamps on the signing writer
 - Signature execution with pyHanko
 - Certificate chain extraction for LTV
 - DSS/LTV embedding
@@ -13,13 +13,15 @@ Contains the execution steps for the PDF signing pipeline:
 
 import asyncio
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
-from pyhanko.pdf_utils import misc
-from pyhanko.pdf_utils.generic import IndirectObject
+from pyhanko.pdf_utils import generic, misc
+from pyhanko.pdf_utils.generic import IndirectObject, pdf_name
 from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
+from pyhanko.pdf_utils.layout import BoxConstraints
 from pyhanko.pdf_utils.misc import FormFillingError, PdfWriteError
 from pyhanko.pdf_utils.reader import PdfFileReader
 from pyhanko.sign import signers
@@ -39,7 +41,6 @@ from pdfsigner.core.pdf_security import (
     PDFProtectedError,
     authenticate_reader,
     check_signing_permissions,
-    is_encrypted_pdf,
 )
 from pdfsigner.core.signer.dss_manager import DSSManager
 from pdfsigner.core.signer.signature_fields import (
@@ -52,10 +53,9 @@ from pdfsigner.core.signer.signature_fields import (
     next_free_signature_field_name,
 )
 from pdfsigner.core.signer.stamp_builder import (
-    add_visual_stamps_to_pdf,
+    build_image_stamp_style,
     build_stamp_style,
-    render_raw_stamp,
-    render_template_stamp,
+    render_stamp_image,
 )
 from pdfsigner.exceptions import PDFCorruptedError, SigningError
 
@@ -72,81 +72,17 @@ def preprocess_pdf_with_stamps(
     organization: str | None,
     password: str | None = None,
 ) -> tuple[Path, Path | None]:
+    """Deprecated compatibility stub for the removed pre-rewrite step.
+
+    Visual stamps are now applied incrementally inside :func:`execute_signing`
+    on the same writer as the signature, preserving encryption and prior
+    signed revisions without producing a temporary rewritten PDF.
     """
-    Add visual stamps to additional pages if needed.
-
-    Args:
-        input_path: Original PDF path
-        visual_stamps: List of stamp positions for non-signature pages
-        template_override: Template name override
-        signer_name: Certificate CN
-        appearance: Signature appearance configuration
-        organization: Organization from certificate
-        password: Optional PDF password (unused; encrypted PDFs are rejected
-            before any PyMuPDF rewrite)
-
-    Returns:
-        Tuple of (pdf_to_sign, temp_pdf_path or None)
-    """
-    if not visual_stamps:
-        return input_path, None
-
-    if is_encrypted_pdf(input_path):
-        raise SigningError(
-            "Multi-page visual stamps are not supported for encrypted PDFs; "
-            "sign a single page instead"
-        )
-
-    import os
-    import tempfile
-
-    if template_override is not None:
-        template_name = template_override
-    else:
-        template_name = getattr(appearance, "template", "") or ""
-    if isinstance(template_name, str) and template_name:
-        stamp_image_path = render_template_stamp(
-            template_name,
-            signer_name,
-            input_path,
-            appearance,
-            organization=organization,
-        )
-    else:
-        stamp_image_path = render_raw_stamp(
-            appearance,
-            input_path=input_path,
-            signer_name=signer_name,
-            organization=organization,
-        )
-
-    if not stamp_image_path:
-        return input_path, None
-
-    stamp_path = Path(stamp_image_path)
-    temp_pdf_path: Path | None = None
-    try:
-        temp_fd, temp_pdf_str = tempfile.mkstemp(suffix=".pdf")
-        temp_pdf_path = Path(temp_pdf_str)
-        os.close(temp_fd)
-
-        add_visual_stamps_to_pdf(
-            input_path,
-            temp_pdf_path,
-            visual_stamps,
-            stamp_path,
-        )
-    except BaseException:
-        if temp_pdf_path is not None:
-            temp_pdf_path.unlink(missing_ok=True)
-        raise
-    finally:
-        stamp_path.unlink(missing_ok=True)
-
-    if temp_pdf_path is None:  # pragma: no cover - defensive
-        return input_path, None
-    logger.debug(f"Added visual stamps to {len(visual_stamps)} additional page(s)")
-    return temp_pdf_path, temp_pdf_path
+    raise SigningError(
+        "Multi-page visual stamps are now applied incrementally on the "
+        "authenticated writer (including encrypted PDFs); PyMuPDF rewrite "
+        "preprocessing was removed"
+    )
 
 
 def _get_target_page_rotation(
@@ -408,6 +344,126 @@ def _sign_without_appearance(
     asyncio.run(_async_sign_without_appearance(pdf_signer, writer, output_path))
 
 
+def _get_reader_page_count(reader: PdfFileReader) -> int | None:
+    try:
+        count = reader.root["/Pages"]["/Count"]
+        if isinstance(count, bool):
+            return None
+        parsed = int(count)
+    except Exception:
+        return None
+    return parsed if parsed > 0 else None
+
+
+def _ensure_page_contents(writer, page_index: int) -> None:
+    """Ensure the target page has a content stream for stamp application."""
+    if not hasattr(writer, "find_page_for_modification"):
+        return
+    try:
+        page_ref, _resources_ref = writer.find_page_for_modification(page_index)
+    except (AttributeError, TypeError, ValueError):
+        return
+    page_obj = page_ref.get_object()
+    try:
+        contents_ref = page_obj.raw_get("/Contents")
+    except KeyError:
+        contents_ref = None
+    if contents_ref is None or isinstance(contents_ref, generic.NullObject):
+        page_obj[pdf_name("/Contents")] = writer.add_object(generic.StreamObject(stream_data=b""))
+        writer.mark_update(page_ref)
+        return
+    if isinstance(contents_ref, generic.StreamObject):
+        contents = generic.ArrayObject([writer.add_object(contents_ref)])
+        page_obj[pdf_name("/Contents")] = writer.add_object(contents)
+        writer.mark_update(page_ref)
+
+
+def _apply_incremental_visual_stamps(
+    writer,
+    reader: PdfFileReader,
+    visual_stamps: list,
+    appearance: "SignatureAppearance",
+    input_path: Path,
+    signer_name: str | None,
+    organization: str | None,
+    template_override: str | None,
+    *,
+    excluded_pages: set[int] | None = None,
+) -> int:
+    """Render visual copies once and apply them incrementally to the writer."""
+    if not visual_stamps or not getattr(appearance, "visible", False):
+        return 0
+
+    image = render_stamp_image(
+        appearance,
+        input_path=input_path,
+        signer_name=signer_name,
+        organization=organization,
+        template_override=template_override,
+    )
+    if image is None:
+        logger.warning(
+            "Could not render visual stamp for additional pages; continuing without visual copies"
+        )
+        return 0
+
+    page_count = _get_reader_page_count(reader)
+    page_rotations: dict[int, int] = {}
+    styles: dict[tuple[int, float, float], Any] = {}
+    applied_pages: set[int] = set()
+    excluded = excluded_pages or set()
+    text_params = {
+        "signer": signer_name or "Digital Signature",
+        "ts": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S %Z"),
+    }
+    applied = 0
+
+    for pos in visual_stamps:
+        page_index = getattr(pos, "page", None)
+        if not isinstance(page_index, int) or isinstance(page_index, bool):
+            continue
+        if page_index < 0 or page_index in applied_pages or page_index in excluded:
+            continue
+        if page_count is not None and page_index >= page_count:
+            continue
+        try:
+            x = float(pos.x)
+            y = float(pos.y)
+            width = float(pos.width)
+            height = float(pos.height)
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if width <= 0 or height <= 0:
+            continue
+
+        rotation = page_rotations.get(page_index)
+        if rotation is None:
+            rotation = get_page_rotation(reader, page_index)
+            page_rotations[page_index] = rotation
+        style_key = (rotation, width, height)
+        style = styles.get(style_key)
+        if style is None:
+            style = build_image_stamp_style(image, page_rotation=rotation)
+            styles[style_key] = style
+
+        _ensure_page_contents(writer, page_index)
+        stamp_obj = style.create_stamp(
+            writer,
+            BoxConstraints(width=width, height=height),
+            text_params,
+        )
+        stamp_obj.apply(page_index, x, y)
+        applied_pages.add(page_index)
+        applied += 1
+        logger.debug(
+            f"Applied incremental visual stamp to page {page_index + 1} (rotation {rotation})"
+        )
+
+    if applied:
+        logger.debug(f"Applied visual stamps to {applied} additional page(s)")
+    return applied
+
+
 def execute_signing(
     pdf_to_sign: Path,
     output_path: Path,
@@ -593,6 +649,27 @@ def execute_signing(
             )
         else:
             sig_field_name = next_field_name
+
+        raw_visual_stamps = getattr(field_result, "visual_stamps", None)
+        visual_stamps = (
+            list(raw_visual_stamps) if isinstance(raw_visual_stamps, (list, tuple)) else []
+        )
+        if visual_stamps and getattr(appearance, "visible", False):
+            excluded_pages: set[int] = set()
+            field_page = getattr(field_spec, "on_page", None)
+            if isinstance(field_page, int) and not isinstance(field_page, bool):
+                excluded_pages.add(field_page)
+            _apply_incremental_visual_stamps(
+                writer,
+                reader,
+                visual_stamps,
+                appearance,
+                input_path,
+                signer_name,
+                organization,
+                template_override,
+                excluded_pages=excluded_pages,
+            )
 
         stamp_style = build_stamp_style(
             appearance,

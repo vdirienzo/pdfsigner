@@ -588,7 +588,7 @@ def test_ltv_skip_respects_fail_closed_on_encrypted(
     _assert_no_temp_outputs(tmp_path)
 
 
-def test_multipage_visual_stamps_rejected_for_encrypted_pdf(
+def test_multipage_visual_stamps_succeed_for_encrypted_pdf(
     tmp_path: Path, p12_signer, monkeypatch
 ) -> None:
     _patch_settings(monkeypatch)
@@ -597,6 +597,7 @@ def test_multipage_visual_stamps_rejected_for_encrypted_pdf(
         rotations=[0, 90],
     )
     original = input_path.read_bytes()
+    input_flags = _auth_flags(input_path, USER_PASSWORD)
     output_path = tmp_path / "signed.pdf"
     appearance = SignatureAppearance(visible=True, page="all")
 
@@ -608,14 +609,20 @@ def test_multipage_visual_stamps_rejected_for_encrypted_pdf(
         embed_ltv=False,
     )
 
-    assert result.success is False
-    assert result.output_path is None
-    error = (result.error or "").lower()
-    assert "encrypted" in error
-    assert "multi-page" in error
-    assert not output_path.exists()
-    assert not (tmp_path / "two_pages_signed.pdf").exists()
+    assert result.success is True, result.error
+    assert result.output_path == output_path
+    assert any("visual-only" in warning.lower() for warning in result.warnings)
     assert input_path.read_bytes() == original
+    assert output_path.read_bytes().startswith(original)
+    _assert_encrypted_signed(output_path, p12_signer, USER_PASSWORD)
+    assert _auth_flags(output_path, USER_PASSWORD) == input_flags
+    owner_status, _owner_flags = _auth_flags(output_path, OWNER_PASSWORD)
+    assert owner_status is AuthStatus.OWNER
+    with fitz.open(output_path) as doc:
+        assert doc.needs_pass
+        assert doc.authenticate(USER_PASSWORD)
+        assert doc.page_count == 2
+        assert doc[1].get_images()
     _assert_no_temp_outputs(tmp_path)
 
 

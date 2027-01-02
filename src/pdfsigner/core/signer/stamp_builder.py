@@ -107,71 +107,100 @@ def _rasterize_text_stamp_style(
     height_mm: float,
     signer_name: str | None,
 ) -> Image.Image | None:
-    """Render a pyHanko text stamp style to a transparent PIL image.
+    """Render a pyHanko text/image stamp style to a PIL image without PyMuPDF.
 
-    This is only used for rotated pages, where the text stamp must be
-    pre-rotated as a raster so the viewer's page rotation leaves it upright.
-    The temporary PDF is kept in memory; no files are left behind.
+    This is used for raw text/image stamps and for rotated pages, where the
+    stamp must be pre-rotated as a raster so the viewer's page rotation leaves
+    it upright. Rendering directly with Pillow avoids writing any temporary PDF
+    with PyMuPDF during the signing flow.
     """
     try:
-        import io
+        from PIL import ImageDraw, ImageFont
 
-        import fitz
-        from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
-        from pyhanko.pdf_utils.layout import BoxConstraints
-
-        width_pt = float(width_mm) * 72.0 / 25.4
-        height_pt = float(height_mm) * 72.0 / 25.4
-        if not (width_pt > 0 and height_pt > 0):
+        width_px, height_px = _stamp_pixel_dimensions(width_mm, height_mm)
+        if not (width_px > 0 and height_px > 0):
             return None
 
-        doc = fitz.open()
+        image = Image.new("RGB", (width_px, height_px), "white")
+        background = getattr(style, "background", None)
+        background_image = getattr(background, "image", None) if background is not None else None
+        if isinstance(background_image, Image.Image):
+            pad = max(1, int(min(width_px, height_px) * 0.05))
+            available_width = max(1, width_px - 2 * pad)
+            available_height = max(1, height_px - 2 * pad)
+            scale = min(
+                available_width / background_image.width,
+                available_height / background_image.height,
+            )
+            target_size = (
+                max(1, int(background_image.width * scale)),
+                max(1, int(background_image.height * scale)),
+            )
+            resized = background_image.convert("RGBA").resize(target_size, Image.Resampling.LANCZOS)
+            image.paste(
+                resized,
+                ((width_px - target_size[0]) // 2, (height_px - target_size[1]) // 2),
+                resized,
+            )
+
+        stamp_text = getattr(style, "stamp_text", "") or ""
+        timestamp_format = getattr(style, "timestamp_format", "%Y-%m-%d %H:%M:%S %Z")
         try:
-            page = doc.new_page(width=width_pt, height=height_pt)
-            # Ensure the page has a content stream for pyHanko to prepend to.
-            page.draw_rect(fitz.Rect(0, 0, 0.001, 0.001), color=None, fill=(1, 1, 1))
-            pdf_bytes = doc.tobytes()
-        finally:
-            doc.close()
+            timestamp = datetime.now(UTC).strftime(timestamp_format)
+        except ValueError:
+            timestamp = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S %Z")
+        try:
+            text = stamp_text % {
+                "signer": signer_name or "Digital Signature",
+                "ts": timestamp,
+            }
+        except (KeyError, TypeError, ValueError):
+            text = stamp_text
 
-        writer = IncrementalPdfFileWriter(io.BytesIO(pdf_bytes), strict=False)
-        text_params = {
-            "signer": signer_name or "Digital Signature",
-            "ts": datetime.now(UTC).strftime(
-                getattr(style, "timestamp_format", "%Y-%m-%d %H:%M:%S %Z")
-            ),
-        }
-        stamp_obj = style.create_stamp(
-            writer,
-            BoxConstraints(width=width_pt, height=height_pt),
-            text_params,
-        )
-        stamp_obj.apply(0, 0, 0)
-
-        output = io.BytesIO()
-        writer.write(output)
-        scale = 300.0 / 72.0
-        max_dimension_pt = max(width_pt, height_pt)
-        if max_dimension_pt * scale > 2048.0:
-            scale = 2048.0 / max_dimension_pt
-        with fitz.open(stream=output.getvalue(), filetype="pdf") as rendered_doc:
-            pixmap = rendered_doc[0].get_pixmap(
-                matrix=fitz.Matrix(scale, scale),
-                alpha=True,
-            )
-            if pixmap.n == 4:
-                return Image.frombytes(
-                    "RGBA",
-                    (pixmap.width, pixmap.height),
-                    pixmap.samples,
+        if text:
+            lines = text.splitlines() or [text]
+            font_size = max(10, int(height_px / max(4, len(lines) + 1) * 0.7))
+            font: ImageFont.FreeTypeFont | ImageFont.ImageFont
+            try:
+                font = ImageFont.truetype("DejaVuSans.ttf", font_size)
+            except OSError:
+                font = ImageFont.load_default()
+            line_height = font_size + max(2, font_size // 4)
+            total_height = line_height * len(lines)
+            start_y = max(0, (height_px - total_height) // 2)
+            draw = ImageDraw.Draw(image)
+            padding = max(2, width_px // 40)
+            for line_index, line in enumerate(lines):
+                draw.text(
+                    (padding, start_y + line_index * line_height),
+                    line,
+                    fill="black",
+                    font=font,
                 )
-            return Image.frombytes(
-                "RGB",
-                (pixmap.width, pixmap.height),
-                pixmap.samples,
-            )
+
+        border_width = getattr(style, "border_width", 0) or 0
+        if border_width:
+            width_pt = float(width_mm) * 72.0 / 25.4
+            if width_pt > 0:
+                border_px = max(1, int(round(border_width * width_px / width_pt)))
+                border_color = getattr(style, "border_color", None)
+                outline: tuple[int, int, int] | str
+                if isinstance(border_color, (tuple, list)) and len(border_color) == 3:
+                    outline = (
+                        max(0, min(255, int(border_color[0] * 255))),
+                        max(0, min(255, int(border_color[1] * 255))),
+                        max(0, min(255, int(border_color[2] * 255))),
+                    )
+                else:
+                    outline = "black"
+                ImageDraw.Draw(image).rectangle(
+                    (0, 0, width_px - 1, height_px - 1),
+                    outline=outline,
+                    width=border_px,
+                )
+        return image
     except Exception as exc:
-        logger.warning(f"Could not rasterize text stamp for rotated page: {exc}")
+        logger.warning(f"Could not rasterize text stamp: {exc}")
         return None
 
 
@@ -285,9 +314,7 @@ def _prepare_template_stamp(
 
     # Check if template has QR layer and generate QR if needed
     qr_image = (
-        _generate_qr_image(input_path, signer_name)
-        if _template_has_qr_layer(template)
-        else None
+        _generate_qr_image(input_path, signer_name) if _template_has_qr_layer(template) else None
     )
 
     templates_dir = get_builtin_templates_dir()
@@ -357,8 +384,8 @@ def render_template_stamp(
 ) -> Path | None:
     """Render a signature stamp using a template to a temporary PNG path.
 
-    Kept for callers that need an image path (for example PyMuPDF visual
-    stamps); prefer :func:`render_template_stamp_image` for new code.
+    Kept for callers that need an image path; signing uses
+    :func:`render_template_stamp_image` directly without temp files.
 
     Args:
         template_name: Name of template to use
@@ -494,70 +521,92 @@ def add_visual_stamps_to_pdf(
     stamp_positions: list,
     stamp_image_path: Path,
 ) -> None:
+    """Deprecated compatibility stub for the removed PyMuPDF rewrite path.
+
+    Multi-page visual stamps are now applied incrementally on the same
+    pyHanko writer that signs the document (including encrypted and already
+    signed PDFs). Rewriting the PDF with PyMuPDF is no longer supported.
     """
-    Add visual stamp images to PDF pages without digital signature.
-
-    Uses PyMuPDF to insert stamp images as annotations on specified pages.
-    This is used for multi-page signing where only the first page gets the
-    actual digital signature, and other pages get visual copies.
-
-    Args:
-        input_path: Source PDF path
-        output_path: Output PDF path (can be same as input for temp files)
-        stamp_positions: List of StampPosition objects with page/coordinates
-        stamp_image_path: Path to the stamp PNG image
-    """
-    import fitz  # PyMuPDF
-
-    from pdfsigner.core.pdf_analyzer.page_geometry import (
-        display_rect_to_pdf_box,
-        fit_stamp_in_box,
-        pdf_box_to_display_rect,
-        pdf_box_to_fitz_rect,
+    raise SigningError(
+        "Multi-page visual stamps are now applied incrementally on the "
+        "authenticated writer (including encrypted PDFs); PyMuPDF rewrite "
+        "preprocessing was removed"
     )
 
-    with Image.open(stamp_image_path) as source_image:
-        image_width, image_height = source_image.size
 
-    doc = fitz.open(input_path)
-    try:
-        if doc.needs_pass or doc.is_encrypted:
-            raise SigningError(
-                "Refusing to rewrite an encrypted PDF with visual stamps; "
-                "multi-page visual stamps are not supported for encrypted PDFs"
-            )
-        for pos in stamp_positions:
-            if pos.page < len(doc):
-                page = doc[pos.page]
-                pdf_box = (pos.x, pos.y, pos.x + pos.width, pos.y + pos.height)
-                display_rect = pdf_box_to_display_rect(page, pdf_box)
-                fx0, fy0, fx1, fy1 = display_rect
-                x_offset, y_offset, fitted_width, fitted_height = fit_stamp_in_box(
-                    float(image_width),
-                    float(image_height),
-                    fx1 - fx0,
-                    fy1 - fy0,
-                )
-                fitted_display_rect = (
-                    fx0 + x_offset,
-                    fy0 + y_offset,
-                    fx0 + x_offset + fitted_width,
-                    fy0 + y_offset + fitted_height,
-                )
-                fitted_pdf_box = display_rect_to_pdf_box(page, fitted_display_rect)
-                rect = pdf_box_to_fitz_rect(page, fitted_pdf_box)
-                # Counter the page /Rotate so the stamp image stays upright.
-                page.insert_image(
-                    rect,
-                    filename=str(stamp_image_path),
-                    keep_proportion=False,
-                    rotate=page.rotation,
-                )
-                logger.debug(f"Added visual stamp to page {pos.page + 1}")
+def build_image_stamp_style(
+    image: Image.Image,
+    page_rotation: int = 0,
+    *,
+    stretch_fill: bool = False,
+):
+    """Build a stamp style from a prepared PIL image for a page rotation."""
+    from pyhanko import stamp
+    from pyhanko.pdf_utils import images
 
-        doc.save(output_path)
-    finally:
-        doc.close()
+    rotation = _normalize_page_rotation(page_rotation)
+    rotated_image = _rotate_stamp_image_for_page(image, rotation)
+    return stamp.TextStampStyle(
+        stamp_text="",
+        background=images.PdfImage(rotated_image),
+        background_opacity=1.0,
+        background_layout=create_stretch_layout(rotation, stretch_fill=stretch_fill),
+        border_width=0,
+    )
+
+
+def render_stamp_image(
+    appearance: SignatureAppearance,
+    input_path: Path | None = None,
+    signer_name: str | None = None,
+    organization: str | None = None,
+    template_override: str | None = None,
+) -> Image.Image | None:
+    """Render the visual stamp once as a PIL image without touching the PDF.
+
+    Handles templates, raw text/image stamps and QR stamps through the same
+    appearance rules as :func:`build_stamp_style`, so multi-page visual copies
+    match the signed appearance without re-rendering per page.
+    """
+    if not appearance.visible:
+        return None
+
+    style = build_stamp_style(
+        appearance,
+        input_path=input_path,
+        signer_name=signer_name,
+        organization=organization,
+        template_override=template_override,
+        page_rotation=0,
+    )
+    if style is None:
+        return None
+
+    background = getattr(style, "background", None)
+    background_image = getattr(background, "image", None) if background is not None else None
+    stamp_text = getattr(style, "stamp_text", "")
+    if not stamp_text and isinstance(background_image, Image.Image):
+        return background_image.copy()
+
+    raster = _rasterize_text_stamp_style(
+        style,
+        appearance.width_mm,
+        appearance.height_mm,
+        signer_name,
+    )
+    if raster is None:
+        return None
+    target_size = _stamp_pixel_dimensions(
+        appearance.width_mm,
+        appearance.height_mm,
+    )
+    if raster.size != target_size:
+        raster = raster.resize(target_size, Image.Resampling.LANCZOS)
+    if raster.mode == "RGBA":
+        background_image = Image.new("RGB", raster.size, "white")
+        background_image.paste(raster, mask=raster.split()[3])
+        return background_image
+    return raster.convert("RGB")
 
 
 def build_stamp_style(

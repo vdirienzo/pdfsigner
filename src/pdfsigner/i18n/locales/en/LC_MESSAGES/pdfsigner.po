@@ -918,3 +918,9 @@ msgstr "Signature"
 
 msgid "Verification skipped: dry-run mode"
 msgstr "Verification skipped: dry-run mode"
+
+msgid "One digital signature is applied; stamps on other pages are visual-only copies."
+msgstr "One digital signature is applied; stamps on other pages are visual-only copies."
+
+msgid "Multi-page signing notice"
+msgstr "Multi-page signing notice"

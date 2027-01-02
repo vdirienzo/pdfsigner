@@ -919,3 +919,9 @@ msgstr "Assinatura"
 
 msgid "Verification skipped: dry-run mode"
 msgstr "Verificação ignorada: modo simulação"
+
+msgid "One digital signature is applied; stamps on other pages are visual-only copies."
+msgstr "É aplicada uma única assinatura digital; os carimbos nas outras páginas são cópias apenas visuais."
+
+msgid "Multi-page signing notice"
+msgstr "Aviso de assinatura em várias páginas"

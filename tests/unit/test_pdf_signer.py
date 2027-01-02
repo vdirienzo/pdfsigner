@@ -586,29 +586,46 @@ class TestPDFSignerRobustness:
         assert "Signing failed" in result.error
 
     @pytest.mark.security
-    def test_sign_pdf_temp_file_cleanup_on_error_removes_temp_files(
-        self, mock_nss_handler, sample_pdf: Path, temp_dir: Path
+    def test_sign_pdf_no_temp_rewrite_is_created_when_signing_phase_fails(
+        self, mock_nss_handler, sample_pdf: Path, temp_dir: Path, monkeypatch
     ):
-        """Test temp files removed on any exception."""
+        """Signing passes the original PDF to execute_signing and creates no rewritten input."""
         signer = PDFSigner(mock_nss_handler)
 
-        temp_pdf_path = temp_dir / "temp_stamped.pdf"
-        temp_pdf_path.write_bytes(b"%PDF-1.4 temp")
+        captured: dict[str, object] = {}
 
-        # Mock preprocessing to return temp file
-        with (
-            patch.object(signer, "_prepare_signing_context") as mock_prepare,
-            patch.object(signer, "_preprocess_pdf_with_stamps") as mock_preprocess,
-            patch.object(signer, "_execute_signing") as mock_execute,
-        ):
-            mock_prepare.return_value = (MagicMock(), None, "Test", "Org", 0)
-            mock_preprocess.return_value = (temp_pdf_path, temp_pdf_path)
-            mock_execute.side_effect = Exception("Signing error")
+        def forbidden_preprocess(*args, **kwargs):
+            raise AssertionError("preprocess_pdf_with_stamps must not be called")
 
-            result = signer.sign_pdf(sample_pdf)
+        def fake_execute(pdf_to_sign, output_path, *args, **kwargs):
+            captured["pdf_to_sign"] = pdf_to_sign
+            raise Exception("Signing error")
+
+        monkeypatch.setattr(
+            signer,
+            "_prepare_signing_context",
+            lambda *a, **k: (
+                MagicMock(signing_cert=None),
+                None,
+                "Test",
+                "Org",
+                0,
+            ),
+        )
+        monkeypatch.setattr(
+            "pdfsigner.core.signer.signature_field.create_signature_field_with_stamps",
+            lambda *a, **k: MagicMock(field_spec=None, visual_stamps=[]),
+        )
+        monkeypatch.setattr(signer, "_preprocess_pdf_with_stamps", forbidden_preprocess)
+        monkeypatch.setattr(signer, "_execute_signing", fake_execute)
+        monkeypatch.setattr(signer, "_log_signing_success", lambda *a, **k: None)
+        monkeypatch.setattr(signer, "_log_signing_failure", lambda *a, **k: None)
+
+        result = signer.sign_pdf(sample_pdf)
 
         assert result.success is False
-        assert not temp_pdf_path.exists()  # Temp file should be cleaned up
+        assert captured["pdf_to_sign"] == sample_pdf
+        assert not list(temp_dir.glob(".*.tmp.*"))
 
     def test_sign_pdf_with_corrupted_xref_returns_error(self, mock_nss_handler, temp_dir: Path):
         """Test handle PDF with corrupted xref table."""
@@ -1499,6 +1516,7 @@ class TestPDFSignerAppearanceSettings:
 
         def fake_execute(*args, **kwargs):
             captured["execute_args"] = args
+            captured["execute_kwargs"] = kwargs
             Path(args[1]).write_bytes(b"%PDF-1.4 signed")
 
         monkeypatch.setattr(signer, "_execute_signing", fake_execute)
@@ -1525,12 +1543,14 @@ class TestPDFSignerAppearanceSettings:
         assert field_args[2] == "first"
         assert field_args[3] == 60  # template dimensions win over raw settings
         assert field_args[4] == 25
-        appearance = captured["preprocess_args"][4]
+        assert "preprocess_args" not in captured
+        appearance = captured["execute_args"][6]
         assert appearance.visible is True
         assert appearance.template == "corporate"
         assert appearance.page == "first"
         assert appearance.width_mm == 60
         assert appearance.height_mm == 25
+        assert captured["execute_args"][0] == sample_pdf
         assert captured["execute_args"][6] is appearance
 
     def test_sign_pdf_default_visible_false_signs_invisible_with_template_kept(
@@ -1550,7 +1570,8 @@ class TestPDFSignerAppearanceSettings:
         assert result.success is True, result.error
         field_args = captured["field_args"]
         assert field_args[1] is False
-        appearance = captured["preprocess_args"][4]
+        assert "preprocess_args" not in captured
+        appearance = captured["execute_args"][6]
         assert appearance.visible is False
         assert appearance.template == "corporate"
 

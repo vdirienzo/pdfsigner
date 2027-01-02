@@ -795,21 +795,26 @@ class PDFSigner:
                     password=password,
                 )
 
-                # Phase 3: Preprocess PDF with visual stamps if multi-page
-                pdf_to_sign, temp_pdf_path = self._preprocess_pdf_with_stamps(
-                    input_path,
-                    field_result.visual_stamps,
-                    template_override,
-                    signer_name,
-                    appearance,
-                    organization,
-                    password=password,
-                )
+                visual_stamps = getattr(field_result, "visual_stamps", None)
+                if (
+                    appearance.visible
+                    and isinstance(visual_stamps, (list, tuple))
+                    and visual_stamps
+                ):
+                    _append_warning(
+                        warnings,
+                        _(
+                            "One digital signature is applied; stamps on other pages "
+                            "are visual-only copies."
+                        ),
+                    )
 
-                # Phase 4: Execute signing into the sibling temp file
+                # Phase 3: Execute signing into the sibling temp file. Visual
+                # stamps on additional pages are applied incrementally on the
+                # same pyHanko writer inside execute_signing; no rewritten PDF.
                 try:
                     signed_field = self._execute_signing(
-                        pdf_to_sign,
+                        input_path,
                         temp_output,
                         input_path,
                         field_result,
@@ -828,9 +833,6 @@ class PDFSigner:
                 except Exception as exc:
                     self._record_signature_timestamp_failure(exc, timestamp_monitor, warnings)
                     raise
-                finally:
-                    if temp_pdf_path and temp_pdf_path.exists():
-                        temp_pdf_path.unlink()
                 if isinstance(signed_field, str) and signed_field:
                     resolved_field_name = signed_field
                 else:
