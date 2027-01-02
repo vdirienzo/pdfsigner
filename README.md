@@ -20,8 +20,9 @@
 
 PDFSigner is a cross-platform application for signing PDF documents with
 PKCS#11/NSS cryptographic tokens (SafeNet eToken, OpenSC, YubiKey, SoftHSM and
-others). It combines a focused desktop UI built with PySide6/Qt 6, a CLI and a
-FastAPI REST API on top of the same pyHanko-based signing core.
+others) or PKCS#12 (`.p12`/`.pfx`) certificate files. It combines a focused
+desktop UI built with PySide6/Qt 6, a CLI and a FastAPI REST API on top of the
+same pyHanko-based signing core.
 
 The desktop app ships as **Debian Linux** and **Apple Silicon macOS** bundles,
 with Windows x64 bundles produced by the Windows build workflow, plus source
@@ -44,21 +45,43 @@ primary actions on the right.
 
 ## Highlights
 
-- **Signing desk UI**: drag-and-drop document queue, token certificate card,
-  inline job panel with cancel/result and "Open folder", one PIN prompt per
-  signing operation, accessible focus rings and WCAG AA contrast.
+- **Signing desk UI**: drag-and-drop document queue, token or PKCS#12
+  certificate card, inline job panel with cancel/warnings/result and
+  "Open folder", PIN/password prompts, accessible focus rings and WCAG AA
+  contrast.
 - **PAdES B-LTA**: PAdES B-B/B-T/B-LT/B-LTA signatures, DSS embedding
   (OCSP/CRL), archive timestamps, visible/invisible signatures, custom stamp
   templates, live PDF page + stamp preview and manual placement preview.
-- **Validation**: batch validation, PAdES level detection, certificate
-  details, eIDAS/qualified information and PDF/CSV/JSON report export.
+- **Trusted validation**: explicit system/custom trust roots (import CA or
+  trust self-signed certificates in Preferences), offline DSS validation with
+  optional network revocation, historical point-in-time validation with a
+  trusted timestamp, separate DocTimeStamp validation, differentiates valid &
+  trusted / intact but untrusted / revoked / expired / invalid, and reports
+  anchor, fingerprint, revocation source and document timestamps.
+- **PKCS#12 certificates**: import `.p12`/`.pfx` files from the certificate
+  card, unlock with a password prompt, sign without NSS/PIN and use the file's
+  certificate chain for LTV; secrets stay in memory only.
+- **Encrypted PDFs**: sign password-protected PDFs after a password preflight
+  (before options/preview), respecting owner/user permissions and preserving
+  encryption, passwords, permissions and existing signatures incrementally.
+- **Existing signature fields**: sign AcroForm `/Sig` fields without adding
+  another field, preserving existing appearances or applying a stamp template,
+  respecting `/Rect`, rotation, seed values and DocMDP/FieldMDP locks.
+- **Collision-safe output**: never silently overwrites `_signed.pdf`; uses
+  unique names (`file_signed (2).pdf`), atomic temp+replace commits and a
+  Save copy / Replace / Cancel conflict dialog (CLI `--overwrite`, setting
+  `output_overwrite`).
+- **Validation reports**: batch validation, PAdES level detection,
+  certificate details, trust status, eIDAS/qualified information and
+  PDF/CSV/JSON report export.
 - **Preferences**: searchable settings, dependency-aware controls, dirty
   tracking with confirmation, restore-defaults per page and live theme preview.
 - **Compliance workflows**: HIPAA healthcare mode (AES-256 encryption, audit
   trails with HMAC integrity, sessions, emergency access), eIDAS trusted
   lists/seals, Argentina Ley 25.506 support, NIST/SOC 2 evidence helpers.
-- **Automation**: full CLI for signing, validation, encryption, PII/PHI
-  scanning and redaction; REST API with JWT/API-key auth and background jobs.
+- **Automation**: full CLI for signing (including `--field` and `--overwrite`),
+  validation, encryption, PII/PHI scanning and redaction; REST API with
+  JWT/API-key auth and background jobs.
 
 ## Quick start
 
@@ -122,14 +145,20 @@ architecture, threading and packaging notes.
 ### Signing a document
 
 1. Add PDFs with **+ Add PDFs…**, `Ctrl+O`, or drag and drop them onto the window.
-2. Press `F5` (or **Refresh**) and enter the token PIN to load certificates.
-   The signing rail shows the certificate, issuer, serial and expiry.
+2. Load a certificate: press `F5` and enter the token PIN, or click **Import
+   .p12…** on the certificate card and unlock the `.p12`/`.pfx` file. The
+   signing rail shows the certificate, issuer, serial, source and expiry.
+   Encrypted PDFs prompt for their password before options/preview.
 3. Click **Sign PDFs** to choose stamp style, page, position (or custom placement
-   in the interactive preview) and optional reason/location/contact metadata.
-4. Enter the PIN once. Progress, cancellation and per-file results appear
-   inline; **Open folder** takes you to the signed copies.
-5. Use **Validate Signatures** to check existing signatures, inspect each
-   certificate and export a PDF/CSV/JSON report.
+   in the interactive preview), an existing `/Sig` field, appearance handling
+   and optional reason/location/contact metadata.
+4. Enter the PIN or certificate password. If the destination `_signed.pdf`
+   already exists, choose **Save copy**, **Replace** or **Cancel**. Progress,
+   cancellation, non-fatal warnings and per-file results appear inline;
+   **Open folder** takes you to the signed copies.
+5. Use **Validate Signatures** to check existing signatures, trust anchors,
+   revocation, timestamps and PAdES level, inspect each certificate and export
+   a PDF/CSV/JSON report. Configure trusted roots in **Preferences → Security**.
 
 ### Keyboard shortcuts
 
@@ -299,6 +328,10 @@ uv run pdfsigner sign document.pdf --visible --page last --qr-code
 uv run pdfsigner sign ./documents -r --reason "Approved for release" \
   --location "New York, NY" --contact "signer@company.com"
 
+# Sign an existing AcroForm signature field / overwrite an existing output
+uv run pdfsigner sign form.pdf --field Signature1
+uv run pdfsigner sign signed.pdf --overwrite
+
 # Validate existing signatures
 uv run pdfsigner validate document_signed.pdf
 
@@ -318,8 +351,11 @@ uv run pdfsigner redact document.pdf --output redacted.pdf
 ```
 
 Common `sign` options: `--visible`, `--page last|first|N`, `--qr-code`,
-`--cert N`, `--reason`, `--location`, `--contact`, `-r/--recursive`,
-`--scan-phi`, `--yes`. Add `--dry-run` before the subcommand to simulate.
+`--cert N`, `--field NAME`, `--overwrite`, `--reason`, `--location`,
+`--contact`, `-r/--recursive`, `--scan-phi`, `--yes`. Add `--dry-run` before
+the subcommand to simulate. Encrypted PDFs prompt for their password via
+`getpass` (never argv); non-fatal warnings (for example LTV skipped on an
+encrypted PDF or an incomplete PKCS#12 chain) are printed with the results.
 
 ## REST API
 
@@ -357,12 +393,20 @@ default_visible = true
 default_page = "last"
 signature_template = "default"
 output_suffix = "_signed"
+output_overwrite = false
 
 # PAdES B-LT / B-LTA
 ltv_enabled = true
 ltv_fail_open = true
 archive_ts_enabled = false
 archive_ts_auto = false
+
+# Validation trust (offline DSS by default; network opt-in)
+validation_use_system_trust_store = true
+validation_allow_network = false
+validation_revocation_mode = "soft-fail"  # soft-fail | hard-fail | require
+validation_network_timeout = 10
+validation_custom_ca_dir = ""  # empty = ~/.config/pdfsigner/trusted_cas
 
 # Healthcare / HIPAA
 healthcare_mode = false
@@ -383,7 +427,15 @@ and [`docs/argentina/NORMATIVA-ARG.md`](docs/argentina/NORMATIVA-ARG.md).
 
 ## Supported standards and platforms
 
-- **PAdES**: B-B, B-T, B-LT (DSS) and B-LTA (archive timestamp).
+- **PAdES**: B-B, B-T, B-LT (DSS) and B-LTA (archive timestamp), with offline
+  validation, historical point-in-time validation and DocTimeStamps.
+- **Trust management**: system/custom roots, trusted self-signed certificates,
+  OCSP/CRL/DSS revocation checking (`soft-fail`/`hard-fail`/`require`).
+- **Credentials**: PKCS#11/NSS hardware tokens and PKCS#12 `.p12`/`.pfx`
+  software certificates.
+- **PDFs**: encrypted/password-protected PDFs (permissions respected, encryption
+  preserved), existing AcroForm `/Sig` fields (appearance/seed constraints),
+  incremental multi-signature.
 - **eIDAS**: EU Trusted Lists, qualified validation, electronic seals.
 - **Healthcare (HIPAA)**: encryption, HMAC audit integrity, sessions, RBAC,
   emergency access.
@@ -405,8 +457,9 @@ GUI (PySide6)        CLI (argparse)        REST API (FastAPI)
 
 | Area | Key modules |
 |------|-------------|
-| Signing | `core/signer/pdf_signer.py`, `dss_manager.py`, `archive_ts_manager.py` |
-| Validation | `core/validator/pdf_validator.py`, `core/eidas/*` |
+| Signing | `core/signer/pdf_signer.py`, `signature_fields.py`, `output_paths.py`, `dss_manager.py`, `archive_ts_manager.py` |
+| Credentials | `core/certificate/pkcs12_certificate.py`, `core/pdf_security.py`, `core/token/*` |
+| Validation | `core/validator/pdf_validator.py`, `validation_context.py`, `core/certificate/trust_store.py`, `core/eidas/*` |
 | Encryption | `core/encryption/*` |
 | Audit / compliance | `core/audit/*`, `core/compliance/*`, `core/security/*` |
 | Users / auth | `core/users/*`, `core/auth/*`, `api/routes/*` |
@@ -415,6 +468,10 @@ GUI (PySide6)        CLI (argparse)        REST API (FastAPI)
 
 Signing runs in six phases: prepare → signature fields → visual stamps →
 cryptographic signature (pyHanko) → DSS (OCSP/CRL) → archive timestamp.
+Encrypted PDFs are signed incrementally preserving `/Encrypt` and permissions
+(LTV/archive timestamp are skipped with an explicit warning). Existing `/Sig`
+fields are filled with `existing_fields_only=True` and never replaced by a new
+field; output is written to a sibling temp file and committed atomically.
 
 ## Development and tests
 
@@ -437,9 +494,11 @@ uv run ruff check src/pdfsigner/gui tests/unit/gui
 uv run mypy --follow-imports=skip src/pdfsigner/gui
 ```
 
-The GUI test suite covers 698 tests including theme token contrast, SVG icon
-rendering, combo popup sizing, accessibility, lazy i18n, real startup smoke and
-golden screenshots. Refresh README screenshots with:
+The GUI test suite covers 800+ tests including trust status dialogs, PKCS#12
+and PDF password flows, existing-field selection, conflict handling, theme
+token contrast, SVG icon rendering, combo popup sizing, accessibility, lazy
+i18n, real startup smoke and golden screenshots. Refresh README screenshots
+with:
 
 ```bash
 QT_QPA_PLATFORM=offscreen uv run python scripts/capture_gui_screens.py --out /tmp/pdfsigner-screens
@@ -481,6 +540,9 @@ QT_QPA_PLATFORM=offscreen uv run python scripts/capture_gui_screens.py --out /tm
 | Windows SmartScreen warning | Unsigned build: **More info → Run anyway**; sign binaries with `signtool.exe` for distribution |
 | Windows NSS setup fails | Install NSS tools (Mozilla/NSS or nss-win) and set `PDFSIGNER_CERTUTIL_PATH` if needed; do not use `C:\Windows\System32\certutil.exe` |
 | Windows CLI prints nothing | Use `PDFSignerCLI.exe` or `pdfsigner.cmd`; `PDFSigner.exe` is the windowed GUI |
+| Signature shows "Intact, untrusted signer" | The CMS is intact but the certificate chain is not trusted. Import the issuing CA or use **Trust self-signed…** in Preferences → Security, or enable network revocation/AIA fetching if appropriate |
+| Encrypted PDF asks for password / validation says encrypted | PDFSigner prompts before options/preview and signs encrypted PDFs incrementally preserving `/Encrypt`; validation of encrypted PDFs requires a password-aware flow (returns an explicit encrypted-PDF error instead of reporting unsigned) |
+| `_signed.pdf` already exists | Default is not to overwrite: choose **Save copy** (creates `file_signed (2).pdf`), **Replace**, or use `--overwrite` / `output_overwrite = true` |
 
 ## Documentation
 
