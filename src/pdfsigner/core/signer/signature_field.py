@@ -20,6 +20,7 @@ from pdfsigner.core.pdf_analyzer.position_finder import (
 )
 from pdfsigner.core.pdf_security import authenticate_reader
 from pdfsigner.core.signer.signature_fields import next_free_signature_field_name
+from pdfsigner.exceptions import SigningError
 
 
 @dataclass
@@ -261,5 +262,78 @@ def create_signature_field_with_stamps(
                         height=position.height,
                     )
                 )
+
+    return SignatureFieldResult(field_spec=field_spec, visual_stamps=visual_stamps)
+
+
+def create_signature_field_with_placement(
+    pdf_path: Path,
+    placement,
+    *,
+    visible: bool,
+    page_setting: int | str,
+    width_mm: float,
+    height_mm: float,
+    position_preference: PositionPreference,
+    custom_position: CustomPosition | None = None,
+    password: str | None = None,
+) -> SignatureFieldResult:
+    """Create a signature field at an explicit reviewed placement.
+
+    The reviewed ``placement.rect`` (PDF user space) and ``page_index`` are
+    used exactly as provided; no position recomputation happens for the primary
+    signature field. Additional pages selected by ``page_setting`` still get
+    visual-only stamps positioned by the free-space finder, excluding the
+    primary placement page.
+    """
+    from pdfsigner.core.signer.signing_plan import Placement
+
+    if not isinstance(placement, Placement):
+        raise TypeError("placement must be a Placement instance")
+
+    with Path(pdf_path).open("rb") as stream:
+        reader = PdfFileReader(stream, strict=False)
+        authenticate_reader(reader, password)
+        field_name = next_free_signature_field_name(reader)
+
+    with ContentAnalyzer(pdf_path, password=password) as analyzer:
+        total_pages = analyzer.page_count
+        if placement.page_index < 0 or placement.page_index >= total_pages:
+            raise SigningError(
+                f"Placement page index {placement.page_index} is out of range "
+                f"for a {total_pages}-page PDF"
+            )
+
+        field_spec = SigFieldSpec(
+            sig_field_name=field_name,
+            on_page=placement.page_index,
+            box=placement.rect,
+        )
+        visual_stamps: list[StampPosition] = []
+        if visible:
+            pages_to_sign = get_pages_to_sign(total_pages, page_setting)
+            if len(pages_to_sign) > 1:
+                finder = PositionFinder(analyzer)
+                sig_width = mm_to_points(width_mm)
+                sig_height = mm_to_points(height_mm)
+                for page_num in pages_to_sign:
+                    if page_num == placement.page_index:
+                        continue
+                    position = finder.find_position(
+                        page_num,
+                        sig_width,
+                        sig_height,
+                        position_preference,
+                        custom_position=custom_position,
+                    )
+                    visual_stamps.append(
+                        StampPosition(
+                            page=page_num,
+                            x=position.x,
+                            y=position.y,
+                            width=position.width,
+                            height=position.height,
+                        )
+                    )
 
     return SignatureFieldResult(field_spec=field_spec, visual_stamps=visual_stamps)

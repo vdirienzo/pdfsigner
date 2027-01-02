@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 from pyhanko.pdf_utils.reader import PdfFileReader
@@ -68,6 +68,9 @@ from pdfsigner.exceptions import (
     TimestampError,
 )
 from pdfsigner.i18n import _
+
+if TYPE_CHECKING:
+    from pdfsigner.core.signer.signing_plan import Placement
 
 _ORIGINAL_VERIFY_SIGNED_OUTPUT = verify_signed_output
 
@@ -676,6 +679,8 @@ class PDFSigner:
         add_archive_ts: bool | None = None,
         archive_ts_tsa_urls: list[str] | None = None,
         output_dir: Path | None = None,
+        placement: "Placement | None" = None,
+        output_suffix: str | None = None,
     ) -> SigningResult:
         """Signs a PDF with PAdES-LTV. Main public API."""
         input_path = Path(input_path)
@@ -720,9 +725,11 @@ class PDFSigner:
                 self._validate_existing_signature_field(input_path, field_name, password)
 
             if final_path is None:
-                suffix = getattr(settings, "output_suffix", "_signed")
-                if not isinstance(suffix, str) or not suffix:
-                    suffix = "_signed"
+                suffix = output_suffix if isinstance(output_suffix, str) and output_suffix else None
+                if suffix is None:
+                    suffix = getattr(settings, "output_suffix", "_signed")
+                    if not isinstance(suffix, str) or not suffix:
+                        suffix = "_signed"
                 final_path = reserve_output_path(
                     input_path,
                     suffix,
@@ -796,6 +803,7 @@ class PDFSigner:
             else:
                 # Phase 2: Create signature fields
                 from pdfsigner.core.signer.signature_field import (
+                    create_signature_field_with_placement,
                     create_signature_field_with_stamps,
                 )
 
@@ -803,17 +811,34 @@ class PDFSigner:
                 custom_position = (
                     raw_custom_position if isinstance(raw_custom_position, CustomPosition) else None
                 )
-                field_result = create_signature_field_with_stamps(
-                    input_path,
-                    appearance.visible,
-                    appearance.page,
-                    appearance.width_mm,
-                    appearance.height_mm,
-                    appearance.position_preference,
-                    existing_signature_count=existing_sig_count,
-                    custom_position=custom_position,
-                    password=password,
-                )
+                if placement is not None:
+                    from pdfsigner.core.signer.signing_plan import Placement
+
+                    if not isinstance(placement, Placement):
+                        raise ValueError("placement must be a Placement instance")
+                    field_result = create_signature_field_with_placement(
+                        input_path,
+                        placement,
+                        visible=appearance.visible,
+                        page_setting=appearance.page,
+                        width_mm=appearance.width_mm,
+                        height_mm=appearance.height_mm,
+                        position_preference=appearance.position_preference,
+                        custom_position=custom_position,
+                        password=password,
+                    )
+                else:
+                    field_result = create_signature_field_with_stamps(
+                        input_path,
+                        appearance.visible,
+                        appearance.page,
+                        appearance.width_mm,
+                        appearance.height_mm,
+                        appearance.position_preference,
+                        existing_signature_count=existing_sig_count,
+                        custom_position=custom_position,
+                        password=password,
+                    )
 
                 # Phase 3: Execute signing into the sibling temp file. Visual
                 # stamps on additional pages are applied incrementally on the

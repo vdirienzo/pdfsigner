@@ -1379,3 +1379,132 @@ msgstr "More info:"
 
 msgid "Repository and issue tracker"
 msgstr "Repository and issue tracker"
+# Batch signing plan and label anchoring
+msgid "Blocked"
+msgstr "Blocked"
+
+msgid "Could not determine signature placement: {}"
+msgstr "Could not determine signature placement: {}"
+
+msgid "Could not resolve output path: {}"
+msgstr "Could not resolve output path: {}"
+
+msgid "Creating a new field although the PDF has existing fields"
+msgstr "Creating a new field although the PDF has existing fields"
+
+msgid "Field '{}' has invalid widget geometry: {}"
+msgstr "Field '{}' has invalid widget geometry: {}"
+
+msgid "Field '{}' has no attached widget geometry"
+msgstr "Field '{}' has no attached widget geometry"
+
+msgid "Field '{}' has no usable widget geometry"
+msgstr "Field '{}' has no usable widget geometry"
+
+msgid "Field '{}' has seed value constraints (/SV) that require explicit handling"
+msgstr "Field '{}' has seed value constraints (/SV) that require explicit handling"
+
+msgid "Field '{}': {}"
+msgstr "Field '{}': {}"
+
+msgid "Field name override ignored because target is 'new'"
+msgstr "Field name override ignored because target is 'new'"
+
+msgid "File changed since the signing plan was created"
+msgstr "File changed since the signing plan was created"
+
+msgid "File no longer exists"
+msgstr "File no longer exists"
+
+msgid "File not found: {}"
+msgstr "File not found: {}"
+
+msgid "Incorrect PDF password"
+msgstr "Incorrect PDF password"
+
+msgid "Manual placement cannot be combined with target 'field'; existing fields keep their geometry"
+msgstr "Manual placement cannot be combined with target 'field'; existing fields keep their geometry"
+
+msgid "Manual placement ignored for invisible signature"
+msgstr "Manual placement ignored for invisible signature"
+
+msgid "Multiple usable signature fields available: {}"
+msgstr "Multiple usable signature fields available: {}"
+
+msgid "Multiple usable signature fields require a choice"
+msgstr "Multiple usable signature fields require a choice"
+
+msgid "No free space found; using fallback placement which may overlap content"
+msgstr "No free space found; using fallback placement which may overlap content"
+
+msgid "No text layer detected (image-only or scanned PDF); using free-space placement with low confidence (no OCR)"
+msgstr "No text layer detected (image-only or scanned PDF); using free-space placement with low confidence (no OCR)"
+
+msgid "No usable signature fields are available"
+msgstr "No usable signature fields are available"
+
+msgid "PDF could not be read for placement validation: {}"
+msgstr "PDF could not be read for placement validation: {}"
+
+msgid "PDF could not be read for target revalidation: {}"
+msgstr "PDF could not be read for target revalidation: {}"
+
+msgid "PDF is unreadable or corrupt: {}"
+msgstr "PDF is unreadable or corrupt: {}"
+
+msgid "PDF permissions do not allow creating a new signature field; use the owner password"
+msgstr "PDF permissions do not allow creating a new signature field; use the owner password"
+
+msgid "PDF permissions do not allow filling an existing signature field; use the owner password"
+msgstr "PDF permissions do not allow filling an existing signature field; use the owner password"
+
+msgid "Path is not a regular file: {}"
+msgstr "Path is not a regular file: {}"
+
+msgid "Placement may overlap existing page content"
+msgstr "Placement may overlap existing page content"
+
+msgid "Placement page index {} is out of range ({} pages)"
+msgstr "Placement page index {} is out of range ({} pages)"
+
+msgid "Placement rectangle is outside the page bounds"
+msgstr "Placement rectangle is outside the page bounds"
+
+msgid "Resolved placement is invalid: {}"
+msgstr "Resolved placement is invalid: {}"
+
+msgid "Signature field '{}' is no longer available"
+msgstr "Signature field '{}' is no longer available"
+
+msgid "Signature field '{}' not found in PDF"
+msgstr "Signature field '{}' not found in PDF"
+
+msgid "Signature label found but no room nearby; using free-space placement"
+msgstr "Signature label found but no room nearby; using free-space placement"
+
+msgid "Signature label not found; using free-space placement"
+msgstr "Signature label not found; using free-space placement"
+
+msgid "Signing plan entry has no field name"
+msgstr "Signing plan entry has no field name"
+
+msgid "Signing target is blocked"
+msgstr "Signing target is blocked"
+
+msgid "Skipped"
+msgstr "Skipped"
+
+msgid "Unknown signing plan target"
+msgstr "Unknown signing plan target"
+
+msgid "Unsupported PDF encryption: {}"
+msgstr "Unsupported PDF encryption: {}"
+
+msgid "Visible new signature target has no placement"
+msgstr "Visible new signature target has no placement"
+
+msgid "invalid PDF structure"
+msgstr "invalid PDF structure"
+
+msgid "unsupported security handler"
+msgstr "unsupported security handler"
