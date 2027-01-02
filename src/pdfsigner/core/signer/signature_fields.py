@@ -46,6 +46,15 @@ class SignatureFieldInfo:
     seed_locked_document: bool = False
     rejection_reason: str | None = None
 
+    @property
+    def has_seed(self) -> bool:
+        """True when the field carries a ``/SV`` seed value dictionary.
+
+        Stored as a non-dataclass attribute so the public frozen field list
+        remains unchanged while signing plans can block any seed constraints.
+        """
+        return bool(getattr(self, "_has_seed", False))
+
 
 @dataclass(frozen=True)
 class _PageInfo:
@@ -387,10 +396,13 @@ def _build_field_info(
     doc_blocked: bool,
     field_mdps: list[FieldMDPSpec],
 ) -> SignatureFieldInfo:
+    # pyHanko field names can be PDF string subclasses tied to a decrypted
+    # document object; expose a plain ``str`` in the public plan/field info.
+    plain_name = str(name)
     field = _resolve_object(field_ref)
     if not isinstance(field, dict):
         return SignatureFieldInfo(
-            name=name,
+            name=plain_name,
             rejection_reason="Field is not signable: /Sig field is not a dictionary",
         )
 
@@ -421,7 +433,7 @@ def _build_field_info(
         seed_digests,
         seed_requires_timestamp,
         seed_locked_document,
-        _seed_spec,
+        seed_spec,
         seed_error,
     ) = _parse_seed(field)
     if seed_error:
@@ -435,11 +447,11 @@ def _build_field_info(
     if not is_locked:
         for spec in field_mdps:
             try:
-                if spec.is_locked(name):
+                if spec.is_locked(plain_name):
                     is_locked = True
                     break
             except Exception as exc:
-                logger.debug(f"Could not evaluate field lock for {name}: {exc}")
+                logger.debug(f"Could not evaluate field lock for {plain_name}: {exc}")
                 continue
 
     annot: dict | None = None
@@ -505,8 +517,8 @@ def _build_field_info(
     if is_locked:
         reasons.append("Field is locked by a previous signature")
 
-    return SignatureFieldInfo(
-        name=name,
+    info = SignatureFieldInfo(
+        name=plain_name,
         title=title,
         page_index=page_index,
         rect=rect,
@@ -520,6 +532,27 @@ def _build_field_info(
         seed_locked_document=seed_locked_document,
         rejection_reason="; ".join(reasons) if reasons else None,
     )
+    object.__setattr__(info, "_has_seed", seed_spec is not None or seed_error is not None)
+    return info
+
+
+def field_has_seed_constraints(info: SignatureFieldInfo) -> bool:
+    """Return True when a signature field carries seed value constraints.
+
+    Such fields require explicit constraint resolution (subfilter, digest,
+    timestamp, lock) and are never auto-selected by a signing plan; signing
+    them directly still goes through the seed validation in the pipeline.
+    """
+    if (
+        getattr(info, "has_seed", False)
+        or info.seed_subfilters
+        or info.seed_digests
+        or info.seed_requires_timestamp
+        or info.seed_locked_document
+    ):
+        return True
+    reason = (info.rejection_reason or "").lower()
+    return "seed value" in reason
 
 
 def list_signature_fields(
