@@ -6,6 +6,7 @@ and reused independently from the presentation layer.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 
@@ -84,6 +85,16 @@ def coerce_named_preference(position_id: str | None) -> PositionPreference:
     return preference
 
 
+def _positive_dimension_or(value: object, fallback: float) -> float:
+    try:
+        numeric = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return float(fallback)
+    if not math.isfinite(numeric) or numeric <= 0:
+        return float(fallback)
+    return numeric
+
+
 def resolve_template_dimensions(
     template_id: str,
     fallback_width: float,
@@ -156,8 +167,8 @@ def build_signature_appearance(
         )
         if properties is not None:
             template_width, template_height, template_has_qr = properties
-            resolved_width = template_width
-            resolved_height = template_height
+            resolved_width = _positive_dimension_or(width_mm, template_width)
+            resolved_height = _positive_dimension_or(height_mm, template_height)
             resolved_qr = True if template_has_qr else bool(default_appearance.qr_enabled)
             resolved_image = None
         else:

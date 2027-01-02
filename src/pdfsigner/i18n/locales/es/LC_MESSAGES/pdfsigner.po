@@ -888,3 +888,6 @@ msgstr "Sin plantilla seleccionada: un sello de texto visible usa la configuraci
 
 msgid "Master switch for visible signatures. When disabled, the selected stamp style is not rendered."
 msgstr "Interruptor principal para firmas visibles. Si está desactivado, no se renderiza el estilo de sello seleccionado."
+
+msgid "The selected template controls the stamp layout, size and image. Enable the QR code option to overlay a QR code."
+msgstr "La plantilla seleccionada controla el diseño, tamaño e imagen del sello. Activa la opción de código QR para superponer uno."

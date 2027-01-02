@@ -582,11 +582,12 @@ class PDFSigner:
             logger.info(f"PDF signed successfully: {target_path.name}")
 
             try:
-                resolved_template = (
-                    template_override
-                    if template_override is not None
-                    else getattr(appearance, "template", "")
-                )
+                if not getattr(appearance, "visible", False):
+                    resolved_template = ""
+                elif template_override is not None:
+                    resolved_template = template_override
+                else:
+                    resolved_template = getattr(appearance, "template", "")
                 self._log_signing_success(
                     signer,
                     signer_name,

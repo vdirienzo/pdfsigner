@@ -95,6 +95,17 @@ class TestAppearanceFromSettings:
         assert appearance.qr_enabled is False
         assert appearance.qr_position == "right"
 
+    def test_explicit_image_path_is_ignored_when_template_is_selected(self, tmp_path: Path):
+        image = tmp_path / "override.png"
+        image.write_bytes(b"png")
+        appearance = appearance_from_settings(
+            _settings(default_visible=True, signature_template="corporate"),
+            image_path=image,
+        )
+
+        assert appearance.template == "corporate"
+        assert appearance.image_path is None
+
     def test_template_with_qr_keeps_qr_even_when_raw_setting_disabled(self):
         appearance = appearance_from_settings(
             _settings(default_visible=True, signature_template="with_qr", qr_enabled=False)
@@ -383,3 +394,70 @@ class TestAPISigningAppearance:
         assert explicit.visible is False
         assert explicit.page == "2"
         assert explicit.template == "corporate"
+
+def test_preprocess_raw_text_stamp_renders_raw_appearance_without_default_template(
+    tmp_path: Path, monkeypatch
+):
+    import fitz
+
+    from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
+    from pdfsigner.core.signer.signature_field import create_signature_field_with_stamps
+    from pdfsigner.core.signer.signing_pipeline import preprocess_pdf_with_stamps
+
+    pdf = tmp_path / "two_pages.pdf"
+    doc = fitz.open()
+    try:
+        for index in range(2):
+            page = doc.new_page(width=400, height=600)
+            page.insert_text((30, 40), f"Page {index + 1}", fontsize=12)
+        doc.save(pdf)
+    finally:
+        doc.close()
+
+    def fail_template_render(*args, **kwargs):
+        raise AssertionError("text-stamp appearance must not render a template")
+
+    monkeypatch.setattr(
+        "pdfsigner.core.signer.signing_pipeline.render_template_stamp",
+        fail_template_render,
+    )
+    appearance = SignatureAppearance(
+        visible=True,
+        template="",
+        page="all",
+        width_mm=60,
+        height_mm=12,
+        show_name=False,
+        show_date=False,
+    )
+    field_result = create_signature_field_with_stamps(
+        pdf,
+        True,
+        "all",
+        60,
+        12,
+        PositionPreference.AUTO,
+    )
+    assert len(field_result.visual_stamps) == 1
+
+    stamped_pdf, temp_pdf = preprocess_pdf_with_stamps(
+        pdf,
+        field_result.visual_stamps,
+        None,
+        "Test Signer",
+        appearance,
+        "Test Org",
+    )
+
+    assert temp_pdf == stamped_pdf
+    assert stamped_pdf != pdf
+    try:
+        with fitz.open(stamped_pdf) as stamped:
+            infos = stamped[1].get_image_info()
+            assert infos
+            bbox = infos[0]["bbox"]
+            assert bbox[2] - bbox[0] == pytest.approx(60 * 72 / 25.4, abs=3.0)
+            assert bbox[3] - bbox[1] == pytest.approx(12 * 72 / 25.4, abs=3.0)
+    finally:
+        stamped_pdf.unlink(missing_ok=True)
+

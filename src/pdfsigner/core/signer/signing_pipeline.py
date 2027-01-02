@@ -54,6 +54,7 @@ from pdfsigner.core.signer.signature_fields import (
 from pdfsigner.core.signer.stamp_builder import (
     add_visual_stamps_to_pdf,
     build_stamp_style,
+    render_raw_stamp,
     render_template_stamp,
 )
 from pdfsigner.exceptions import PDFCorruptedError, SigningError
@@ -103,15 +104,21 @@ def preprocess_pdf_with_stamps(
         template_name = template_override
     else:
         template_name = getattr(appearance, "template", "") or ""
-    if not isinstance(template_name, str) or not template_name:
-        template_name = "default"
-    stamp_image_path = render_template_stamp(
-        template_name,
-        signer_name,
-        input_path,
-        appearance,
-        organization=organization,
-    )
+    if isinstance(template_name, str) and template_name:
+        stamp_image_path = render_template_stamp(
+            template_name,
+            signer_name,
+            input_path,
+            appearance,
+            organization=organization,
+        )
+    else:
+        stamp_image_path = render_raw_stamp(
+            appearance,
+            input_path=input_path,
+            signer_name=signer_name,
+            organization=organization,
+        )
 
     if not stamp_image_path:
         return input_path, None

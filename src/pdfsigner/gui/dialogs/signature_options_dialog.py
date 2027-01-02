@@ -127,7 +127,6 @@ class SignatureOptionsDialog(QDialog):
                 else PositionPreference.AUTO.value
             )
 
-        self.default_template = getattr(resolved_default, "template", "") or ""
         self._initial_template_choice = self._initial_template_choice_for(resolved_default)
         self._template_choices = get_template_choices()
 

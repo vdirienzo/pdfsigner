@@ -153,9 +153,10 @@ def appearance_from_settings(
     """Resolve a ``SignatureAppearance`` from settings and explicit overrides.
 
     ``default_visible`` is the master visibility switch. When a template is
-    selected it owns layout, dimensions, image and its own QR layer; a raw
-    ``qr_enabled`` preference overlays templates that do not include a QR
-    layer. Explicit keyword overrides always take precedence.
+    selected it owns layout, dimensions and image; its own QR layer is kept
+    and a raw ``qr_enabled`` preference overlays templates without one.
+    Explicit size/position/page/visibility/QR overrides take precedence, while
+    an explicit ``image_path`` only applies to template-less text stamps.
     """
     from pdfsigner.core.signer.pdf_signer import SignatureAppearance
 
@@ -210,7 +211,10 @@ def appearance_from_settings(
             if template_has_qr
             else (qr_override if qr_override is not None else settings_qr)
         )
-        resolved_image = explicit_image if image_override_provided else None
+        # A selected template owns its image/layout; raw image settings only
+        # apply to template-less text stamps (an explicit image_path override is
+        # likewise ignored while a template is active).
+        resolved_image = None
     else:
         resolved_width = (
             explicit_width if explicit_width is not None else settings_width

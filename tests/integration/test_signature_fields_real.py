@@ -80,10 +80,6 @@ def _patch_settings(monkeypatch):
         "pdfsigner.core.signer.pdf_signer.get_settings",
         lambda: settings,
     )
-    monkeypatch.setattr(
-        "pdfsigner.core.signer.stamp_builder.get_settings",
-        lambda: settings,
-    )
     monkeypatch.setattr(PDFSigner, "_log_signing_success", lambda self, *a, **k: None)
     monkeypatch.setattr(PDFSigner, "_log_signing_failure", lambda self, *a, **k: None)
     return settings

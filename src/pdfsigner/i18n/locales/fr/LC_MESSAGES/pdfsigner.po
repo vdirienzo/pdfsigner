@@ -740,3 +740,6 @@ msgstr "Aucun modèle sélectionné : un tampon texte visible utilise les param�
 
 msgid "Master switch for visible signatures. When disabled, the selected stamp style is not rendered."
 msgstr "Interrupteur principal pour les signatures visibles. Lorsqu'il est désactivé, le style de tampon sélectionné n'est pas rendu."
+
+msgid "The selected template controls the stamp layout, size and image. Enable the QR code option to overlay a QR code."
+msgstr "Le modèle sélectionné contrôle la mise en page, la taille et l'image du tampon. Activez l'option de code QR pour en superposer un."

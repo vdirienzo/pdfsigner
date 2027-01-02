@@ -739,3 +739,6 @@ msgstr "No template selected: a visible text stamp uses the width, height, image
 
 msgid "Master switch for visible signatures. When disabled, the selected stamp style is not rendered."
 msgstr "Master switch for visible signatures. When disabled, the selected stamp style is not rendered."
+
+msgid "The selected template controls the stamp layout, size and image. Enable the QR code option to overlay a QR code."
+msgstr "The selected template controls the stamp layout, size and image. Enable the QR code option to overlay a QR code."

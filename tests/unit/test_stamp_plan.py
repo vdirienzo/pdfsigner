@@ -118,3 +118,150 @@ class TestBuildStampStyleWithTemplate:
             )
             is None
         )
+
+
+class TestTemplateQRCodeOverlay:
+    """QR overlay behavior for template stamps."""
+
+    def _doc(self, tmp_path):
+        from pathlib import Path
+
+        path = Path(tmp_path) / "source.pdf"
+        path.write_bytes(b"%PDF-1.4\n%%EOF\n")
+        return path
+
+    def test_template_without_qr_gets_enabled_qr_overlay_at_selected_side(self, tmp_path):
+        from PIL import ImageChops
+
+        pdf = self._doc(tmp_path)
+        base = render_template_stamp_image(
+            "minimal",
+            "Test Signer",
+            None,
+            SignatureAppearance(visible=True, qr_enabled=False),
+        )
+        left = render_template_stamp_image(
+            "minimal",
+            "Test Signer",
+            pdf,
+            SignatureAppearance(visible=True, qr_enabled=True, qr_position="left"),
+        )
+        right = render_template_stamp_image(
+            "minimal",
+            "Test Signer",
+            pdf,
+            SignatureAppearance(visible=True, qr_enabled=True, qr_position="right"),
+        )
+
+        assert base is not None and left is not None and right is not None
+        width = base.width
+        left_bbox = ImageChops.difference(base.convert("RGB"), left.convert("RGB")).getbbox()
+        right_bbox = ImageChops.difference(base.convert("RGB"), right.convert("RGB")).getbbox()
+        assert left_bbox is not None and right_bbox is not None
+        assert left_bbox[2] <= width // 2
+        assert right_bbox[0] >= width // 2
+        assert left_bbox != right_bbox
+
+    def test_template_with_qr_layer_is_not_overlaid_twice(self, tmp_path, monkeypatch):
+        from PIL import Image
+
+        from pdfsigner.core.stamp import qr_generator
+
+        pdf = self._doc(tmp_path)
+        calls: list[object] = []
+
+        def fake_qr(qr_data, size_px=240, border=1):
+            calls.append(qr_data)
+            return Image.new("RGB", (size_px, size_px), "black")
+
+        monkeypatch.setattr(qr_generator, "generate_qr_image", fake_qr)
+        monkeypatch.setattr(qr_generator, "calculate_document_hash", lambda path: "abc123")
+
+        image = render_template_stamp_image(
+            "with_qr",
+            "Test Signer",
+            pdf,
+            SignatureAppearance(visible=True, qr_enabled=True, qr_position="right"),
+        )
+
+        assert image is not None
+        assert len(calls) == 1
+
+    def test_path_wrapper_applies_qr_overlay_to_template_without_qr(self, tmp_path):
+        from PIL import Image, ImageChops
+
+        pdf = self._doc(tmp_path)
+        plain = render_template_stamp(
+            "minimal",
+            "Test Signer",
+            None,
+            SignatureAppearance(visible=True, qr_enabled=False),
+        )
+        with_qr = render_template_stamp(
+            "minimal",
+            "Test Signer",
+            pdf,
+            SignatureAppearance(visible=True, qr_enabled=True, qr_position="right"),
+        )
+        assert plain is not None and with_qr is not None
+        try:
+            with Image.open(plain) as plain_img, Image.open(with_qr) as qr_img:
+                bbox = ImageChops.difference(
+                    plain_img.convert("RGB"), qr_img.convert("RGB")
+                ).getbbox()
+                assert bbox is not None
+                assert bbox[0] >= plain_img.width // 2
+        finally:
+            plain.unlink()
+            with_qr.unlink()
+
+    def test_raw_stamp_renderer_uses_appearance_dimensions(self):
+        from pdfsigner.core.signer.stamp_builder import render_raw_stamp_image
+
+        appearance = SignatureAppearance(
+            visible=True,
+            template="",
+            width_mm=35,
+            height_mm=15,
+            show_name=False,
+            show_date=False,
+        )
+        image = render_raw_stamp_image(appearance)
+        assert image is not None
+        assert image.size == (_mm_to_px(35), _mm_to_px(15))
+
+    def test_raw_stamp_renderer_applies_qr_and_image_settings(self, tmp_path):
+        from pdfsigner.core.signer.stamp_builder import render_raw_stamp_image
+
+        pdf = self._doc(tmp_path)
+        qr_appearance = SignatureAppearance(
+            visible=True,
+            template="",
+            width_mm=50,
+            height_mm=20,
+            qr_enabled=True,
+            show_name=False,
+            show_date=False,
+        )
+        qr_image = render_raw_stamp_image(
+            qr_appearance,
+            input_path=pdf,
+            signer_name="Test Signer",
+        )
+        assert qr_image is not None
+        assert qr_image.size == (_mm_to_px(50), _mm_to_px(20))
+
+        image_file = tmp_path / "stamp.png"
+        Image.new("RGB", (60, 30), color=(10, 120, 200)).save(image_file)
+        image_appearance = SignatureAppearance(
+            visible=True,
+            template="",
+            width_mm=40,
+            height_mm=18,
+            image_path=image_file,
+            show_name=False,
+            show_date=False,
+        )
+        image = render_raw_stamp_image(image_appearance)
+        assert image is not None
+        assert image.size == (_mm_to_px(40), _mm_to_px(18))

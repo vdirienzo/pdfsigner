@@ -740,3 +740,6 @@ msgstr "Nenhum modelo selecionado: um selo de texto visível usa as configuraç�
 
 msgid "Master switch for visible signatures. When disabled, the selected stamp style is not rendered."
 msgstr "Interruptor principal para assinaturas visíveis. Quando desativado, o estilo de selo selecionado não é renderizado."
+
+msgid "The selected template controls the stamp layout, size and image. Enable the QR code option to overlay a QR code."
+msgstr "O modelo selecionado controla o layout, tamanho e imagem do selo. Ative a opção de código QR para sobrepor um."

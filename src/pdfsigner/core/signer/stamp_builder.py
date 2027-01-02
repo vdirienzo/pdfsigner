@@ -18,9 +18,6 @@ from typing import TYPE_CHECKING
 from loguru import logger
 from PIL import Image
 
-# Retained as a module attribute for backwards-compatible test monkeypatching;
-# build_stamp_style never consults global settings.
-from pdfsigner.config.settings import get_settings  # noqa: F401
 from pdfsigner.exceptions import SigningError
 
 if TYPE_CHECKING:
@@ -178,6 +175,93 @@ def _rasterize_text_stamp_style(
         return None
 
 
+def _mm_to_px(mm: float) -> int:
+    """Convert millimeters to pixels at 300 DPI for visual stamp rendering."""
+    return max(1, int((float(mm) / 25.4) * 300))
+
+
+def _stamp_pixel_dimensions(width_mm: float, height_mm: float) -> tuple[int, int]:
+    return _mm_to_px(width_mm), _mm_to_px(height_mm)
+
+
+def _template_has_qr_layer(template: Template) -> bool:
+    return any(getattr(layer, "type", None) == "qr" for layer in template.layers)
+
+
+def _generate_qr_image(
+    input_path: Path | None,
+    signer_name: str | None,
+) -> Image.Image | None:
+    """Generate a QR image for the input document, returning None on failure."""
+    if not input_path:
+        return None
+    try:
+        from pdfsigner.core.stamp.qr_generator import (
+            QRData,
+            calculate_document_hash,
+            generate_qr_image,
+        )
+
+        doc_hash = calculate_document_hash(input_path)
+        qr_data = QRData(
+            document_hash=doc_hash,
+            signer_name=signer_name or "Digital Signature",
+        )
+        return generate_qr_image(qr_data)
+    except Exception as exc:
+        logger.warning(f"Could not generate QR stamp image: {exc}")
+        return None
+
+
+def _overlay_qr_on_image(
+    stamp_image: Image.Image,
+    qr_image: Image.Image,
+    qr_position: str = "left",
+) -> Image.Image:
+    """Overlay a QR image on a rendered stamp at left or right."""
+    base = stamp_image.convert("RGBA")
+    width, height = base.size
+    if width <= 0 or height <= 0:
+        return stamp_image
+    padding = max(1, int(min(width, height) * 0.05))
+    available_height = max(1, height - 2 * padding)
+    available_width = max(1, int(width * 0.45))
+    qr_size = max(1, min(available_height, available_width))
+    qr_resized = qr_image.convert("RGBA").resize(
+        (qr_size, qr_size),
+        Image.Resampling.LANCZOS,
+    )
+    if qr_position == "right":
+        x = width - qr_size - padding
+    else:
+        x = padding
+    y = (height - qr_size) // 2
+    base.paste(qr_resized, (x, y), qr_resized)
+    return base.convert("RGB")
+
+
+def _maybe_overlay_template_qr(
+    stamp_image: Image.Image,
+    template: Template,
+    appearance: SignatureAppearance,
+    input_path: Path | None,
+    signer_name: str | None,
+) -> Image.Image:
+    """Overlay a QR code on templates without a QR layer when enabled."""
+    if _template_has_qr_layer(template):
+        return stamp_image
+    if not getattr(appearance, "qr_enabled", False):
+        return stamp_image
+    qr_image = _generate_qr_image(input_path, signer_name)
+    if qr_image is None:
+        return stamp_image
+    return _overlay_qr_on_image(
+        stamp_image,
+        qr_image,
+        getattr(appearance, "qr_position", "left"),
+    )
+
+
 def _prepare_template_stamp(
     template_name: str,
     signer_name: str | None,
@@ -200,24 +284,11 @@ def _prepare_template_stamp(
     }
 
     # Check if template has QR layer and generate QR if needed
-    qr_image = None
-    has_qr_layer = any(layer.type == "qr" for layer in template.layers)
-    if has_qr_layer and input_path:
-        try:
-            from pdfsigner.core.stamp.qr_generator import (
-                QRData,
-                calculate_document_hash,
-                generate_qr_image,
-            )
-
-            doc_hash = calculate_document_hash(input_path)
-            qr_data = QRData(
-                document_hash=doc_hash,
-                signer_name=signer_name or "Digital Signature",
-            )
-            qr_image = generate_qr_image(qr_data)
-        except Exception as e:
-            logger.warning(f"Could not generate QR for template: {e}")
+    qr_image = (
+        _generate_qr_image(input_path, signer_name)
+        if _template_has_qr_layer(template)
+        else None
+    )
 
     templates_dir = get_builtin_templates_dir()
     return template, variables, templates_dir, qr_image
@@ -260,6 +331,13 @@ def render_template_stamp_image(
             variables=variables,
             templates_dir=templates_dir,
             qr_image=qr_image,
+        )
+        stamp_image = _maybe_overlay_template_qr(
+            stamp_image,
+            template,
+            appearance,
+            input_path,
+            signer_name,
         )
 
         logger.debug(f"Rendered template stamp image: {template_name}")
@@ -311,6 +389,21 @@ def render_template_stamp(
             templates_dir=templates_dir,
             qr_image=qr_image,
         )
+        if (
+            stamp_path
+            and not _template_has_qr_layer(template)
+            and getattr(appearance, "qr_enabled", False)
+            and input_path
+        ):
+            qr_image_overlay = _generate_qr_image(input_path, signer_name)
+            if qr_image_overlay is not None:
+                with Image.open(stamp_path) as base_image:
+                    overlaid = _overlay_qr_on_image(
+                        base_image,
+                        qr_image_overlay,
+                        getattr(appearance, "qr_position", "left"),
+                    )
+                overlaid.save(stamp_path, "PNG", dpi=(300, 300))
 
         logger.debug(f"Rendered template stamp: {stamp_path}")
         return stamp_path
@@ -318,6 +411,78 @@ def render_template_stamp(
     except Exception as e:
         logger.error(f"Failed to render template '{template_name}': {e}")
         return None
+
+
+def render_raw_stamp_image(
+    appearance: SignatureAppearance,
+    input_path: Path | None = None,
+    signer_name: str | None = None,
+    organization: str | None = None,
+) -> Image.Image | None:
+    """Render a non-template text/image/QR stamp at the appearance size."""
+    if not appearance.visible:
+        return None
+    from dataclasses import replace
+
+    raw_appearance = replace(appearance, template="")
+    style = build_stamp_style(
+        raw_appearance,
+        input_path=input_path,
+        signer_name=signer_name,
+        organization=organization,
+        template_override="",
+    )
+    if style is None:
+        return None
+    image = _rasterize_text_stamp_style(
+        style,
+        raw_appearance.width_mm,
+        raw_appearance.height_mm,
+        signer_name,
+    )
+    if image is None:
+        return None
+    target_size = _stamp_pixel_dimensions(
+        raw_appearance.width_mm,
+        raw_appearance.height_mm,
+    )
+    if image.size != target_size:
+        image = image.resize(target_size, Image.Resampling.LANCZOS)
+    if image.mode == "RGBA":
+        background = Image.new("RGB", image.size, "white")
+        background.paste(image, mask=image.split()[3])
+        return background
+    return image.convert("RGB")
+
+
+def render_raw_stamp(
+    appearance: SignatureAppearance,
+    input_path: Path | None = None,
+    signer_name: str | None = None,
+    organization: str | None = None,
+) -> Path | None:
+    """Render a non-template stamp image to a temporary PNG path."""
+    image = render_raw_stamp_image(
+        appearance,
+        input_path=input_path,
+        signer_name=signer_name,
+        organization=organization,
+    )
+    if image is None:
+        return None
+    import os
+    import tempfile
+
+    temp_fd, temp_name = tempfile.mkstemp(suffix=".png", prefix="pdfsigner_raw_stamp_")
+    os.close(temp_fd)
+    temp_path = Path(temp_name)
+    try:
+        image.save(temp_path, "PNG", dpi=(300, 300))
+    except Exception as exc:
+        temp_path.unlink(missing_ok=True)
+        logger.warning(f"Could not save raw stamp image: {exc}")
+        return None
+    return temp_path
 
 
 def add_visual_stamps_to_pdf(
@@ -463,8 +628,9 @@ def build_stamp_style(
                 logger.warning(f"Failed to use template stamp: {e}, falling back to text")
         # If template fails, fall through to text-only (NOT QR manual)
 
-    # If QR is enabled (and no template), generate composed stamp image
-    # Note: When using templates, QR is controlled by template layers, not this code
+    # If QR is enabled and no template is used, generate composed stamp image.
+    # Template QR layers are rendered above; templates without a QR layer can
+    # receive an overlay inside render_template_stamp_image().
     if not has_template and appearance.qr_enabled and input_path:
         stamp_image_path = None
         try:
@@ -483,11 +649,17 @@ def build_stamp_style(
                 signer_name=name,
             )
 
-            # Compose stamp with QR
+            width_px, height_px = _stamp_pixel_dimensions(
+                appearance.width_mm,
+                appearance.height_mm,
+            )
+            # Compose stamp with QR using the configured appearance dimensions.
             stamp_image_path = compose_stamp_with_qr(
                 signer_name=name,
                 timestamp=datetime.now(UTC),
                 qr_data=qr_data,
+                width_px=width_px,
+                height_px=height_px,
                 qr_position=appearance.qr_position,
             )
 

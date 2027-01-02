@@ -51,7 +51,6 @@ def _settings(**overrides):
 def _patch_settings(monkeypatch, **overrides):
     settings = _settings(**overrides)
     monkeypatch.setattr("pdfsigner.core.signer.pdf_signer.get_settings", lambda: settings)
-    monkeypatch.setattr("pdfsigner.core.signer.stamp_builder.get_settings", lambda: settings)
     return settings
 
 

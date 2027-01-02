@@ -740,3 +740,6 @@ msgstr "Keine Vorlage ausgewählt: Ein sichtbarer Textstempel verwendet die Eins
 
 msgid "Master switch for visible signatures. When disabled, the selected stamp style is not rendered."
 msgstr "Hauptschalter für sichtbare Signaturen. Wenn deaktiviert, wird der ausgewählte Stempelstil nicht dargestellt."
+
+msgid "The selected template controls the stamp layout, size and image. Enable the QR code option to overlay a QR code."
+msgstr "Die ausgewählte Vorlage steuert Layout, Größe und Bild des Stempels. Aktivieren Sie die QR-Code-Option, um einen QR-Code zu überlagern."

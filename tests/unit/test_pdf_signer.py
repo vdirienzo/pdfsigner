@@ -444,15 +444,8 @@ class TestPDFSignerStampWithImage:
             image_path=image_path,
         )
 
-        # Mock settings to ensure no template is configured
-        mock_settings = MagicMock()
-        mock_settings.signature_template = ""
-
         # Mock the PdfImage class from pyhanko.pdf_utils.images
-        with (
-            patch("pdfsigner.core.signer.stamp_builder.get_settings", return_value=mock_settings),
-            patch("pyhanko.pdf_utils.images.PdfImage") as mock_img,
-        ):
+        with patch("pyhanko.pdf_utils.images.PdfImage") as mock_img:
             mock_img.return_value = MagicMock()
             style = signer._build_stamp_style(appearance)
 
@@ -1545,3 +1538,26 @@ class TestPDFSignerAppearanceSettings:
         appearance = captured["preprocess_args"][4]
         assert appearance.visible is False
         assert appearance.template == "corporate"
+
+    def test_invisible_signature_audit_does_not_log_template(
+        self, mock_nss_handler, sample_pdf: Path, tmp_path: Path, monkeypatch
+    ):
+        signer = PDFSigner(mock_nss_handler)
+        settings = self._settings(default_visible=False)
+        captured: dict[str, object] = {"output_path": tmp_path / "signed.pdf"}
+        self._patch_flow(monkeypatch, signer, sample_pdf, settings, captured)
+        audit_args: list[object] = []
+
+        def capture_audit(*args, **kwargs):
+            audit_args.extend(args)
+
+        monkeypatch.setattr(signer, "_log_signing_success", capture_audit)
+
+        result = signer.sign_pdf(
+            sample_pdf,
+            output_path=captured["output_path"],
+            embed_ltv=False,
+        )
+
+        assert result.success is True, result.error
+        assert audit_args[4] == ""

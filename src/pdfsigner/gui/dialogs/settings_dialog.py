@@ -1745,11 +1745,48 @@ class SettingsDialog(QDialog):
         text = str(value)
         return "" if text == TEXT_STAMP_VALUE else text
 
+    def _current_template_has_qr(self) -> bool:
+        name = self._current_template_name()
+        if not name:
+            return False
+        try:
+            template = load_template(name)
+        except Exception as exc:
+            logger.debug(f"Could not inspect template '{name}' for QR layer: {exc}")
+            return False
+        if template is None:
+            return False
+        layers = getattr(template, "layers", None) or []
+        return any(getattr(layer, "type", None) == "qr" for layer in layers)
+
+    def _update_signature_dependencies(self) -> None:
+        if not hasattr(self, "signature_width_spin"):
+            return
+        template_selected = bool(self._current_template_name())
+        template_has_qr = template_selected and self._current_template_has_qr()
+
+        # Template layout/size/image come from the template definition.
+        for control in (
+            self.signature_width_spin,
+            self.signature_height_spin,
+            self.signature_image_edit,
+            self.signature_image_browse_button,
+        ):
+            self._set_control_enabled(control, not template_selected)
+
+        # qr_enabled can overlay a template that lacks its own QR layer.
+        self._set_control_enabled(self.qr_enabled_check, not template_has_qr)
+        self._set_control_enabled(
+            self.qr_position_combo,
+            not template_has_qr and self.qr_enabled_check.isChecked(),
+        )
+
     def _on_template_selection_changed(self, *_args: object) -> None:
         self._update_template_preview()
         self._update_template_actions()
         if not self._syncing_signature_controls and not self.default_visible_check.isChecked():
             self.default_visible_check.setChecked(True)
+        self._update_signature_dependencies()
         self._update_signature_helper()
         self._update_dirty_state()
 
@@ -1770,9 +1807,15 @@ class SettingsDialog(QDialog):
                 "default\" to use this stamp."
             )
         elif self._current_template_name():
-            text = _(
-                "The selected template controls the stamp layout, size, image and QR code."
-            )
+            if self._current_template_has_qr():
+                text = _(
+                    "The selected template controls the stamp layout, size, image and QR code."
+                )
+            else:
+                text = _(
+                    "The selected template controls the stamp layout, size and image. "
+                    "Enable the QR code option to overlay a QR code."
+                )
         else:
             text = _(
                 "No template selected: a visible text stamp uses the width, height, "
@@ -2322,7 +2365,7 @@ class SettingsDialog(QDialog):
         )
         self._set_control_enabled(self.audit_retention_spin, self.audit_enabled_check.isChecked())
         self._set_control_enabled(self.fips_strict_check, self.fips_mode_check.isChecked())
-        self._set_control_enabled(self.qr_position_combo, self.qr_enabled_check.isChecked())
+        self._update_signature_dependencies()
 
         healthcare_on = self.healthcare_mode_check.isChecked()
         for control in (

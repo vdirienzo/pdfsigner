@@ -246,6 +246,17 @@ class TestPureHelpers:
         assert result.width_mm == 55.0
         assert result.height_mm == 21.0
 
+    def test_build_signature_appearance_explicit_dimensions_override_template(self):
+        default = SignatureAppearance(visible=True)
+
+        result = build_signature_appearance(
+            default, "corporate", "last", "auto", None, 44.0, 22.0
+        )
+
+        assert result.template == "corporate"
+        assert result.width_mm == 44.0
+        assert result.height_mm == 22.0
+
     def test_build_signature_appearance_template_qr_overrides_and_clears_image(self):
         default = SignatureAppearance(
             visible=True,
