@@ -361,8 +361,9 @@ def help_html() -> str:
                 "Sign: pdfsigner sign document.pdf [--visible] [--page last|first|all|N] "
                 "[--template NAME] [--position auto|bottom_right|bottom_left|bottom_center|"
                 "top_right|top_left] [--qr-code] [--field NAME] [--overwrite] [--tsa-url URL] "
-                "[--output-dir DIR] [--report PATH] [--no-ltv] [--reason TEXT] [--location "
-                "TEXT] [--contact TEXT]. Other commands: pdfsigner validate "
+                "[--output-dir DIR] [--report PATH] [--receipt] [--no-ltv] [--reason TEXT] "
+                "[--location TEXT] [--contact TEXT] [--p12 FILE] [--password-file PATH|"
+                "--password-stdin]. Other commands: pdfsigner validate "
                 "[--password-stdin] file.pdf, pdfsigner verify-qr signed.pdf --payload ... "
                 "(or --qr-image), pdfsigner list-certs, pdfsigner archive-ts, pdfsigner "
                 "encrypt, pdfsigner decrypt, pdfsigner scan-pii, pdfsigner redact. Use "
@@ -374,8 +375,11 @@ def help_html() -> str:
     sections.append(
         _p(
             _(
-                "Batch signing plan: use --field auto to resolve each PDF independently; "
-                "--skip-blocked skips blocked or ambiguous files instead of aborting."
+                "Batch signing plan: for multiple files the options dialog lists each "
+                "file's target, placement and status so you can resolve choices, skip "
+                "files and review predicted outputs/conflicts before Continue. In the "
+                "CLI, --field auto resolves each PDF independently and --skip-blocked "
+                "skips blocked or ambiguous files instead of aborting."
             )
         )
     )

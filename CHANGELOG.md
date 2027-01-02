@@ -60,6 +60,30 @@ Format: [SemVer](https://semver.org/) with `Added | Changed | Fixed | Security` 
   fixes `--page all`; API forwards `signature_template`, `signature_position`,
   `field_name`, `qr_code`, `width_mm`, `height_mm`, `tsa_url`, `embed_ltv` and
   `add_archive_ts`; both share appearance resolution and output-dir handling.
+- **Batch signing plan** (`core/signer/signing_plan.py`): resolves each PDF
+  independently (single usable `/Sig` field, new label/free-space-placed field,
+  `needs_choice`, blocked reasons, skipped) with predicted outputs/conflicts.
+  GUI shows a reviewable per-file plan table with inline target choice,
+  pin/skip, batch-wide conflict handling and encrypted-password reuse; CLI adds
+  `--field auto`/`--skip-blocked` and JSON report plan status; API
+  `field_name=auto` resolves only unambiguous fields and returns structured
+  422 `ambiguous_field`/`blocked_field`/`no_usable_field` with
+  `available_fields`/`reasons`.
+- **Verification receipts** (`core/reports/verification_receipt.py`): generate
+  a separate one-page receipt PDF for a verified signature without modifying
+  the signed PDF. Includes signer, field, full document SHA-256, trust and
+  timestamp details, verified PAdES level, warnings and an offline
+  `scope=file` QR payload. GUI **Save verification receipt…** in signing
+  results and validation dialog, CLI `--receipt` (`<output>_receipt.pdf` plus
+  report paths), API `receipt=true` and `GET /api/v1/sign/{id}/receipt`;
+  dry-run/encrypted skips and failures are warnings, path collisions are
+  guarded.
+- **PKCS#12 friction and CLI/API import**: opt-in recent profiles
+  (`remember_pkcs12_profiles`) and in-memory password reuse
+  (`p12_password_cache_enabled`/timeout), GUI import/certificate-card
+  improvements, CLI `--p12` with `--password-file`/`--password-stdin`/getpass
+  and per-request API `p12_file`/`p12_password` upload (max 5 MB, memory-only
+  secrets and cleanup).
 - **Windows x64 packaging**: `.github/workflows/build-windows.yml`,
   `scripts/build-windows.ps1`, `scripts/PDFSigner.windows.spec` (onedir bundle
   with `PDFSigner.exe` GUI and `PDFSignerCLI.exe` console/API), generated `.ico`

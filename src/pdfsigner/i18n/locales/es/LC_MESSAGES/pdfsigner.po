@@ -1445,8 +1445,8 @@ msgstr "Los archivos firmados usan nombres únicos seguros frente a colisiones c
 msgid "Command line"
 msgstr "Línea de comandos"
 
-msgid "Sign: pdfsigner sign document.pdf [--visible] [--page last|first|all|N] [--template NAME] [--position auto|bottom_right|bottom_left|bottom_center|top_right|top_left] [--qr-code] [--field NAME] [--overwrite] [--tsa-url URL] [--output-dir DIR] [--report PATH] [--no-ltv] [--reason TEXT] [--location TEXT] [--contact TEXT]. Other commands: pdfsigner validate [--password-stdin] file.pdf, pdfsigner verify-qr signed.pdf --payload ... (or --qr-image), pdfsigner list-certs, pdfsigner archive-ts, pdfsigner encrypt, pdfsigner decrypt, pdfsigner scan-pii, pdfsigner redact. Use --dry-run before the command to simulate signing."
-msgstr "Firmar: pdfsigner sign document.pdf [--visible] [--page last|first|all|N] [--template NAME] [--position auto|bottom_right|bottom_left|bottom_center|top_right|top_left] [--qr-code] [--field NAME] [--overwrite] [--tsa-url URL] [--output-dir DIR] [--report PATH] [--no-ltv] [--reason TEXT] [--location TEXT] [--contact TEXT]. Otros comandos: pdfsigner validate [--password-stdin] file.pdf, pdfsigner verify-qr signed.pdf --payload ... (o --qr-image), pdfsigner list-certs, pdfsigner archive-ts, pdfsigner encrypt, pdfsigner decrypt, pdfsigner scan-pii, pdfsigner redact. Usa --dry-run antes del comando para simular la firma."
+msgid "Sign: pdfsigner sign document.pdf [--visible] [--page last|first|all|N] [--template NAME] [--position auto|bottom_right|bottom_left|bottom_center|top_right|top_left] [--qr-code] [--field NAME] [--overwrite] [--tsa-url URL] [--output-dir DIR] [--report PATH] [--receipt] [--no-ltv] [--reason TEXT] [--location TEXT] [--contact TEXT] [--p12 FILE] [--password-file PATH|--password-stdin]. Other commands: pdfsigner validate [--password-stdin] file.pdf, pdfsigner verify-qr signed.pdf --payload ... (or --qr-image), pdfsigner list-certs, pdfsigner archive-ts, pdfsigner encrypt, pdfsigner decrypt, pdfsigner scan-pii, pdfsigner redact. Use --dry-run before the command to simulate signing."
+msgstr "Firmar: pdfsigner sign document.pdf [--visible] [--page last|first|all|N] [--template NAME] [--position auto|bottom_right|bottom_left|bottom_center|top_right|top_left] [--qr-code] [--field NAME] [--overwrite] [--tsa-url URL] [--output-dir DIR] [--report PATH] [--receipt] [--no-ltv] [--reason TEXT] [--location TEXT] [--contact TEXT] [--p12 FILE] [--password-file PATH|--password-stdin]. Otros comandos: pdfsigner validate [--password-stdin] file.pdf, pdfsigner verify-qr signed.pdf --payload ... (o --qr-image), pdfsigner list-certs, pdfsigner archive-ts, pdfsigner encrypt, pdfsigner decrypt, pdfsigner scan-pii, pdfsigner redact. Usa --dry-run antes del comando para simular la firma."
 
 msgid "Troubleshooting"
 msgstr "Solución de problemas"
@@ -1868,8 +1868,8 @@ msgstr "{} archivo(s) omitido(s)"
 msgid "--skip-blocked can only be used with --field auto."
 msgstr "--skip-blocked solo se puede usar con --field auto."
 
-msgid "Batch signing plan: use --field auto to resolve each PDF independently; --skip-blocked skips blocked or ambiguous files instead of aborting."
-msgstr "Plan de firma por lotes: use --field auto para resolver cada PDF de forma independiente; --skip-blocked omite los archivos bloqueados o ambiguos en lugar de cancelar."
+msgid "Batch signing plan: for multiple files the options dialog lists each file's target, placement and status so you can resolve choices, skip files and review predicted outputs/conflicts before Continue. In the CLI, --field auto resolves each PDF independently and --skip-blocked skips blocked or ambiguous files instead of aborting."
+msgstr "Plan de firma por lotes: con varios archivos, el diálogo de opciones muestra el destino, la ubicación y el estado de cada archivo para resolver elecciones, omitir archivos y revisar las salidas y conflictos previstos antes de Continuar. En la CLI, --field auto resuelve cada PDF de forma independiente y --skip-blocked omite los archivos bloqueados o ambiguos en lugar de cancelar."
 
 msgid "Choose a target…"
 msgstr "Elija un destino…"

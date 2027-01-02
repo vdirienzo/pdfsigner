@@ -1297,8 +1297,8 @@ msgstr "Les fichiers signés utilisent des noms uniques sans collision avec le s
 msgid "Command line"
 msgstr "Ligne de commande"
 
-msgid "Sign: pdfsigner sign document.pdf [--visible] [--page last|first|all|N] [--template NAME] [--position auto|bottom_right|bottom_left|bottom_center|top_right|top_left] [--qr-code] [--field NAME] [--overwrite] [--tsa-url URL] [--output-dir DIR] [--report PATH] [--no-ltv] [--reason TEXT] [--location TEXT] [--contact TEXT]. Other commands: pdfsigner validate [--password-stdin] file.pdf, pdfsigner verify-qr signed.pdf --payload ... (or --qr-image), pdfsigner list-certs, pdfsigner archive-ts, pdfsigner encrypt, pdfsigner decrypt, pdfsigner scan-pii, pdfsigner redact. Use --dry-run before the command to simulate signing."
-msgstr "Signer : pdfsigner sign document.pdf [--visible] [--page last|first|all|N] [--template NAME] [--position auto|bottom_right|bottom_left|bottom_center|top_right|top_left] [--qr-code] [--field NAME] [--overwrite] [--tsa-url URL] [--output-dir DIR] [--report PATH] [--no-ltv] [--reason TEXT] [--location TEXT] [--contact TEXT]. Autres commandes : pdfsigner validate [--password-stdin] file.pdf, pdfsigner verify-qr signed.pdf --payload ... (ou --qr-image), pdfsigner list-certs, pdfsigner archive-ts, pdfsigner encrypt, pdfsigner decrypt, pdfsigner scan-pii, pdfsigner redact. Utilisez --dry-run avant la commande pour simuler la signature."
+msgid "Sign: pdfsigner sign document.pdf [--visible] [--page last|first|all|N] [--template NAME] [--position auto|bottom_right|bottom_left|bottom_center|top_right|top_left] [--qr-code] [--field NAME] [--overwrite] [--tsa-url URL] [--output-dir DIR] [--report PATH] [--receipt] [--no-ltv] [--reason TEXT] [--location TEXT] [--contact TEXT] [--p12 FILE] [--password-file PATH|--password-stdin]. Other commands: pdfsigner validate [--password-stdin] file.pdf, pdfsigner verify-qr signed.pdf --payload ... (or --qr-image), pdfsigner list-certs, pdfsigner archive-ts, pdfsigner encrypt, pdfsigner decrypt, pdfsigner scan-pii, pdfsigner redact. Use --dry-run before the command to simulate signing."
+msgstr "Signer : pdfsigner sign document.pdf [--visible] [--page last|first|all|N] [--template NAME] [--position auto|bottom_right|bottom_left|bottom_center|top_right|top_left] [--qr-code] [--field NAME] [--overwrite] [--tsa-url URL] [--output-dir DIR] [--report PATH] [--receipt] [--no-ltv] [--reason TEXT] [--location TEXT] [--contact TEXT] [--p12 FILE] [--password-file PATH|--password-stdin]. Autres commandes : pdfsigner validate [--password-stdin] file.pdf, pdfsigner verify-qr signed.pdf --payload ... (ou --qr-image), pdfsigner list-certs, pdfsigner archive-ts, pdfsigner encrypt, pdfsigner decrypt, pdfsigner scan-pii, pdfsigner redact. Utilisez --dry-run avant la commande pour simuler la signature."
 
 msgid "Troubleshooting"
 msgstr "Dépannage"
@@ -1720,8 +1720,8 @@ msgstr "{} fichier(s) ignoré(s)"
 msgid "--skip-blocked can only be used with --field auto."
 msgstr "--skip-blocked ne peut être utilisé qu'avec --field auto."
 
-msgid "Batch signing plan: use --field auto to resolve each PDF independently; --skip-blocked skips blocked or ambiguous files instead of aborting."
-msgstr "Plan de signature par lot : utilisez --field auto pour résoudre chaque PDF indépendamment ; --skip-blocked ignore les fichiers bloqués ou ambigus au lieu d'annuler."
+msgid "Batch signing plan: for multiple files the options dialog lists each file's target, placement and status so you can resolve choices, skip files and review predicted outputs/conflicts before Continue. In the CLI, --field auto resolves each PDF independently and --skip-blocked skips blocked or ambiguous files instead of aborting."
+msgstr "Plan de signature par lot : avec plusieurs fichiers, la boîte de dialogue des options affiche la cible, l'emplacement et l'état de chaque fichier pour résoudre les choix, ignorer des fichiers et vérifier les sorties et conflits prévus avant Continuer. En CLI, --field auto résout chaque PDF indépendamment et --skip-blocked ignore les fichiers bloqués ou ambigus au lieu d'annuler."
 
 msgid "Choose a target…"
 msgstr "Choisissez une cible…"

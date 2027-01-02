@@ -29,6 +29,11 @@ from PySide6.QtWidgets import QApplication
 
 from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
 from pdfsigner.core.signer.pdf_signer import SignatureAppearance
+from pdfsigner.core.signer.signing_plan import (
+    SigningDefaults,
+    SigningPlanOverride,
+    build_signing_plan,
+)
 from pdfsigner.core.validator.validator_types import (
     LTVInfo,
     PAdESLevel,
@@ -83,6 +88,53 @@ def _make_pdfs(folder: Path) -> list[Path]:
     return paths
 
 
+def _make_pdf_with_fields(path: Path, field_names: list[str]) -> Path:
+    """Write a minimal PDF with AcroForm signature widgets for plan captures."""
+    from pyhanko.pdf_utils import generic
+    from pyhanko.pdf_utils.generic import ArrayObject, NumberObject, pdf_name, pdf_string
+    from pyhanko.pdf_utils.writer import PdfFileWriter
+
+    writer = PdfFileWriter()
+    page = generic.DictionaryObject(
+        {
+            pdf_name("/Type"): pdf_name("/Page"),
+            pdf_name("/MediaBox"): ArrayObject([NumberObject(value) for value in (0, 0, 612, 792)]),
+            pdf_name("/Resources"): generic.DictionaryObject(),
+            pdf_name("/Annots"): ArrayObject(),
+        }
+    )
+    page_ref = writer.insert_page(page)
+    field_refs = ArrayObject()
+    for index, name in enumerate(field_names):
+        y = 72 + index * 90
+        field = generic.DictionaryObject(
+            {
+                pdf_name("/Type"): pdf_name("/Annot"),
+                pdf_name("/Subtype"): pdf_name("/Widget"),
+                pdf_name("/FT"): pdf_name("/Sig"),
+                pdf_name("/T"): pdf_string(name),
+                pdf_name("/Rect"): ArrayObject(
+                    [NumberObject(value) for value in (72, y, 272, y + 50)]
+                ),
+                pdf_name("/P"): page_ref,
+                pdf_name("/Ff"): NumberObject(0),
+                pdf_name("/F"): NumberObject(4),
+            }
+        )
+        field_ref = writer.add_object(field)
+        page[pdf_name("/Annots")].append(field_ref)
+        field_refs.append(field_ref)
+    writer.root[pdf_name("/AcroForm")] = generic.DictionaryObject(
+        {
+            pdf_name("/Fields"): field_refs,
+            pdf_name("/SigFlags"): NumberObject(3),
+        }
+    )
+    with path.open("wb") as output:
+        writer.write(output)
+    return path
+
+
 def _demo_certs() -> list[CertificateChoice]:
     return [
         CertificateChoice(
@@ -129,6 +181,10 @@ def _validation_result(pdf: Path) -> ValidationResult:
             covers_whole_document=True,
             is_modification_allowed=False,
             page_number=1,
+            trusted=True,
+            integrity_ok=True,
+            timestamp_trusted=True,
+            trust_anchor="Argentina Root CA",
             revocation_status="valid",
             revocation_message="OCSP: good",
             ltv_info=LTVInfo(
@@ -251,9 +307,7 @@ def capture(out: Path) -> int:
         for display_path in display_paths:
             main.file_list.add_file(display_path)
         main._on_files_changed()
-        main.file_list.update_file_status(
-            display_paths[0], "signed", "2 signatures · PAdES B-LTA"
-        )
+        main.file_list.update_file_status(display_paths[0], "signed", "2 signatures · PAdES B-LTA")
         main.file_list.update_file_status(display_paths[1], "processing", "Signing…")
         main.file_list.update_file_status(
             display_paths[2], "error", "Protected against modifications"
@@ -278,10 +332,39 @@ def capture(out: Path) -> int:
     from pdfsigner.gui.dialogs.shortcuts_dialog import ShortcutsDialog
     from pdfsigner.gui.dialogs.signature_options_dialog import SignatureOptionsDialog
     from pdfsigner.gui.dialogs.template_editor_dialog import TemplateEditorDialog
+    from pdfsigner.gui.dialogs.trust_issuer_dialog import TrustIssuerDialog
     from pdfsigner.gui.dialogs.validation_dialog import ValidationDialog
 
     validation = _validation_result(pdfs[3])
     cert_der = _demo_certificate_der()
+
+    plan_folder = work / "batch"
+    plan_folder.mkdir(exist_ok=True)
+    plan_field_pdf = _make_pdf_with_fields(
+        plan_folder / "service_agreement_2026.pdf", ["Signature1"]
+    )
+    plan_plain_pdf = plan_folder / "nda_acme_corp.pdf"
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text((72, 72), "Mutual NDA - Acme Corp", fontsize=18)
+    doc.save(plan_plain_pdf)
+    doc.close()
+    plan_skipped_pdf = _make_pdf_with_fields(plan_folder / "expense_report_q4.pdf", ["Approver1"])
+    plan = build_signing_plan(
+        [plan_field_pdf, plan_plain_pdf, plan_skipped_pdf],
+        {},
+        SigningDefaults(
+            appearance=SignatureAppearance(
+                visible=True,
+                page="last",
+                position_preference=PositionPreference.BOTTOM_RIGHT,
+            ),
+            template_override="default",
+            output_suffix="_signed",
+            overwrite=False,
+        ),
+        {plan_skipped_pdf: SigningPlanOverride(target="skip")},
+    )
 
     for theme in ("light", "dark"):
         _shot(app, PinDialog(dry_run=True), out, "03_pin_dryrun", theme)
@@ -325,12 +408,8 @@ def capture(out: Path) -> int:
                 successful=2,
                 failed=1,
                 results=[
-                    SignFileResult(
-                        True, pdfs[0], pdfs[0].with_name("rental_agreement_signed.pdf")
-                    ),
-                    SignFileResult(
-                        True, pdfs[1], pdfs[1].with_name("special_power_signed.pdf")
-                    ),
+                    SignFileResult(True, pdfs[0], pdfs[0].with_name("rental_agreement_signed.pdf")),
+                    SignFileResult(True, pdfs[1], pdfs[1].with_name("special_power_signed.pdf")),
                     SignFileResult(False, pdfs[2], None, error="PDF protegido contra cambios"),
                 ],
                 dry_run=True,
@@ -395,6 +474,24 @@ def capture(out: Path) -> int:
         export_dialog.grab().save(str(out / f"15_export_report_{theme}.png"))
         export_dialog.close()
         export_dialog.deleteLater()
+        _pump(app, 0.05)
+
+        apply_theme(app, theme)
+        plan_dialog = SignatureOptionsDialog(plan=plan)
+        plan_dialog.show()
+        _pump(app, 0.3)
+        plan_dialog.grab().save(str(out / f"16_batch_plan_{theme}.png"))
+        plan_dialog.close()
+        plan_dialog.deleteLater()
+        _pump(app, 0.05)
+
+        apply_theme(app, theme)
+        trust_dialog = TrustIssuerDialog(certificate=cert_der)
+        trust_dialog.show()
+        _pump(app, 0.25)
+        trust_dialog.grab().save(str(out / f"17_trust_issuer_{theme}.png"))
+        trust_dialog.close()
+        trust_dialog.deleteLater()
         _pump(app, 0.05)
 
     return len(list(out.glob("*.png")))

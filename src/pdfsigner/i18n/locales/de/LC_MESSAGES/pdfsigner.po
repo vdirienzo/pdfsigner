@@ -1297,8 +1297,8 @@ msgstr "Signierte Dateien verwenden kollisionssichere eindeutige Namen mit dem k
 msgid "Command line"
 msgstr "Befehlszeile"
 
-msgid "Sign: pdfsigner sign document.pdf [--visible] [--page last|first|all|N] [--template NAME] [--position auto|bottom_right|bottom_left|bottom_center|top_right|top_left] [--qr-code] [--field NAME] [--overwrite] [--tsa-url URL] [--output-dir DIR] [--report PATH] [--no-ltv] [--reason TEXT] [--location TEXT] [--contact TEXT]. Other commands: pdfsigner validate [--password-stdin] file.pdf, pdfsigner verify-qr signed.pdf --payload ... (or --qr-image), pdfsigner list-certs, pdfsigner archive-ts, pdfsigner encrypt, pdfsigner decrypt, pdfsigner scan-pii, pdfsigner redact. Use --dry-run before the command to simulate signing."
-msgstr "Signieren: pdfsigner sign document.pdf [--visible] [--page last|first|all|N] [--template NAME] [--position auto|bottom_right|bottom_left|bottom_center|top_right|top_left] [--qr-code] [--field NAME] [--overwrite] [--tsa-url URL] [--output-dir DIR] [--report PATH] [--no-ltv] [--reason TEXT] [--location TEXT] [--contact TEXT]. Weitere Befehle: pdfsigner validate [--password-stdin] file.pdf, pdfsigner verify-qr signed.pdf --payload ... (oder --qr-image), pdfsigner list-certs, pdfsigner archive-ts, pdfsigner encrypt, pdfsigner decrypt, pdfsigner scan-pii, pdfsigner redact. Verwenden Sie --dry-run vor dem Befehl, um das Signieren zu simulieren."
+msgid "Sign: pdfsigner sign document.pdf [--visible] [--page last|first|all|N] [--template NAME] [--position auto|bottom_right|bottom_left|bottom_center|top_right|top_left] [--qr-code] [--field NAME] [--overwrite] [--tsa-url URL] [--output-dir DIR] [--report PATH] [--receipt] [--no-ltv] [--reason TEXT] [--location TEXT] [--contact TEXT] [--p12 FILE] [--password-file PATH|--password-stdin]. Other commands: pdfsigner validate [--password-stdin] file.pdf, pdfsigner verify-qr signed.pdf --payload ... (or --qr-image), pdfsigner list-certs, pdfsigner archive-ts, pdfsigner encrypt, pdfsigner decrypt, pdfsigner scan-pii, pdfsigner redact. Use --dry-run before the command to simulate signing."
+msgstr "Signieren: pdfsigner sign document.pdf [--visible] [--page last|first|all|N] [--template NAME] [--position auto|bottom_right|bottom_left|bottom_center|top_right|top_left] [--qr-code] [--field NAME] [--overwrite] [--tsa-url URL] [--output-dir DIR] [--report PATH] [--receipt] [--no-ltv] [--reason TEXT] [--location TEXT] [--contact TEXT] [--p12 FILE] [--password-file PATH|--password-stdin]. Weitere Befehle: pdfsigner validate [--password-stdin] file.pdf, pdfsigner verify-qr signed.pdf --payload ... (oder --qr-image), pdfsigner list-certs, pdfsigner archive-ts, pdfsigner encrypt, pdfsigner decrypt, pdfsigner scan-pii, pdfsigner redact. Verwenden Sie --dry-run vor dem Befehl, um die Signatur zu simulieren."
 
 msgid "Troubleshooting"
 msgstr "Fehlerbehebung"
@@ -1720,8 +1720,8 @@ msgstr "{} Datei(en) übersprungen"
 msgid "--skip-blocked can only be used with --field auto."
 msgstr "--skip-blocked kann nur mit --field auto verwendet werden."
 
-msgid "Batch signing plan: use --field auto to resolve each PDF independently; --skip-blocked skips blocked or ambiguous files instead of aborting."
-msgstr "Batch-Signierplan: Verwenden Sie --field auto, um jedes PDF unabhängig aufzulösen; --skip-blocked überspringt blockierte oder mehrdeutige Dateien, statt abzubrechen."
+msgid "Batch signing plan: for multiple files the options dialog lists each file's target, placement and status so you can resolve choices, skip files and review predicted outputs/conflicts before Continue. In the CLI, --field auto resolves each PDF independently and --skip-blocked skips blocked or ambiguous files instead of aborting."
+msgstr "Batch-Signierplan: Bei mehreren Dateien zeigt der Optionen-Dialog Ziel, Platzierung und Status jeder Datei an, damit Sie Entscheidungen treffen, Dateien überspringen und erwartete Ausgaben/Konflikte vor Weiter prüfen können. In der CLI löst --field auto jedes PDF unabhängig auf und --skip-blocked überspringt blockierte oder mehrdeutige Dateien, statt abzubrechen."
 
 msgid "Choose a target…"
 msgstr "Ziel auswählen…"

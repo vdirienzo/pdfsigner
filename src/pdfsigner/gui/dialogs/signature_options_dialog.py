@@ -164,8 +164,8 @@ class SignatureOptionsDialog(QDialog):
         self._single_status_shown = False
 
         if self._batch_mode:
-            self.resize(1040, 760)
-            self.setMinimumSize(900, 680)
+            self.resize(1040, 1060)
+            self.setMinimumSize(900, 760)
         elif self._first_preview_path() is not None:
             self.resize(880, 700)
             self.setMinimumSize(760, 660)
@@ -610,11 +610,12 @@ class SignatureOptionsDialog(QDialog):
         self.plan_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.plan_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.plan_table.verticalHeader().setVisible(False)
+        self.plan_table.verticalHeader().setDefaultSectionSize(38)
         self.plan_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.plan_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.plan_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.plan_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        self.plan_table.setMaximumHeight(170)
+        self.plan_table.setMaximumHeight(165)
         self.plan_table.setMinimumHeight(96)
         plan_layout.addWidget(self.plan_table)
 

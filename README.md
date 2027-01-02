@@ -22,10 +22,9 @@ PDFSigner is a cross-platform application for signing PDF documents with
 PKCS#11/NSS cryptographic tokens (SafeNet eToken, OpenSC, YubiKey, SoftHSM and
 others) or PKCS#12 (`.p12`/`.pfx`) certificate files. It combines a focused
 desktop UI built with PySide6/Qt 6, a CLI and a FastAPI REST API on top of the
-same pyHanko-based signing core. The desktop app supports both credential
-types; the CLI `sign` command currently uses PKCS#11/NSS tokens, and the REST
-API can be configured with either a server-side PKCS#11 token or a PKCS#12
-bundle.
+same pyHanko-based signing core. The desktop app, CLI (`sign --p12`) and REST
+API support both credential types; the API can also be configured with a
+server-side PKCS#11 token or PKCS#12 bundle.
 
 Packaging scripts and GitHub Actions workflows build **Debian Linux**,
 **Apple Silicon macOS** and **Windows x64** bundles, and the source runs on
@@ -46,12 +45,26 @@ primary actions on the right.
 |-------------|----------------------|
 | ![Preferences](screenshots/settings.png) | ![Validation](screenshots/validation.png) |
 
+| Batch signing plan | Trust Issuer confirmation |
+|--------------------|---------------------------|
+| ![Batch signing plan](screenshots/batch-plan.png) | ![Trust Issuer confirmation](screenshots/trust-issuer.png) |
+
 ## Highlights
 
 - **Signing desk UI**: drag-and-drop document queue, token or PKCS#12
   certificate card, inline job panel with cancel/warnings/results and
   "Open folder", PIN/password prompts, automatic post-sign verification
   feedback, accessible focus rings and WCAG AA contrast.
+- **Batch signing plan**: each file in a batch is resolved independently
+  before signing: a single usable existing `/Sig` field is selected
+  automatically, documents without fields get a new automatically placed
+  field, ambiguous or blocked files report their reasons, and predicted
+  outputs/conflicts are shown. The GUI presents a reviewable per-file plan
+  (target, placement, status) where you can resolve choices, skip files, pin
+  per-file overrides and review output conflicts before **Continue**; CLI
+  `--field auto`/`--skip-blocked` and API `field_name=auto` use the same
+  per-file resolution rules (the API accepts `auto` only when exactly one
+  usable `/Sig` field exists and returns structured 422 errors otherwise).
 - **PAdES B-LTA**: PAdES B-B/B-T/B-LT/B-LTA signatures with real per-signature
   format-level assessment (signature timestamp, VRI/DSS evidence and archive
   timestamp coverage), DSS embedding (OCSP/CRL), archive timestamps,
@@ -73,9 +86,9 @@ primary actions on the right.
   (before options/preview), respecting user/owner permissions and preserving
   encryption, passwords, permissions and existing signatures incrementally.
   Validation supports encrypted PDFs with an in-memory password: GUI prompts
-  for user-initiated validation, CLI `--password-stdin`, API multipart
-  `password` field. LTV/archive timestamps on encrypted PDFs are skipped with
-  an explicit warning.
+  for user-initiated validation, CLI prompts via getpass or accepts
+  `--password-stdin`, API accepts a multipart `password` field. LTV/archive
+  timestamps on encrypted PDFs are skipped with an explicit warning.
 - **Existing signature fields**: sign AcroForm `/Sig` fields without adding
   another field, preserving existing appearances or applying a stamp template,
   respecting `/Rect`, rotation, seed values and DocMDP/FieldMDP locks.
@@ -95,7 +108,8 @@ primary actions on the right.
   verification receipt…** in the GUI (signing result or validation dialog),
   `--receipt` in the CLI, or `receipt=true` plus
   `GET /api/v1/sign/{id}/receipt` in the REST API; receipt failures are
-  warnings and never invalidate the signature.
+  warnings and never invalidate the signature. Together with automatic
+  post-sign verification this forms the **Sign → Verify → Receipt** workflow.
 - **Offline-verifiable QR**: visible stamps can carry a `pdfsigner://verify/1`
   payload bound to the field, certificate fingerprint and document prefix
   hash. `pdfsigner verify-qr` checks the payload, field, signature and
@@ -103,8 +117,11 @@ primary actions on the right.
   `zxing-cpp`); legacy JSON QR codes are rejected as unverifiable.
 - **PKCS#12 certificates**: import `.p12`/`.pfx` files from the certificate
   card, unlock with a password prompt, sign without NSS/PIN and use the file's
-  certificate chain; secrets stay in memory only. The REST API can also use a
-  server-side PKCS#12 bundle.
+  certificate chain; secrets stay in memory only. Optional recent profiles
+  (`remember_pkcs12_profiles`) and short-lived in-memory password reuse
+  (`p12_password_cache_enabled`) reduce repeated prompts. The CLI supports
+  `sign --p12` with `--password-file`/`--password-stdin`/getpass, and the REST
+  API can use a server-side PKCS#12 bundle or a per-request `p12_file` upload.
 - **Validation reports**: batch validation, per-signature PAdES level, trust
   status, certificate details, eIDAS/qualified information and PDF/CSV/JSON
   report export.
@@ -116,13 +133,14 @@ primary actions on the right.
 - **Compliance workflows**: HIPAA healthcare mode (AES-256 encryption, audit
   trails with HMAC integrity, sessions, emergency access), eIDAS trusted
   lists/seals, Argentina Ley 25.506 support, NIST/SOC 2 evidence helpers.
-- **Automation**: CLI for signing (`--field`, `--field auto`,
-  `--skip-blocked`, `--overwrite`, `--template`,
-  `--position`, `--tsa-url`, `--output-dir`, `--report`, `--no-ltv`,
-  `--page`, `--qr-code`), validation (including `--password-stdin` and
-  `verify-qr`), encryption, PII/PHI scanning and redaction; REST API with
-  JWT/API-key auth, background signing jobs with real server-side credentials
-  and verification status.
+- **Automation**: CLI for signing (`--field`, `--field auto`, `--skip-blocked`,
+  `--overwrite`, `--template`, `--position`, `--tsa-url`, `--output-dir`,
+  `--report`, `--receipt`, `--no-ltv`, `--page`, `--qr-code`, `--p12` with
+  `--password-file`/`--password-stdin`), validation (including
+  `--password-stdin` and `verify-qr`), encryption, PII/PHI scanning and
+  redaction; REST API with JWT/API-key auth, real server-side or per-request
+  PKCS#12 credentials, background signing jobs, `field_name=auto` resolution,
+  optional verification receipts and verification status.
 
 ## Quick start
 
@@ -132,7 +150,8 @@ primary actions on the right.
 - PySide6 (installed by `uv sync`) — no GTK/libadwaita dependency
 - For real signing you need either a PKCS#11 token with an NSS database (GUI,
   CLI and API `pkcs11` backend) or a PKCS#12 `.p12`/`.pfx` certificate file
-  (GUI and API `pkcs12` backend). Dry-run works without hardware.
+  (GUI, CLI `sign --p12`, and API `pkcs12` backend or per-request upload).
+  Dry-run works without hardware.
 
 On minimal Debian/Ubuntu desktops the Qt runtime also needs:
 
@@ -201,13 +220,18 @@ architecture, threading and packaging notes.
    custom placement in the interactive preview), an existing `/Sig` field,
    appearance handling and optional reason/location/contact metadata. A page
    selection of "all" applies one cryptographic signature and visual-only
-   copies on the other pages.
+   copies on the other pages. For multiple files, the dialog shows a
+   reviewable **Signing plan** table (file, target, placement, status) with
+   predicted outputs and conflicts; resolve ambiguous targets inline, skip
+   files, pin per-file choices, then click **Continue**.
 4. Enter the PIN or certificate password. If the destination `_signed.pdf`
    already exists, choose **Save copy** (for example `file_signed (2).pdf`),
    **Replace** or **Cancel**. Progress, cancellation, non-fatal warnings and
    per-file results appear inline; **Open folder** takes you to the signed
    copies. The output is verified offline automatically and reports validity,
-   trust status and verified PAdES level.
+   trust status and verified PAdES level; use **Save verification receipt…**
+   in the signing result to save a separate receipt PDF without modifying the
+   signed file.
 5. Use **Validate Signatures** to check existing signatures, trust anchors,
    revocation, timestamps and per-signature PAdES level, inspect each
    certificate and export a PDF/CSV/JSON report. Encrypted PDFs ask for their
@@ -440,7 +464,12 @@ uv run pdfsigner redact document.pdf --output redacted.pdf
   `--qr-code`, `--field NAME|auto`, `--skip-blocked`, `--overwrite`,
   `--cert N`, `--reason`, `--location`, `--contact`, `--tsa-url URL`,
   `--output-dir DIR`, `--report PATH`, `--receipt`, `--no-ltv`,
-  `-r/--recursive`, `--scan-phi`, `--yes/-y`.
+  `--p12 FILE` with `--password-file PATH`/`--password-stdin` (or a tty
+  `getpass` prompt), `-r/--recursive`, `--scan-phi`, `--yes/-y`.
+- `--p12 FILE` signs with a PKCS#12 `.p12`/`.pfx` certificate instead of a
+  token; it is mutually exclusive with `--cert`. `--password-file` and
+  `--password-stdin` are mutually exclusive and require `--p12`; passwords are
+  never read from argv and never logged.
 - `--field auto` resolves each PDF independently through the signing plan
   (exactly one usable `/Sig` field is selected automatically, a document
   without fields gets a new field, multiple usable fields are ambiguous and
@@ -481,11 +510,13 @@ uv run pdfsigner-api
 ```
 
 Authentication uses a JWT Bearer token (`POST /auth/token`) or `X-API-Key`.
-The API implements the same signing core as the GUI/CLI, with credentials
-configured **server-side** (never stored in jobs, logs or responses). If no
-signing backend is configured, `POST /api/v1/sign/` returns `503` with
-`error_code=signing_not_configured`; `GET /api/v1/sign/health` reports the
-selected backend and whether it is configured.
+The API implements the same signing core as the GUI/CLI, with signing
+credentials configured **server-side** (or supplied per request as a PKCS#12
+upload when the PKCS#12 backend is selected); credentials are never stored in
+jobs, logs or responses. If no signing backend is configured,
+`POST /api/v1/sign/` returns `503` with `error_code=signing_not_configured`;
+`GET /api/v1/sign/health` reports the selected backend and whether it is
+configured.
 
 ### API signing configuration
 
@@ -527,7 +558,10 @@ Multipart form fields:
   `bottom_center`, `top_right`, `top_left`)
 - `qr_code` (requires a visible stamp; `qr_code=true` with
   `visible_signature=false` returns 422 `qr_requires_visible`)
-- `field_name` (existing `/Sig` field), `width_mm`, `height_mm`
+- `field_name` (existing `/Sig` field, or `auto` to resolve only when the PDF
+  has exactly one usable signature field; zero usable fields, multiple fields
+  or blocked fields return 422 with `available_fields` and `reasons`),
+  `width_mm`, `height_mm`
 - `tsa_url` (public `http`/`https` URL without credentials; overrides the
   configured TSA without forwarding configured TSA credentials to another host)
 - `embed_ltv` (default `true`), `add_archive_ts` (default `false`; requires
@@ -549,7 +583,9 @@ Invalid input returns 422 with stable error codes (`invalid_page`,
 `qr_requires_visible`, `archive_requires_ltv`, `password_required`,
 `password_incorrect`, `owner_password_required`, `unsupported_encryption`,
 `request_pin_not_allowed`, `p12_password_required`, `p12_file_required`,
-`conflicting_credentials`, `p12_too_large`, `signing_credentials_invalid`);
+`conflicting_credentials`, `p12_too_large`, `invalid_p12_file`,
+`ambiguous_field`, `blocked_field`, `no_usable_field`,
+`signing_credentials_invalid`);
 an unknown signature template returns 400
 `invalid_template`. The job response returns
 `job_id`; `GET /api/v1/sign/{id}/status` reports `status`, `warnings`,

@@ -1297,8 +1297,8 @@ msgstr "Os ficheiros assinados usam nomes únicos seguros contra colisões com o
 msgid "Command line"
 msgstr "Linha de comandos"
 
-msgid "Sign: pdfsigner sign document.pdf [--visible] [--page last|first|all|N] [--template NAME] [--position auto|bottom_right|bottom_left|bottom_center|top_right|top_left] [--qr-code] [--field NAME] [--overwrite] [--tsa-url URL] [--output-dir DIR] [--report PATH] [--no-ltv] [--reason TEXT] [--location TEXT] [--contact TEXT]. Other commands: pdfsigner validate [--password-stdin] file.pdf, pdfsigner verify-qr signed.pdf --payload ... (or --qr-image), pdfsigner list-certs, pdfsigner archive-ts, pdfsigner encrypt, pdfsigner decrypt, pdfsigner scan-pii, pdfsigner redact. Use --dry-run before the command to simulate signing."
-msgstr "Assinar: pdfsigner sign document.pdf [--visible] [--page last|first|all|N] [--template NAME] [--position auto|bottom_right|bottom_left|bottom_center|top_right|top_left] [--qr-code] [--field NAME] [--overwrite] [--tsa-url URL] [--output-dir DIR] [--report PATH] [--no-ltv] [--reason TEXT] [--location TEXT] [--contact TEXT]. Outros comandos: pdfsigner validate [--password-stdin] file.pdf, pdfsigner verify-qr signed.pdf --payload ... (ou --qr-image), pdfsigner list-certs, pdfsigner archive-ts, pdfsigner encrypt, pdfsigner decrypt, pdfsigner scan-pii, pdfsigner redact. Use --dry-run antes do comando para simular a assinatura."
+msgid "Sign: pdfsigner sign document.pdf [--visible] [--page last|first|all|N] [--template NAME] [--position auto|bottom_right|bottom_left|bottom_center|top_right|top_left] [--qr-code] [--field NAME] [--overwrite] [--tsa-url URL] [--output-dir DIR] [--report PATH] [--receipt] [--no-ltv] [--reason TEXT] [--location TEXT] [--contact TEXT] [--p12 FILE] [--password-file PATH|--password-stdin]. Other commands: pdfsigner validate [--password-stdin] file.pdf, pdfsigner verify-qr signed.pdf --payload ... (or --qr-image), pdfsigner list-certs, pdfsigner archive-ts, pdfsigner encrypt, pdfsigner decrypt, pdfsigner scan-pii, pdfsigner redact. Use --dry-run before the command to simulate signing."
+msgstr "Assinar: pdfsigner sign document.pdf [--visible] [--page last|first|all|N] [--template NAME] [--position auto|bottom_right|bottom_left|bottom_center|top_right|top_left] [--qr-code] [--field NAME] [--overwrite] [--tsa-url URL] [--output-dir DIR] [--report PATH] [--receipt] [--no-ltv] [--reason TEXT] [--location TEXT] [--contact TEXT] [--p12 FILE] [--password-file PATH|--password-stdin]. Outros comandos: pdfsigner validate [--password-stdin] file.pdf, pdfsigner verify-qr signed.pdf --payload ... (ou --qr-image), pdfsigner list-certs, pdfsigner archive-ts, pdfsigner encrypt, pdfsigner decrypt, pdfsigner scan-pii, pdfsigner redact. Use --dry-run antes do comando para simular a assinatura."
 
 msgid "Troubleshooting"
 msgstr "Resolução de problemas"
@@ -1720,8 +1720,8 @@ msgstr "{} arquivo(s) ignorado(s)"
 msgid "--skip-blocked can only be used with --field auto."
 msgstr "--skip-blocked só pode ser usado com --field auto."
 
-msgid "Batch signing plan: use --field auto to resolve each PDF independently; --skip-blocked skips blocked or ambiguous files instead of aborting."
-msgstr "Plano de assinatura em lote: use --field auto para resolver cada PDF de forma independente; --skip-blocked ignora arquivos bloqueados ou ambíguos em vez de abortar."
+msgid "Batch signing plan: for multiple files the options dialog lists each file's target, placement and status so you can resolve choices, skip files and review predicted outputs/conflicts before Continue. In the CLI, --field auto resolves each PDF independently and --skip-blocked skips blocked or ambiguous files instead of aborting."
+msgstr "Plano de assinatura em lote: com vários arquivos, a caixa de diálogo de opções lista o destino, a posição e o status de cada arquivo para resolver escolhas, ignorar arquivos e revisar saídas e conflitos previstos antes de Continuar. Na CLI, --field auto resolve cada PDF de forma independente e --skip-blocked ignora arquivos bloqueados ou ambíguos em vez de abortar."
 
 msgid "Choose a target…"
 msgstr "Escolha um destino…"
