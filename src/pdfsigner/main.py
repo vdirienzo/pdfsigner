@@ -29,6 +29,13 @@ from pdfsigner.config.settings import get_settings
 from pdfsigner.core.signer.appearance_defaults import SUPPORTED_POSITIONS
 
 
+def _non_empty_path(value: str) -> Path:
+    """Argparse path converter that rejects empty/blank values explicitly."""
+    if not isinstance(value, str) or not value.strip():
+        raise argparse.ArgumentTypeError("Path must not be empty")
+    return Path(value)
+
+
 def setup_logging(verbose: bool = False) -> None:
     """Configure logging for CLI."""
     settings = get_settings()
@@ -86,14 +93,14 @@ def main() -> int:
     )
     sign_parser.add_argument(
         "--output-dir",
-        type=Path,
+        type=_non_empty_path,
         default=None,
         metavar="DIR",
         help="Directory for signed output files (created if missing)",
     )
     sign_parser.add_argument(
         "--report",
-        type=Path,
+        type=_non_empty_path,
         default=None,
         metavar="PATH",
         help="Write JSON signing results report to PATH",

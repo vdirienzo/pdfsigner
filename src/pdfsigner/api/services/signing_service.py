@@ -21,7 +21,10 @@ from pdfsigner.api.config import get_api_settings, signing_status
 from pdfsigner.api.schemas.sign import SignRequest
 from pdfsigner.config.settings import get_settings
 from pdfsigner.core.certificate.pkcs12_certificate import create_pkcs12_signer
-from pdfsigner.core.signer.appearance_defaults import appearance_from_settings
+from pdfsigner.core.signer.appearance_defaults import (
+    appearance_from_settings,
+    validate_template_name,
+)
 from pdfsigner.core.signer.lta_handler import LTAHandler
 from pdfsigner.core.signer.output_paths import resolve_output_path
 from pdfsigner.core.signer.pdf_signer import PDFSigner
@@ -110,6 +113,23 @@ def _safe_error_code(candidate: Any) -> str | None:
     if re.fullmatch(r"[a-z0-9_]{1,64}", code):
         return code
     return None
+
+
+def resolve_request_appearance(settings: Any, request: SignRequest) -> Any:
+    """Resolve a signing request into the shared SignatureAppearance."""
+    visible = request.visible_signature
+    if request.qr_code and visible is None:
+        visible = True
+    return appearance_from_settings(
+        settings,
+        visible=visible,
+        page=request.signature_page,
+        qr_enabled=request.qr_code,
+        template=request.signature_template,
+        position=request.signature_position,
+        width_mm=request.width_mm,
+        height_mm=request.height_mm,
+    )
 
 
 @dataclass
@@ -312,6 +332,13 @@ class SigningService:
             logger.error(f"Job {job_id} failed: signing_not_configured")
             return
 
+        try:
+            validate_template_name(getattr(request, "signature_template", None))
+        except ValueError:
+            self._fail_job(job, "invalid_template", "Signature template does not exist")
+            logger.error(f"Job {job_id} failed: invalid_template")
+            return
+
         app_settings = get_settings()
         pdf_password = _secret_value(getattr(request, "pdf_password", None))
         request_pin = _secret_value(getattr(request, "pin", None))
@@ -337,19 +364,7 @@ class SigningService:
                     app_settings,
                     validate_connection=False,
                 )
-            visible = request.visible_signature
-            if request.qr_code and visible is None:
-                visible = True
-            appearance = appearance_from_settings(
-                app_settings,
-                visible=visible,
-                page=request.signature_page,
-                qr_enabled=request.qr_code,
-                template=request.signature_template,
-                position=request.signature_position,
-                width_mm=request.width_mm,
-                height_mm=request.height_mm,
-            )
+            appearance = resolve_request_appearance(app_settings, request)
 
             backend = getattr(api_settings, "signing_backend", "pkcs11")
             cert_id: bytes | None = None

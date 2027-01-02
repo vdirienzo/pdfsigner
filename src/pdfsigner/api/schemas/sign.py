@@ -39,7 +39,9 @@ class SignRequest(BaseModel):
             template, None uses configured default)
         signature_position: Visible signature position: auto, bottom_right,
             bottom_left, bottom_center, top_right, top_left
-        qr_code: Whether to include an offline-verifiable QR code in the stamp
+        qr_code: Whether to include an offline-verifiable QR code in the stamp.
+            QR codes require a visible stamp: qr_code=True with
+            visible_signature=False is rejected with 422.
         field_name: Existing signature field to fill instead of creating a new one
         width_mm: Explicit visible signature width override in millimetres
         height_mm: Explicit visible signature height override in millimetres
@@ -89,7 +91,8 @@ class SignRequest(BaseModel):
     qr_code: bool | None = Field(
         None,
         description=(
-            "Include offline-verifiable QR code in visible stamp (None uses configured default)"
+            "Include offline-verifiable QR code in visible stamp (None uses configured default; "
+            "rejected with visible_signature=false)"
         ),
     )
     field_name: str | None = Field(
@@ -169,6 +172,13 @@ class SignRequest(BaseModel):
         """Archive timestamps require DSS/LTV embedding in the same signature."""
         if self.add_archive_ts and not self.embed_ltv:
             raise ValueError("add_archive_ts requires embed_ltv=True")
+        return self
+
+    @model_validator(mode="after")
+    def validate_qr_requires_visible(self) -> "SignRequest":
+        """QR codes require a visible stamp; reject contradictory requests."""
+        if self.qr_code is True and self.visible_signature is False:
+            raise ValueError("qr_code requires visible_signature=true")
         return self
 
 

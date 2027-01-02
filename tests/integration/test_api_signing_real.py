@@ -479,6 +479,20 @@ async def test_unknown_template_returns_400_before_job_and_invalid_position_422(
     assert invalid_position.json()["detail"]["error_code"] == "invalid_position"
     assert list(configured_signing.temp_dir.glob("upload_*")) == []
 
+    qr_invisible = await client.post(
+        "/api/v1/sign/",
+        files={"file": ("document.pdf", _make_pdf_bytes(), "application/pdf")},
+        data={
+            "embed_ltv": "false",
+            "qr_code": "true",
+            "visible_signature": "false",
+        },
+        headers=auth_headers,
+    )
+    assert qr_invisible.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert qr_invisible.json()["detail"]["error_code"] == "qr_requires_visible"
+    assert list(configured_signing.temp_dir.glob("upload_*")) == []
+
 
 async def test_tsa_override_handler_withholds_configured_credentials(
     client, auth_headers, configured_signing: SimpleNamespace, monkeypatch

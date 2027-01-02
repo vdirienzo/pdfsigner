@@ -9,6 +9,7 @@ Supports real mode and dry-run.
 
 import argparse
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +24,10 @@ from pdfsigner.core.signer.appearance_defaults import (
     validate_template_name,
 )
 from pdfsigner.core.signer.batch_manager import BatchManager
-from pdfsigner.core.signer.lta_handler import create_lta_handler_from_settings
+from pdfsigner.core.signer.lta_handler import (
+    create_lta_handler_from_settings,
+    validate_tsa_url,
+)
 from pdfsigner.core.signer.output_paths import prepare_output_dir
 from pdfsigner.core.token.cert_selector import CertificateSelector
 from pdfsigner.core.token.nss_handler import NSSHandler
@@ -55,6 +59,14 @@ def cmd_sign(args: argparse.Namespace) -> int:
 
         logger.info(f"Files to sign: {len(pdf_files)}")
 
+        if not _check_report_inputs(args, pdf_files):
+            return 1
+
+        _, tsa_error = _checked_tsa_url(args)
+        if tsa_error:
+            logger.error(f"Invalid TSA URL: {tsa_error}")
+            return 1
+
         raw_template = getattr(args, "template", None)
         if raw_template is not None:
             try:
@@ -63,13 +75,13 @@ def cmd_sign(args: argparse.Namespace) -> int:
                 logger.error(f"Invalid template: {exc}")
                 return 1
 
+        output_dir_error = _output_dir_error(args)
+        if output_dir_error:
+            logger.error(f"Invalid output directory: {output_dir_error}")
+            return 1
         raw_output_dir = getattr(args, "output_dir", None)
         if raw_output_dir is not None:
-            try:
-                args.output_dir = prepare_output_dir(raw_output_dir)
-            except (OSError, ValueError) as exc:
-                logger.error(f"Invalid output directory: {exc}")
-                return 1
+            args.output_dir = prepare_output_dir(raw_output_dir)
 
         # Determine if we're in dry-run mode
         dry_run = _dry_run_mode or get_settings().dry_run
@@ -92,6 +104,17 @@ def cmd_sign(args: argparse.Namespace) -> int:
 
 def _sign_dry_run(args: argparse.Namespace, pdf_files: list[Path]) -> int:
     """Sign in simulation mode (dry-run)."""
+    if not _check_report_inputs(args, pdf_files):
+        return 1
+    _, tsa_error = _checked_tsa_url(args)
+    if tsa_error:
+        logger.error(f"Invalid TSA URL: {tsa_error}")
+        return 1
+    output_dir_error = _output_dir_error(args)
+    if output_dir_error:
+        logger.error(f"Invalid output directory: {output_dir_error}")
+        return 1
+
     from pdfsigner.core.mock import MockBatchManager, MockNSSHandler, create_mock_certificate
 
     print("\n" + "=" * 60)
@@ -161,7 +184,7 @@ def _sign_dry_run(args: argparse.Namespace, pdf_files: list[Path]) -> int:
     _print_result_verification(result)
     _print_result_warnings(result)
     exit_code = 0 if result.all_successful else 1
-    if not _write_report_if_requested(args, result, dry_run=True):
+    if not _write_report_if_requested(args, result, dry_run=True, input_files=pdf_files):
         exit_code = 1
     if result.all_successful:
         print(f"✓ [DRY-RUN] {result.successful} file(s) copied with _signed suffix")
@@ -274,6 +297,17 @@ def _scan_phi_for_files(files: list[Path], skip_confirmation: bool = False) -> b
 
 def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
     """Real signing with USB token."""
+    if not _check_report_inputs(args, pdf_files):
+        return 1
+    tsa_override, tsa_error = _checked_tsa_url(args)
+    if tsa_error:
+        logger.error(f"Invalid TSA URL: {tsa_error}")
+        return 1
+    output_dir_error = _output_dir_error(args)
+    if output_dir_error:
+        logger.error(f"Invalid output directory: {output_dir_error}")
+        return 1
+
     # Check if PHI scanning is requested
     if getattr(args, "scan_phi", False):
         skip_confirmation = getattr(args, "yes", False)
@@ -322,7 +356,6 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
     cert = certs[cert_index]
     logger.info(f"Using certificate: {cert.display_name}")
 
-    tsa_override = getattr(args, "tsa_url", None)
     try:
         if tsa_override:
             lta_handler = create_lta_handler_from_settings(tsa_url_override=tsa_override)
@@ -385,7 +418,7 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
     _print_result_verification(result)
     _print_result_warnings(result)
     exit_code = 0 if result.all_successful else 1
-    if not _write_report_if_requested(args, result, dry_run=False):
+    if not _write_report_if_requested(args, result, dry_run=False, input_files=pdf_files):
         exit_code = 1
     if result.all_successful:
         print(f"\n✓ {result.successful} file(s) signed successfully")
@@ -675,12 +708,104 @@ def _build_report(result: Any, *, dry_run: bool) -> dict[str, Any]:
     }
 
 
-def _write_report_if_requested(args: argparse.Namespace, result: Any, *, dry_run: bool) -> bool:
+def _paths_collide(first: Path, second: Path) -> bool:
+    """Return True when two paths refer to the same location."""
+    first = Path(first)
+    second = Path(second)
+    try:
+        if first.resolve(strict=False) == second.resolve(strict=False):
+            return True
+    except OSError:
+        pass
+    if os.path.abspath(os.fspath(first)) == os.path.abspath(os.fspath(second)):
+        return True
+    try:
+        if first.exists() and second.exists() and os.path.samefile(first, second):
+            return True
+    except OSError:
+        pass
+    try:
+        norm_first = os.path.normcase(os.path.abspath(os.fspath(first))).casefold()
+        norm_second = os.path.normcase(os.path.abspath(os.fspath(second))).casefold()
+        return norm_first == norm_second
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def _checked_tsa_url(args: argparse.Namespace) -> tuple[str | None, str | None]:
+    """Validate an optional CLI --tsa-url override early (before token/PIN)."""
+    raw = getattr(args, "tsa_url", None)
+    if not raw:
+        return None, None
+    try:
+        return validate_tsa_url(str(raw)), None
+    except ValueError as exc:
+        return None, str(exc)
+
+
+def _output_dir_error(args: argparse.Namespace) -> str | None:
+    """Return an output-dir validation error message, or None when valid."""
+    raw = getattr(args, "output_dir", None)
+    if raw is None:
+        return None
+    try:
+        prepare_output_dir(raw)
+    except (OSError, ValueError) as exc:
+        return str(exc)
+    return None
+
+
+def _check_report_inputs(args: argparse.Namespace, pdf_files: list[Path]) -> bool:
+    """Reject a --report path that would overwrite one of the input PDFs."""
+    raw_report = getattr(args, "report", None)
+    if raw_report is None:
+        return True
+    report_path = Path(raw_report)
+    for pdf in pdf_files:
+        if _paths_collide(report_path, Path(pdf)):
+            logger.error(
+                f"Report path {report_path} collides with input file {pdf}; refusing to overwrite"
+            )
+            return False
+    return True
+
+
+def _report_collision(
+    report_path: Path,
+    result: Any,
+    input_files: list[Path] | None,
+) -> str | None:
+    """Return a description of any input/output collision for report_path."""
+    candidates: list[tuple[str, Path]] = [("input", Path(path)) for path in (input_files or [])]
+    for item in getattr(result, "results", None) or []:
+        raw_input = getattr(item, "input_path", None)
+        raw_output = getattr(item, "output_path", None)
+        if raw_input is not None:
+            candidates.append(("input", Path(raw_input)))
+        if raw_output is not None:
+            candidates.append(("output", Path(raw_output)))
+    for label, candidate in candidates:
+        if _paths_collide(report_path, candidate):
+            return f"Report path {report_path} collides with {label} file {candidate}"
+    return None
+
+
+def _write_report_if_requested(
+    args: argparse.Namespace,
+    result: Any,
+    *,
+    dry_run: bool,
+    input_files: list[Path] | None = None,
+) -> bool:
     """Write the JSON results report when --report was provided."""
     report_path = getattr(args, "report", None)
     if report_path is None:
         return True
     path = Path(report_path)
+    collision = _report_collision(path, result, input_files)
+    if collision is not None:
+        logger.error(f"{collision}; refusing to overwrite")
+        return False
     try:
         if path.parent != Path("."):
             path.parent.mkdir(parents=True, exist_ok=True)

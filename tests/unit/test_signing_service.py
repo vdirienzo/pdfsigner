@@ -289,6 +289,39 @@ def test_worker_empty_template_disables_configured_template_and_uses_settings_po
     assert appearance.qr_enabled is True
 
 
+def test_worker_validates_template_existence_before_building_credentials(tmp_path, monkeypatch):
+    api_settings = _api_settings(tmp_path)
+    app_settings = _app_settings(tmp_path)
+    _configure(monkeypatch, api_settings, app_settings)
+    service = SigningService(api_settings)
+    job_id, job = _make_job(service, tmp_path)
+    calls: list[str] = []
+
+    def fake_p12(path, password):
+        calls.append("p12")
+        return object()
+
+    class ForbiddenPDFSigner:
+        def __init__(self, *args, **kwargs):
+            calls.append("signer")
+
+    monkeypatch.setattr(signing_service_module, "create_pkcs12_signer", fake_p12)
+    monkeypatch.setattr(signing_service_module, "PDFSigner", ForbiddenPDFSigner)
+
+    asyncio.run(
+        service.sign_pdf_background(
+            job_id,
+            SignRequest(signature_template="missing_template_xyz", embed_ltv=False),
+        )
+    )
+
+    assert job.status == "failed"
+    assert job.error_code == "invalid_template"
+    assert "template" in (job.error or "").lower()
+    assert job.verified is None
+    assert calls == []
+
+
 def test_worker_tsa_override_withholds_configured_credentials(tmp_path, monkeypatch):
     api_settings = _api_settings(tmp_path)
     app_settings = _app_settings(

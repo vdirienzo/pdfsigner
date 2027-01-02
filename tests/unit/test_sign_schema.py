@@ -55,6 +55,14 @@ class TestSignRequestAppearanceFields:
     def test_blank_position_uses_settings_default(self):
         assert SignRequest(signature_position="   ").signature_position is None
 
+    def test_qr_code_with_explicit_invisible_signature_is_rejected(self):
+        with pytest.raises(ValidationError, match="qr_code requires visible_signature=true"):
+            SignRequest(qr_code=True, visible_signature=False)
+
+        assert SignRequest(qr_code=True).visible_signature is None
+        assert SignRequest(qr_code=True, visible_signature=None).qr_code is True
+        assert SignRequest(qr_code=False, visible_signature=False).qr_code is False
+
     def test_template_max_length(self):
         with pytest.raises(ValidationError):
             SignRequest(signature_template="x" * 256)

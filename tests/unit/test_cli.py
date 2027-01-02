@@ -1524,6 +1524,20 @@ class TestCLISignParityOptions:
         assert defaults["report"] is None
         assert defaults["no_ltv"] is False
 
+    def test_parser_rejects_empty_output_dir(self, monkeypatch):
+        def forbidden_cmd_sign(_args):
+            raise AssertionError("argparse must reject empty --output-dir before command")
+
+        monkeypatch.setattr("pdfsigner.main.cmd_sign", forbidden_cmd_sign)
+        with patch.object(
+            sys,
+            "argv",
+            ["pdfsigner", "sign", "document.pdf", "--output-dir", ""],
+        ):
+            with pytest.raises(SystemExit) as exc_info:
+                main()
+        assert exc_info.value.code == 2
+
     def test_parse_page_all_is_preserved(self):
         from pdfsigner.cli.sign import _parse_page
 
@@ -1804,6 +1818,134 @@ class TestCLISignParityOptions:
         assert entry["verification"] is None
         assert entry["verification_skipped_reason"] == "dry_run"
         assert "Verification skipped: dry-run mode" in entry["warnings"]
+
+    def test_report_path_cannot_overwrite_input_pdf(self, tmp_path, monkeypatch):
+        from pdfsigner.cli.sign import _sign_real
+
+        pdf = _make_pdf(tmp_path / "report-input.pdf")
+        original = pdf.read_bytes()
+
+        def forbidden_nss():
+            raise AssertionError("input/report collision must fail before token access")
+
+        monkeypatch.setattr("pdfsigner.cli.sign.NSSHandler", forbidden_nss)
+        args = SimpleNamespace(
+            cert=None,
+            page=None,
+            visible=False,
+            qr_code=None,
+            reason=None,
+            location=None,
+            contact=None,
+            overwrite=False,
+            field=None,
+            scan_phi=False,
+            report=pdf,
+        )
+
+        assert _sign_real(args, [pdf]) == 1
+        assert pdf.read_bytes() == original
+        assert not pdf.read_bytes().startswith(b"{")
+
+    def test_report_path_cannot_overwrite_generated_output(self, tmp_path, monkeypatch):
+        from pdfsigner.cli.sign import _sign_real
+
+        pdf = _make_pdf(tmp_path / "report-output.pdf")
+        original = pdf.read_bytes()
+        out_dir = tmp_path / "out"
+        output_path = out_dir / "report-output_signed.pdf"
+        signed_bytes = b"%PDF-1.4 signed output bytes"
+
+        def result_factory(_kwargs):
+            out_dir.mkdir(parents=True, exist_ok=True)
+            output_path.write_bytes(signed_bytes)
+            return BatchResult(
+                total=1,
+                successful=1,
+                failed=0,
+                results=[
+                    SigningResult(
+                        success=True,
+                        input_path=pdf,
+                        output_path=output_path,
+                    )
+                ],
+            )
+
+        monkeypatch.setattr("pdfsigner.cli.sign.get_settings", lambda: self._settings())
+        self._patch_real_sign_dependencies(
+            monkeypatch,
+            result_factory=result_factory,
+            lta_factory=lambda *args, **kwargs: None,
+        )
+        args = SimpleNamespace(
+            cert=None,
+            page=None,
+            visible=False,
+            qr_code=None,
+            reason=None,
+            location=None,
+            contact=None,
+            overwrite=False,
+            field=None,
+            scan_phi=False,
+            output_dir=out_dir,
+            report=output_path,
+        )
+
+        assert _sign_real(args, [pdf]) == 1
+        assert output_path.read_bytes() == signed_bytes
+        assert pdf.read_bytes() == original
+
+    def test_real_sign_invalid_tsa_fails_before_token_and_pin(self, tmp_path, monkeypatch):
+        from pdfsigner.cli.sign import _sign_real
+
+        pdf = _make_pdf(tmp_path / "early-tsa.pdf")
+
+        def forbidden_token():
+            raise AssertionError("invalid --tsa-url must fail before token/PIN")
+
+        def forbidden_pin():
+            raise AssertionError("invalid --tsa-url must fail before token/PIN")
+
+        monkeypatch.setattr("pdfsigner.cli.sign.NSSHandler", forbidden_token)
+        monkeypatch.setattr("pdfsigner.cli.sign.get_pin_from_user", forbidden_pin)
+        args = SimpleNamespace(
+            cert=None,
+            page=None,
+            visible=False,
+            qr_code=None,
+            tsa_url="ftp://bad.example/tsr",
+            reason=None,
+            location=None,
+            contact=None,
+            overwrite=False,
+            field=None,
+            scan_phi=False,
+        )
+
+        assert _sign_real(args, [pdf]) == 1
+
+    def test_dry_run_invalid_tsa_is_rejected(self, tmp_path, monkeypatch):
+        from pdfsigner.cli.sign import _sign_dry_run
+
+        pdf = _make_pdf(tmp_path / "dry-bad-tsa.pdf")
+
+        def forbidden_pin():
+            raise AssertionError("invalid --tsa-url must fail before prompt")
+
+        monkeypatch.setattr("pdfsigner.cli.sign.get_pin_from_user", forbidden_pin)
+        args = SimpleNamespace(
+            page=None,
+            visible=False,
+            qr_code=None,
+            tsa_url="https://user:secret@tsa.example.test/tsr",
+            overwrite=False,
+            field=None,
+        )
+
+        assert _sign_dry_run(args, [pdf]) == 1
+        assert not (tmp_path / "dry-bad-tsa_signed.pdf").exists()
 
 
 def test_spanish_skip_status_has_no_double_prefix_or_duplicate(capsys):

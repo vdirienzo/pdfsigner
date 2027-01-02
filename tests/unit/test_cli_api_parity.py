@@ -12,10 +12,7 @@ from pydantic import SecretStr
 from pdfsigner.api.schemas.sign import SignRequest
 from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
 from pdfsigner.core.signer import lta_handler as lta_handler_module
-from pdfsigner.core.signer.appearance_defaults import (
-    SUPPORTED_POSITIONS,
-    appearance_from_settings,
-)
+from pdfsigner.core.signer.appearance_defaults import SUPPORTED_POSITIONS
 from pdfsigner.core.signer.lta_handler import LTAHandler, create_lta_handler_from_settings
 from pdfsigner.main import main
 
@@ -149,6 +146,7 @@ class TestCLIAPIOptionParity:
         assert "custom" not in SUPPORTED_POSITIONS
 
     def test_cli_and_api_resolve_same_shared_appearance(self, monkeypatch):
+        from pdfsigner.api.services.signing_service import resolve_request_appearance
         from pdfsigner.cli.sign import _resolve_cli_appearance
 
         settings = _settings(
@@ -173,17 +171,7 @@ class TestCLIAPIOptionParity:
             signature_template="minimal",
             signature_position="top_left",
         )
-        visible = request.visible_signature
-        if request.qr_code and visible is None:
-            visible = True
-        api_appearance = appearance_from_settings(
-            settings,
-            visible=visible,
-            page=request.signature_page,
-            qr_enabled=request.qr_code,
-            template=request.signature_template,
-            position=request.signature_position,
-        )
+        api_appearance = resolve_request_appearance(settings, request)
 
         for field in (
             "visible",

@@ -81,6 +81,8 @@ def _map_validation_error(exc: ValidationError) -> tuple[str, str]:
             code = "invalid_position"
         elif "signature_template" in location or "signature_template" in message:
             code = "invalid_template"
+        elif "qr_code" in location or "qr_code" in raw_message:
+            code = "qr_requires_visible"
         elif "width_mm" in location or "height_mm" in location:
             code = "invalid_dimensions"
         elif "pdf_password" in location:
@@ -200,9 +202,11 @@ async def sign_document(
 
     Accepts a PDF file and signing parameters (template, position, QR code,
     field, dimensions, LTV/archive timestamps, optional TSA override), creates
-    a background job, and returns a job ID for tracking. The signing credential
-    is configured server-side; token PINs are only accepted per request when
-    ``allow_request_pin`` is enabled.
+    a background job, and returns a job ID for tracking. Identical to CLI
+    options, QR codes require a visible stamp: ``qr_code=true`` with
+    ``visible_signature=false`` is rejected with 422 ``qr_requires_visible``.
+    The signing credential is configured server-side; token PINs are only
+    accepted per request when ``allow_request_pin`` is enabled.
     """
     api_settings = get_api_settings()
     if not signing_status(api_settings)["configured"]:
