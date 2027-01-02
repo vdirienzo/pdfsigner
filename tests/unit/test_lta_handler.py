@@ -4,10 +4,12 @@ test_lta_handler.py - Tests for LTAHandler
 Author: Homero Thompson del Lago del Terror
 """
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
+from pydantic import SecretStr
 
 from pdfsigner.core.signer.lta_handler import (
     LTAHandler,
@@ -34,12 +36,12 @@ class TestTSAConfig:
         config = TSAConfig(
             url="https://tsa.example.com",
             username="user",
-            password="pass",
+            password="pass",  # noqa: S106
             timeout=60,
         )
 
         assert config.username == "user"
-        assert config.password == "pass"
+        assert config.password == "pass"  # noqa: S105
         assert config.timeout == 60
 
 
@@ -61,6 +63,226 @@ class TestLTAHandlerInit:
 
         assert handler.tsa_config is not None
         assert handler.tsa_config.url == "https://test.tsa.example.com"
+
+
+class TestLTAHandlerFromSettings:
+    """Tests for LTAHandler.from_settings classmethod."""
+
+    def test_from_settings_without_url(self):
+        settings = SimpleNamespace(
+            tsa_url="",
+            tsa_username=None,
+            tsa_password=None,
+        )
+
+        handler = LTAHandler.from_settings(settings)
+
+        assert handler.tsa_config.url == ""
+        assert handler.tsa_config.username is None
+        assert handler.tsa_config.password is None
+
+    def test_from_settings_reads_credentials_without_validating(self):
+        settings = SimpleNamespace(
+            tsa_url="https://tsa.example.com",
+            tsa_username="tsa-user",
+            tsa_password=SecretStr("tsa-secret"),
+        )
+
+        with patch.object(
+            LTAHandler,
+            "validate_tsa_connection",
+            side_effect=AssertionError("validation must not run by default"),
+        ):
+            handler = LTAHandler.from_settings(settings)
+
+        assert handler.tsa_config.url == "https://tsa.example.com"
+        assert handler.tsa_config.username == "tsa-user"
+        assert handler.tsa_config.password == "tsa-secret"  # noqa: S105
+
+    def test_from_settings_default_does_not_touch_network(self):
+        settings = SimpleNamespace(
+            tsa_url="https://tsa.example.com",
+            tsa_username=None,
+            tsa_password=None,
+        )
+
+        with patch(
+            "pdfsigner.core.signer.lta_handler.requests.head",
+            side_effect=AssertionError("must not validate connection"),
+        ):
+            handler = LTAHandler.from_settings(settings)
+
+        assert handler.tsa_config.url == "https://tsa.example.com"
+
+    def test_from_settings_validate_connection_true_calls_validation(self):
+        settings = SimpleNamespace(
+            tsa_url="https://tsa.example.com",
+            tsa_username=None,
+            tsa_password=None,
+        )
+
+        with patch(
+            "pdfsigner.core.signer.lta_handler.requests.head",
+            return_value=MagicMock(status_code=200),
+        ) as mock_head:
+            handler = LTAHandler.from_settings(settings, validate_connection=True)
+
+        assert handler.tsa_config.url == "https://tsa.example.com"
+        mock_head.assert_called_once()
+
+    def test_from_settings_validate_connection_failure_propagates(self):
+        settings = SimpleNamespace(
+            tsa_url="https://tsa.example.com",
+            tsa_username=None,
+            tsa_password=None,
+        )
+
+        with patch(
+            "pdfsigner.core.signer.lta_handler.requests.head",
+            side_effect=requests.exceptions.ConnectionError(),
+        ):
+            with pytest.raises(TSAConnectionError):
+                LTAHandler.from_settings(settings, validate_connection=True)
+
+    def test_from_settings_validate_connection_without_url_does_not_validate(self):
+        settings = SimpleNamespace(
+            tsa_url="",
+            tsa_username=None,
+            tsa_password=None,
+        )
+
+        with patch(
+            "pdfsigner.core.signer.lta_handler.requests.head",
+            side_effect=AssertionError("must not validate when no URL"),
+        ):
+            handler = LTAHandler.from_settings(settings, validate_connection=True)
+
+        assert handler.tsa_config.url == ""
+
+
+class TestLTAHandlerArchiveTimestampers:
+    """Tests for get_archive_timestampers."""
+
+    def test_no_urls_returns_empty_list(self):
+        handler = LTAHandler(TSAConfig(url=""))
+
+        assert handler.get_archive_timestampers([]) == []
+        assert handler.get_archive_timestampers(None) == []
+
+    def test_primary_only_uses_configured_auth_and_timeout(self):
+        config = TSAConfig(
+            url="https://tsa.example.com",
+            username="tsa-user",
+            password="tsa-secret",  # noqa: S106
+            timeout=17,
+        )
+        handler = LTAHandler(config)
+
+        timestampers = handler.get_archive_timestampers([])
+
+        assert len(timestampers) == 1
+        assert timestampers[0] is handler.get_timestamper()
+        assert timestampers[0].url == "https://tsa.example.com"
+        assert timestampers[0].timeout == 17
+        assert timestampers[0].auth is not None
+        assert timestampers[0].auth.username == "tsa-user"
+        assert timestampers[0].auth.password == "tsa-secret"  # noqa: S105
+
+    def test_primary_without_credentials_has_no_auth(self):
+        handler = LTAHandler(TSAConfig(url="https://tsa.example.com", timeout=12))
+
+        timestampers = handler.get_archive_timestampers(["https://fallback.example.com"])
+
+        assert len(timestampers) == 2
+        assert timestampers[0].auth is None
+        assert timestampers[1].auth is None
+        assert timestampers[0].timeout == 12
+        assert timestampers[1].timeout == 12
+
+    def test_fallback_urls_never_receive_primary_credentials(self):
+        config = TSAConfig(
+            url="https://primary.example.com/tsa",
+            username="primary-user",
+            password="primary-secret",  # noqa: S106
+            timeout=9,
+        )
+        handler = LTAHandler(config)
+
+        timestampers = handler.get_archive_timestampers(
+            [
+                "https://fallback1.example.com/tsa",
+                "https://fallback2.example.com/tsa",
+            ]
+        )
+
+        assert [ts.url for ts in timestampers] == [
+            "https://primary.example.com/tsa",
+            "https://fallback1.example.com/tsa",
+            "https://fallback2.example.com/tsa",
+        ]
+        assert timestampers[0].auth is not None
+        assert timestampers[1].auth is None
+        assert timestampers[2].auth is None
+        assert all(ts.timeout == 9 for ts in timestampers)
+
+    def test_fallback_only_without_primary_has_no_auth(self):
+        handler = LTAHandler(
+            TSAConfig(url="", username="unused", password="unused")  # noqa: S106
+        )
+
+        timestampers = handler.get_archive_timestampers(["https://fallback.example.com/tsa"])
+
+        assert len(timestampers) == 1
+        assert timestampers[0].url == "https://fallback.example.com/tsa"
+        assert timestampers[0].auth is None
+
+    def test_skips_blank_duplicate_and_primary_urls_preserving_order(self):
+        config = TSAConfig(
+            url="https://primary.example.com/tsa",
+            username="primary-user",
+            password="primary-secret",  # noqa: S106
+            timeout=8,
+        )
+        handler = LTAHandler(config)
+
+        timestampers = handler.get_archive_timestampers(
+            [
+                "",
+                "   ",
+                "https://primary.example.com/tsa",
+                " https://fallback.example.com/tsa ",
+                "https://fallback.example.com/tsa",
+                "https://fallback2.example.com/tsa",
+            ]
+        )
+
+        assert [ts.url for ts in timestampers] == [
+            "https://primary.example.com/tsa",
+            "https://fallback.example.com/tsa",
+            "https://fallback2.example.com/tsa",
+        ]
+        assert timestampers[0].auth is not None
+        assert timestampers[1].auth is None
+        assert timestampers[2].auth is None
+
+    def test_accepts_single_string_and_generator_extra_urls(self):
+        handler = LTAHandler(TSAConfig(url="https://primary.example.com/tsa"))
+
+        single = handler.get_archive_timestampers("https://fallback.example.com/tsa")
+        generator = handler.get_archive_timestampers(
+            url
+            for url in ["https://fallback1.example.com/tsa", "https://fallback2.example.com/tsa"]
+        )
+
+        assert [ts.url for ts in single] == [
+            "https://primary.example.com/tsa",
+            "https://fallback.example.com/tsa",
+        ]
+        assert [ts.url for ts in generator] == [
+            "https://primary.example.com/tsa",
+            "https://fallback1.example.com/tsa",
+            "https://fallback2.example.com/tsa",
+        ]
 
 
 class TestLTAHandlerValidateConnection:
@@ -103,7 +325,7 @@ class TestLTAHandlerValidateConnection:
         config = TSAConfig(
             url="https://tsa.example.com",
             username="user",
-            password="pass",
+            password="pass",  # noqa: S106
         )
         handler = LTAHandler(config)
 
@@ -177,7 +399,7 @@ class TestLTAHandlerGetTimestamper:
         config = TSAConfig(
             url="https://tsa.example.com",
             username="user",
-            password="pass",
+            password="pass",  # noqa: S106
         )
         handler = LTAHandler(config)
 
@@ -302,4 +524,4 @@ class TestCreateLTAHandlerFromSettings:
                 handler = create_lta_handler_from_settings()
 
         assert handler.tsa_config.username == "testuser"
-        assert handler.tsa_config.password == "testpass"
+        assert handler.tsa_config.password == "testpass"  # noqa: S105
