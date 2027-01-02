@@ -1214,3 +1214,169 @@ msgstr "Certificat approuvé — échec de la validation : {}"
 
 msgid "Certificate trusted — signature is still not valid and trusted"
 msgstr "Certificat approuvé — la signature n'est toujours pas valide et approuvée"
+
+# Help dialog
+msgid "Usually at <code>~/.nss</code>. Configure it in Preferences."
+msgstr "Généralement dans <code>~/.nss</code>. Configurez-le dans Préférences."
+
+msgid "What is PDFSigner?"
+msgstr "Qu'est-ce que PDFSigner ?"
+
+msgid "PDFSigner signs PDF documents with a PKCS#11/NSS cryptographic token or a PKCS#12 (.p12/.pfx) certificate file. It includes a PySide6 desktop app, a CLI and a REST API. Digital signatures confirm who signed a document, detect modifications, and provide non-repudiation."
+msgstr "PDFSigner signe les documents PDF avec un jeton cryptographique PKCS#11/NSS ou un fichier de certificat PKCS#12 (.p12/.pfx). Il comprend une application de bureau PySide6, une CLI et une API REST. Les signatures numériques confirment qui a signé un document, détectent les modifications et assurent la non-répudiation."
+
+msgid "Requirements"
+msgstr "Prérequis"
+
+msgid "To sign documents you need either a hardware token or a PKCS#12 certificate:"
+msgstr "Pour signer des documents, il faut soit un jeton matériel, soit un certificat PKCS#12 :"
+
+msgid "PKCS#12 certificate: a .p12/.pfx file and its password. No NSS database or token PIN is needed. The NSS database is only used for the token path, and dry-run mode simulates signing without a token or certificate."
+msgstr "Certificat PKCS#12 : un fichier .p12/.pfx et son mot de passe. Aucune base de données NSS ni code PIN de jeton n'est nécessaire. La base NSS n'est utilisée que pour le jeton, et le mode simulation simule la signature sans jeton ni certificat."
+
+msgid "How to sign a document?"
+msgstr "Comment signer un document ?"
+
+msgid "Add files: drag PDFs to the window, press Ctrl+O or click Add PDFs…. Then choose credentials: press F5 and enter the token PIN, or click Import .p12… on the certificate card and enter the PKCS#12 password. The certificate card shows subject, issuer, serial, source and expiry."
+msgstr "Ajouter des fichiers : glissez des PDF dans la fenêtre, appuyez sur Ctrl+O ou cliquez sur Ajouter des PDF…. Choisissez ensuite les identifiants : appuyez sur F5 et saisissez le code PIN du jeton, ou cliquez sur Importer .p12… sur la carte du certificat et saisissez le mot de passe PKCS#12. La carte du certificat affiche le titulaire, l'émetteur, le numéro de série, la source et l'expiration."
+
+msgid "Configure options: click Sign PDFs to choose a visible stamp or template, page, position (or custom placement in the preview), an existing /Sig field, appearance handling and optional reason, location and contact metadata."
+msgstr "Configurer les options : cliquez sur Signer les PDF pour choisir un tampon visible ou un modèle, la page, la position (ou un placement personnalisé dans l'aperçu), un champ /Sig existant, la gestion de l'apparence et des métadonnées facultatives de motif, lieu et contact."
+
+msgid "Enter the PIN or certificate password. If the output file already exists, choose Save copy, Replace or Cancel. The signed file is written atomically and the original is not modified. By default it is named document_signed.pdf; configure the suffix and overwrite behavior in Preferences. Progress, cancellation, warnings and per-file results appear inline."
+msgstr "Saisissez le code PIN ou le mot de passe du certificat. Si le fichier de sortie existe déjà, choisissez Enregistrer une copie, Remplacer ou Annuler. Le fichier signé est écrit atomiquement et l'original n'est pas modifié. Par défaut, il s'appelle document_signed.pdf ; configurez le suffixe et le comportement d'écrasement dans Préférences. La progression, l'annulation, les avertissements et les résultats par fichier s'affichent en ligne."
+
+msgid "Signature Options"
+msgstr "Options de signature"
+
+msgid "Visible vs invisible signature — Visible adds a stamp or seal with the signer name, date and optional QR code; choose a built-in or custom template, or the text stamp without a template. Invisible adds no visible mark, is equally valid cryptographically and is checked by Validate Signatures."
+msgstr "Signature visible ou invisible — Visible ajoute un tampon ou cachet avec le nom du signataire, la date et un code QR facultatif ; choisissez un modèle intégré ou personnalisé, ou le tampon texte sans modèle. Invisible n'ajoute aucune marque visible, reste valable cryptographiquement et est vérifiée par Valider les signatures."
+
+msgid "Templates and appearance — The selected template controls the stamp layout, size, image and QR code. The text stamp uses the width, height, image and QR preferences. QR can be overlaid on a template without its own QR layer."
+msgstr "Modèles et apparence — Le modèle sélectionné contrôle la mise en page, la taille, l'image et le code QR du tampon. Le tampon texte utilise les préférences de largeur, hauteur, image et QR. Le QR peut être superposé à un modèle sans sa propre couche QR."
+
+msgid "Page and position — Page: last (default), first, all, or a specific page number. With 'all', one cryptographic signature is applied and the other pages receive visual-only copies of the stamp. Position: automatic free-space placement or a named position (bottom right, bottom left, bottom center, top right, top left); use Custom (select in preview)… or Preview to place the stamp exactly."
+msgstr "Page et position — Page : dernière (par défaut), première, toutes ou un numéro de page précis. Avec 'all', une seule signature cryptographique est appliquée et les autres pages reçoivent des copies uniquement visuelles du tampon. Position : placement automatique dans l'espace libre ou position nommée (bas droite, bas gauche, bas centre, haut droite, haut gauche) ; utilisez Personnalisé (sélectionner dans l'aperçu)… ou Aperçu pour placer le tampon exactement."
+
+msgid "Existing signature fields — Choose an existing AcroForm /Sig field to fill it in place without adding a new field. Existing appearances are preserved unless you enable stamping, and field locks, seed values and rotation are respected."
+msgstr "Champs de signature existants — Choisissez un champ AcroForm /Sig existant pour le remplir sur place sans ajouter de nouveau champ. Les apparences existantes sont conservées sauf si vous activez le tamponnage, et les verrouillages de champ, les valeurs de graine et la rotation sont respectés."
+
+msgid "Encrypted PDFs"
+msgstr "PDF chiffrés"
+
+msgid "Signing and validation both support password-protected PDFs. Enter the password when prompted; PDFSigner uses it only in memory and never writes it to logs. Permissions are enforced: filling an existing field requires form-filling permission and creating a new field requires modification permission, so use the owner password when a document is restricted. Validation prompts only for user-initiated validation; automatic scanning does not open dialogs. In the CLI, use pdfsigner validate --password-stdin or pdfsigner verify-qr --password-stdin and pipe the password on one line."
+msgstr "La signature et la validation prennent en charge les PDF protégés par mot de passe. Saisissez le mot de passe lorsqu'il est demandé ; PDFSigner ne l'utilise qu'en mémoire et ne l'écrit jamais dans les journaux. Les autorisations sont appliquées : remplir un champ existant nécessite l'autorisation de remplissage de formulaire et créer un nouveau champ nécessite l'autorisation de modification ; utilisez donc le mot de passe propriétaire lorsqu'un document est restreint. La validation ne demande un mot de passe que pour les validations lancées par l'utilisateur ; l'analyse automatique n'ouvre pas de boîte de dialogue. En CLI, utilisez pdfsigner validate --password-stdin ou pdfsigner verify-qr --password-stdin et fournissez le mot de passe sur une ligne."
+
+msgid "QR verification"
+msgstr "Vérification QR"
+
+msgid "Visible signatures can include an offline-verifiable QR payload (pdfsigner://verify/1?...) that points to the signature field, certificate fingerprint and document hash. A QR code is only a locator, not proof by itself. Verify it with pdfsigner verify-qr signed.pdf --payload 'pdfsigner://verify/1?...' or --qr-image qr.png (image decoding requires the optional qr extra with zxing-cpp). Legacy JSON QR codes are rejected as unverifiable."
+msgstr "Les signatures visibles peuvent inclure une charge QR vérifiable hors ligne (pdfsigner://verify/1?...) qui pointe vers le champ de signature, l'empreinte du certificat et le hachage du document. Un code QR n'est qu'un localisateur, pas une preuve en soi. Vérifiez-le avec pdfsigner verify-qr signed.pdf --payload 'pdfsigner://verify/1?...' ou --qr-image qr.png (le décodage d'image nécessite l'extra facultatif qr avec zxing-cpp). Les codes QR JSON hérités sont rejetés comme non vérifiables."
+
+msgid "Validate Signatures"
+msgstr "Valider les signatures"
+
+msgid "To verify whether a PDF is correctly signed: add the signed PDF to the list, click Validate Signatures, open the info button (View signature details) on a file row or use View Certificate on a signature to review the certificate Details tabs, and use Export Report to save the results."
+msgstr "Pour vérifier si un PDF est correctement signé : ajoutez le PDF signé à la liste, cliquez sur Valider les signatures, ouvrez le bouton d'information (Voir les détails de la signature) sur une ligne ou utilisez Voir le certificat sur une signature pour consulter les onglets Détails du certificat, puis utilisez Exporter le rapport pour enregistrer les résultats."
+
+msgid "Validation reports each signature's real PAdES format level (B-B, B-T, B-LT or B-LTA) by checking timestamps, the signature's own VRI/DSS evidence and archive timestamp coverage. Trust is reported separately: a signature can be intact but untrusted."
+msgstr "La validation indique le niveau de format PAdES réel de chaque signature (B-B, B-T, B-LT ou B-LTA) en vérifiant les horodatages, les preuves VRI/DSS propres à cette signature et la couverture de l'horodatage d'archive. La confiance est indiquée séparément : une signature peut être intacte sans être approuvée."
+
+msgid "PDFSigner loads native operating-system trust roots (Windows certificate stores, macOS keychains, and Linux bundles, p11-kit and certifi fallback) and keeps custom roots in its own store configured under Preferences → Security. Network revocation checks are opt-in and validation works offline by default."
+msgstr "PDFSigner charge les racines de confiance natives du système d'exploitation (magasins de certificats Windows, trousseaux macOS et bundles Linux, p11-kit et repli certifi) et conserve les racines personnalisées dans son propre magasin configuré sous Préférences → Sécurité. La vérification de révocation en réseau est facultative et la validation fonctionne hors ligne par défaut."
+
+msgid "When a signature is intact but its issuer is not trusted, use Trust Issuer… in the validation dialog to review the issuer certificate and SHA-256 fingerprint, confirm it and add it to PDFSigner's own trust store (not the OS keychain); validation is refreshed automatically. Trust self-signed… in Preferences does the same for the signer certificate. After signing, the output is verified offline automatically and the result shows whether it is valid, trusted and its verified PAdES level; if verification is skipped or fails, a warning is shown instead of silently reporting success."
+msgstr "Lorsqu'une signature est intacte mais que son émetteur n'est pas approuvé, utilisez Faire confiance à l'émetteur… dans la boîte de dialogue de validation pour examiner le certificat de l'émetteur et l'empreinte SHA-256, confirmez-le et ajoutez-le au magasin de confiance propre à PDFSigner (pas au trousseau du système) ; la validation est actualisée automatiquement. Faire confiance à auto-signé… dans Préférences fait de même pour le certificat du signataire. Après la signature, la sortie est vérifiée automatiquement hors ligne et le résultat indique si elle est valide, approuvée et son niveau PAdES vérifié ; si la vérification est ignorée ou échoue, un avertissement est affiché au lieu de signaler un succès silencieux."
+
+msgid "Output files"
+msgstr "Fichiers de sortie"
+
+msgid "Signed files use collision-safe unique names with the configured output suffix (default _signed). PDFSigner never silently overwrites an existing file: it creates file_signed (2).pdf, file_signed (3).pdf and so on, unless you choose Replace or pass --overwrite. Use --output-dir DIR to write elsewhere and --report PATH for a JSON results report. Output is committed atomically from a temporary file, so an interrupted write does not leave a partial signed PDF."
+msgstr "Les fichiers signés utilisent des noms uniques sans collision avec le suffixe de sortie configuré (_signed par défaut). PDFSigner n'écrase jamais silencieusement un fichier existant : il crée file_signed (2).pdf, file_signed (3).pdf, etc., sauf si vous choisissez Remplacer ou passez --overwrite. Utilisez --output-dir DIR pour écrire ailleurs et --report PATH pour un rapport JSON des résultats. La sortie est validée atomiquement depuis un fichier temporaire, afin qu'une écriture interrompue ne laisse pas de PDF signé partiel."
+
+msgid "Command line"
+msgstr "Ligne de commande"
+
+msgid "Sign: pdfsigner sign document.pdf [--visible] [--page last|first|all|N] [--template NAME] [--position auto|bottom_right|bottom_left|bottom_center|top_right|top_left] [--qr-code] [--field NAME] [--overwrite] [--tsa-url URL] [--output-dir DIR] [--report PATH] [--no-ltv] [--reason TEXT] [--location TEXT] [--contact TEXT]. Other commands: pdfsigner validate [--password-stdin] file.pdf, pdfsigner verify-qr signed.pdf --payload ... (or --qr-image), pdfsigner list-certs, pdfsigner archive-ts, pdfsigner encrypt, pdfsigner decrypt, pdfsigner scan-pii, pdfsigner redact. Use --dry-run before the command to simulate signing."
+msgstr "Signer : pdfsigner sign document.pdf [--visible] [--page last|first|all|N] [--template NAME] [--position auto|bottom_right|bottom_left|bottom_center|top_right|top_left] [--qr-code] [--field NAME] [--overwrite] [--tsa-url URL] [--output-dir DIR] [--report PATH] [--no-ltv] [--reason TEXT] [--location TEXT] [--contact TEXT]. Autres commandes : pdfsigner validate [--password-stdin] file.pdf, pdfsigner verify-qr signed.pdf --payload ... (ou --qr-image), pdfsigner list-certs, pdfsigner archive-ts, pdfsigner encrypt, pdfsigner decrypt, pdfsigner scan-pii, pdfsigner redact. Utilisez --dry-run avant la commande pour simuler la signature."
+
+msgid "Troubleshooting"
+msgstr "Dépannage"
+
+msgid "Token not found: check that the token is connected, the token driver is installed and the NSS configuration in Preferences is correct."
+msgstr "Jeton introuvable : vérifiez que le jeton est connecté, que son pilote est installé et que la configuration NSS dans Préférences est correcte."
+
+msgid "Incorrect PIN: check the PIN and Caps Lock. After several wrong attempts the token may lock; contact your token provider to unlock it."
+msgstr "Code PIN incorrect : vérifiez le PIN et Verr. Maj. Après plusieurs tentatives échouées, le jeton peut se verrouiller ; contactez votre fournisseur de jeton pour le déverrouiller."
+
+msgid "Encrypted PDF: PDFSigner supports password-protected PDFs for signing and validation. Enter the password when prompted; permissions are still enforced and the owner password may be required. Validation errors distinguish missing, incorrect and unsupported encryption."
+msgstr "PDF chiffré : PDFSigner prend en charge les PDF protégés par mot de passe pour la signature et la validation. Saisissez le mot de passe lorsqu'il est demandé ; les autorisations restent appliquées et le mot de passe propriétaire peut être requis. Les erreurs de validation distinguent chiffrement absent, incorrect et non pris en charge."
+
+msgid "Timestamp error: the TSA server may be unavailable or unreachable. Check the connection and the TSA URL in Preferences. A configured TSA that fails aborts the signing request instead of silently omitting the signature timestamp; archive timestamp failures are reported as warnings according to the LTV fail-open setting."
+msgstr "Erreur d'horodatage : le serveur TSA peut être indisponible ou inaccessible. Vérifiez la connexion et l'URL TSA dans Préférences. Une TSA configurée qui échoue interrompt la demande de signature au lieu d'omettre silencieusement l'horodatage de signature ; les échecs d'horodatage d'archive sont signalés comme avertissements selon le paramètre LTV fail-open."
+
+msgid "Missing visible signature: check that a visible stamp or template is selected and that the page/position or custom placement is on a page in the document. Invisible signatures are valid but do not appear on the page; use Validate Signatures to inspect them."
+msgstr "Tampon visible manquant : vérifiez qu'un tampon ou modèle visible est sélectionné et que la page/position ou le placement personnalisé se trouve sur une page du document. Les signatures invisibles sont valides mais n'apparaissent pas sur la page ; utilisez Valider les signatures pour les examiner."
+
+msgid "Untrusted signer: the signature is intact but the certificate chain is not trusted. Import the issuing CA or use Trust Issuer… / Trust self-signed…; network revocation or AIA fetching is opt-in."
+msgstr "Signataire non approuvé : la signature est intacte mais la chaîne de certificats n'est pas approuvée. Importez l'AC émettrice ou utilisez Faire confiance à l'émetteur… / Faire confiance à auto-signé… ; la révocation en réseau ou la récupération AIA est facultative."
+
+msgid "Legal Notice"
+msgstr "Mention légale"
+
+msgid "PDFSigner does not issue digital certificates. For full legal validity, use certificates from licensed certifiers; Argentine law (Ley 25.506) requires licensed certifier certificates. Digital Signature (with licensed cert): full legal validity, reversed burden of proof, equivalent to handwritten signature. Electronic Signature (other certs): limited validity, normal burden of proof."
+msgstr "PDFSigner n'émet pas de certificats numériques. Pour une pleine validité légale, utilisez des certificats de certificateurs agréés ; la loi argentine (Ley 25.506) exige des certificats de certificateurs agréés. Signature numérique (certificat agréé) : pleine validité légale, inversion de la charge de la preuve, équivalente à la signature manuscrite. Signature électronique (autres certificats) : validité limitée, charge de la preuve normale."
+
+msgid "Licensed Certifiers (Argentina): Free — AFIP, RENAPER, FDR (Firma Digital Remota); Paid — Andreani, E-CERT, Certant, Escribanos CABA."
+msgstr "Certificateurs agréés (Argentine) : gratuits — AFIP, RENAPER, FDR (Firma Digital Remota) ; payants — Andreani, E-CERT, Certant, Escribanos CABA."
+
+msgid "About PDFSigner"
+msgstr "À propos de PDFSigner"
+
+msgid "PDFSigner is free and open source software, released under the MIT License."
+msgstr "PDFSigner est un logiciel libre et open source, publié sous licence MIT."
+
+msgid "Documentation and updates available on GitHub."
+msgstr "Documentation et mises à jour disponibles sur GitHub."
+
+msgid "Help - PDFSigner"
+msgstr "Aide - PDFSigner"
+
+msgid "Help"
+msgstr "Aide"
+
+msgid "Quick guide to signing, validation and common token issues."
+msgstr "Guide rapide pour signer, valider et résoudre les problèmes courants de jetons."
+
+msgid "Help content"
+msgstr "Contenu de l'aide"
+
+msgid "User guide for signing and validation"
+msgstr "Guide utilisateur pour signer et valider"
+
+msgid "Close"
+msgstr "Fermer"
+
+msgid "Usually at <code>{}</code>. Configure it in Preferences."
+msgstr "Généralement dans <code>{}</code>. Configurez-le dans Préférences."
+
+msgid "PDFSigner Help"
+msgstr "Aide PDFSigner"
+
+msgid "A quick guide to signing PDFs, choosing signature options, validating results and solving common problems."
+msgstr "Guide rapide pour signer des PDF, choisir les options de signature, valider les résultats et résoudre les problèmes courants."
+
+msgid "Built with Python, PySide6 and pyHanko."
+msgstr "Construit avec Python, PySide6 et pyHanko."
+
+msgid "Token (PKCS#11/NSS): a compatible hardware token (for example SafeNet eToken, YubiKey, Nitrokey, OpenSC or SoftHSM), its PIN, and an NSS database configured in Preferences."
+msgstr "Jeton (PKCS#11/NSS) : un jeton matériel compatible (par exemple SafeNet eToken, YubiKey, Nitrokey, OpenSC ou SoftHSM), son PIN et une base de données NSS configurée dans Préférences."
+
+msgid "IMPORTANT INFORMATION"
+msgstr "INFORMATION IMPORTANTE"
+
+msgid "More info:"
+msgstr "Plus d'informations :"
+
+msgid "Repository and issue tracker"
+msgstr "Dépôt et suivi des problèmes"

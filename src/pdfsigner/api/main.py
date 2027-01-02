@@ -5,7 +5,7 @@ This module creates and configures the FastAPI application with:
 - CORS middleware
 - Lifespan context for startup/shutdown
 - Health check endpoint
-- API routes (commented out until implemented)
+- Signing, validation, certificate, encryption-workflow and compliance routes
 
 Run with: uvicorn pdfsigner.api.main:app --reload
 """

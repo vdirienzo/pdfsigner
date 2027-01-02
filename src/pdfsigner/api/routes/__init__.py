@@ -3,23 +3,25 @@ API route handlers.
 
 This package contains FastAPI routers for:
 - /auth - Authentication endpoints
-- /certificates - Certificate management endpoints
-- /sign - PDF signing endpoints
-- /validate - PDF validation endpoints
-- /phi - PHI scanning endpoints
-- /users - User management endpoints
-- /sessions - Session management endpoints
-- /emergency - Emergency access endpoints
-- /compliance - HIPAA compliance monitoring endpoints
-- /evidence - SOC 2 evidence collection endpoints
-- /retention - Data retention policy endpoints
-- /gdpr - GDPR compliance (data portability, erasure) endpoints
-- /tokens - Token management endpoints
-- /templates - Signature template endpoints
+- /api/v1/certificates - Certificate and token inspection endpoints
+- /api/v1/sign - PDF signing endpoints (server-side credentials)
+- /api/v1/validate - PDF validation endpoints (password for encrypted PDFs)
+- /api/v1/phi - PHI scanning endpoints
+- /api/v1/redact - PDF redaction endpoints
+- /api/v1/users - User management endpoints
+- /api/v1/sessions - Session management endpoints
+- /api/v1/emergency - Emergency access endpoints
+- /api/v1/compliance - HIPAA/SOC 2 compliance monitoring endpoints
+- /api/v1/compliance/evidence - SOC 2 evidence collection endpoints
+- /api/v1/retention - Data retention policy endpoints
+- /api/v1/gdpr - GDPR endpoints (data portability, erasure)
 - /mfa - Multi-factor authentication endpoints
-- /backup - Backup and recovery endpoints
-- /breach - Data breach notification endpoints (GDPR/HIPAA)
-- /vulnerabilities - Vulnerability scanning endpoints
+- /api/v1/backup - Backup and recovery endpoints
+- /api/v1/breach - Data breach notification endpoints (GDPR/HIPAA)
+- /api/v1/consent - Consent management endpoints
+- /api/v1/seal - Electronic seal endpoints
+- /api/v1/security - Vulnerability scanning endpoints
+- /api/v1/api-keys - API key management endpoints
 """
 
 from pdfsigner.api.routes.api_keys import router as api_keys_router

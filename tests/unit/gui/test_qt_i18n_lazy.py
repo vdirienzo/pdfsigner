@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import ast
+import gettext
 from pathlib import Path
 from typing import Any
 
 import pytest
+from babel.messages.pofile import read_po
 
 from pdfsigner import i18n
 from pdfsigner.gui.dialogs import help_dialog
@@ -80,10 +82,7 @@ def _module_level_translation_calls(source: str) -> list[tuple[int, str]]:
     visitor = _ImportTimeTranslationVisitor()
     for statement in tree.body:
         visitor.visit(statement)
-    return [
-        (line, ast.unparse(call))
-        for line, call in visitor.violations
-    ]
+    return [(line, ast.unparse(call)) for line, call in visitor.violations]
 
 
 def test_no_module_level_translation_calls_in_gui_sources() -> None:
@@ -97,8 +96,7 @@ def test_no_module_level_translation_calls_in_gui_sources() -> None:
         for line, snippet in _module_level_translation_calls(source):
             offenders.append(f"{relative}:{line}: {snippet}")
     assert offenders == [], (
-        "Module-level translation calls freeze the import-time language:\n"
-        + "\n".join(offenders)
+        "Module-level translation calls freeze the import-time language:\n" + "\n".join(offenders)
     )
 
 
@@ -112,6 +110,24 @@ def preserve_translation() -> Any:
         i18n._current_translation = previous
 
 
+def _help_msgids() -> list[str]:
+    tree = ast.parse(Path(help_dialog.__file__).read_text(encoding="utf-8"))
+    msgids: list[str] = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_"
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+        ):
+            value = node.args[0].value
+            if value not in msgids:
+                msgids.append(value)
+    return msgids
+
+
 def test_help_html_uses_active_language(preserve_translation: Any) -> None:
     i18n.set_language("en")
     english = help_dialog.help_html()
@@ -123,6 +139,29 @@ def test_help_html_uses_active_language(preserve_translation: Any) -> None:
     assert "Token not found" in english
     assert "Agregar archivos" in spanish
     assert "Token no encontrado" in spanish
+    assert "PDFs cifrados" in spanish
+    assert "Confiar en el emisor…" in spanish
+    assert "Verificación de QR" in spanish
+
+
+def test_help_strings_present_in_all_locale_catalogs() -> None:
+    msgids = _help_msgids()
+    assert msgids
+    locales_dir = Path(help_dialog.__file__).resolve().parents[2] / "i18n" / "locales"
+    for locale in i18n.SUPPORTED_LANGUAGES:
+        mo_dir = locales_dir / locale / "LC_MESSAGES"
+        po_path = mo_dir / "pdfsigner.po"
+        mo_path = mo_dir / "pdfsigner.mo"
+        with po_path.open("rb") as po_file:
+            catalog = read_po(po_file, locale=locale)
+        with mo_path.open("rb") as mo_file:
+            translation = gettext.GNUTranslations(mo_file)
+        for msgid in msgids:
+            message = catalog.get(msgid)
+            assert message is not None, f"{locale}.po missing help string: {msgid!r}"
+            assert message.string, f"{locale}.po empty translation: {msgid!r}"
+            assert msgid in translation._catalog, f"{locale}.mo missing help string: {msgid!r}"
+            assert translation._catalog[msgid], f"{locale}.mo empty translation: {msgid!r}"
 
 
 def test_status_label_and_file_row_translate_at_call_time(

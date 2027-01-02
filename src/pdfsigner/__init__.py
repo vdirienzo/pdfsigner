@@ -3,7 +3,7 @@ PDFSigner - Digital PDF signing application
 
 Author: Homero Thompson del Lago del Terror
 
-PAdES-LTV digital signatures with SafeNet 5110 USB token.
+PAdES-LTV digital signatures with PKCS#11/NSS tokens or PKCS#12 certificates.
 """
 
 __version__ = "1.1.0"

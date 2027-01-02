@@ -6,8 +6,6 @@ PySide6 dialog.
 
 from __future__ import annotations
 
-import importlib.metadata
-
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog,
@@ -21,13 +19,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pdfsigner import __version__
 from pdfsigner.gui import icons
 from pdfsigner.gui.components import IconLabel
 from pdfsigner.gui.widgets.ui_kit import brand_pixmap
 from pdfsigner.i18n import _
 
 APP_NAME = "PDFSigner"
-FALLBACK_VERSION = "1.1.0"
+FALLBACK_VERSION = __version__
 WEBSITE_URL = "https://github.com/vdirienzo/pdfsigner"
 DEVELOPER_NAME = "Homero Thompson del Lago del Terror"
 
@@ -48,11 +47,8 @@ LEGAL_NOTICE = (
 
 
 def _app_version() -> str:
-    """Return the installed PDFSigner version or the fallback version."""
-    try:
-        return importlib.metadata.version("pdfsigner")
-    except importlib.metadata.PackageNotFoundError:
-        return FALLBACK_VERSION
+    """Return the version declared by the package single source."""
+    return __version__
 
 
 class AboutDialog(QDialog):
