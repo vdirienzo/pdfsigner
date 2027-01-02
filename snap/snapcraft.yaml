@@ -42,12 +42,18 @@ platforms:
   amd64:
 
 layout:
-  # NSS database access
-  /usr/lib/x86_64-linux-gnu/nss:
-    symlink: $SNAP/usr/lib/x86_64-linux-gnu/nss
-  # PKCS#11 libraries
+  # PKCS#11 module directory provided by opensc-pkcs11
   /usr/lib/x86_64-linux-gnu/pkcs11:
     symlink: $SNAP/usr/lib/x86_64-linux-gnu/pkcs11
+  # PKCS#11 library paths probed by PDFSigner on Ubuntu 24.04.
+  # libsoftokn3.so and libnssckbi.so are shipped directly by libnss3
+  # (there is no /usr/lib/x86_64-linux-gnu/nss directory on noble).
+  /usr/lib/x86_64-linux-gnu/libsoftokn3.so:
+    symlink: $SNAP/usr/lib/x86_64-linux-gnu/libsoftokn3.so
+  /usr/lib/x86_64-linux-gnu/libnssckbi.so:
+    symlink: $SNAP/usr/lib/x86_64-linux-gnu/libnssckbi.so
+  /usr/lib/x86_64-linux-gnu/opensc-pkcs11.so:
+    symlink: $SNAP/usr/lib/x86_64-linux-gnu/opensc-pkcs11.so
 
 apps:
   pdfsigner:
@@ -89,53 +95,30 @@ parts:
   pdfsigner:
     plugin: python
     source: .
+    # Application dependencies are declared in pyproject.toml and installed by
+    # the python plugin from the local source tree. Only the build backend and
+    # packaging tools need to be listed explicitly here.
     python-packages:
       - pip
       - setuptools
       - wheel
       - hatchling
-      - "pyhanko[pkcs11,etsi]>=0.25.0"
-      - "python-pkcs11>=0.7.0"
-      - "pymupdf>=1.24.0"
-      - "pydantic-settings>=2.0.0"
-      - "loguru>=0.7.0"
-      - "cryptography>=46.0.5"
-      - "certifi>=2024.0.0"
-      - "urllib3>=2.6.0"
-      - "babel>=2.17.0"
-      - "qrcode[pil]>=7.4.0"
-      - "pillow>=12.1.1"
-      - "jsonschema>=4.20.0"
-      - "keyring>=25.0.0"
-      - "reportlab>=4.4.9"
-      - "fastapi>=0.128.0"
-      - "uvicorn[standard]>=0.40.0"
-      - "python-jose[cryptography]>=3.5.0"
-      - "slowapi>=0.1.9"
-      - "python-multipart>=0.0.22"
-      - "pyotp>=2.9.0"
-      - "argon2-cffi>=25.1.0"
-      - "fastapi-csrf-protect>=0.3.0"
-      - "defusedxml>=0.7.1"
-      - "authlib>=1.3.0"
-      - "werkzeug>=3.1.6"
-      - "python-magic>=0.4.27"
-      - "protobuf>=6.33.5"
-      - "pdfminer-six>=20251230"
-      - "pynacl>=1.6.2"
-      - "nltk>=3.9.3"
-      - "rich>=13.0.0"
-      - "PySide6>=6.8.0"
     stage-packages:
-      # NSS/PKCS#11 support
+      # NSS/PKCS#11 support (libsoftokn3.so and libnssckbi.so are provided by libnss3)
       - libnss3
       - libnss3-tools
       - libnspr4
-      - libsoftokn3
       # OpenSC for smart card support
       - opensc
       - opensc-pkcs11
       - libpcsclite1
+      # python-magic runtime library (libmagic1 was renamed to libmagic1t64 in 24.04)
+      - libmagic1t64
+      # Qt 6 / PySide6 runtime libraries not pulled by the XCB packages
+      - libfontconfig1
+      - libfreetype6
+      - libdbus-1-3
+      - libglib2.0-0t64
       # Qt 6 / PySide6 XCB runtime libraries (Qt itself comes from the KDE extension)
       - libxkbcommon0
       - libxkbcommon-x11-0
@@ -184,7 +167,6 @@ parts:
            $CRAFT_PART_INSTALL/share/icons/hicolor/${size}x${size}/apps/
       done
     prime:
-      - -lib/python3.12/site-packages/*.dist-info
       - -lib/python3.12/site-packages/__pycache__
       - -usr/share/doc
       - -usr/share/man

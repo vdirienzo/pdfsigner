@@ -346,11 +346,14 @@ pdfsigner.validate --help
 PDFSIGNER_DRY_RUN=true pdfsigner
 ```
 
-The Snap bundles the Python dependency set from `pyproject.toml` and stages
-NSS, OpenSC and Qt XCB runtime libraries. The `raw-usb` (and optionally
-`hardware-observe` / `mount-observe` / `removable-media`) interfaces are
-required to access USB cryptographic tokens; connect them with
-`sudo snap connect` after installation.
+The Snap installs the Python dependency set from `pyproject.toml` with pip
+during the build (network access is needed once) and stages NSS, OpenSC,
+libmagic and Qt XCB runtime libraries. The NSS softoken (`libsoftokn3.so`)
+comes from the staged `libnss3` package; there is no separate `libsoftokn3`
+Ubuntu package. The `raw-usb` (and optionally `hardware-observe` /
+`mount-observe` / `removable-media`) interfaces are required to access USB
+cryptographic tokens; connect them with `sudo snap connect` after
+installation.
 
 ## macOS (Apple Silicon)
 
