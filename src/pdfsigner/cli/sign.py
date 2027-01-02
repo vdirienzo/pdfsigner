@@ -10,6 +10,7 @@ Supports real mode and dry-run.
 import argparse
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,12 @@ from pdfsigner.core.signer.lta_handler import (
     validate_tsa_url,
 )
 from pdfsigner.core.signer.output_paths import prepare_output_dir
+from pdfsigner.core.signer.signing_plan import (
+    SigningDefaults,
+    SigningPlan,
+    SigningPlanOverride,
+    build_signing_plan,
+)
 from pdfsigner.core.token.cert_selector import CertificateSelector
 from pdfsigner.core.token.nss_handler import NSSHandler
 from pdfsigner.core.validator.post_sign import (
@@ -54,6 +61,145 @@ def set_dry_run_mode(enabled: bool) -> None:
     _dry_run_mode = enabled
 
 
+def _is_auto_field(args: argparse.Namespace) -> bool:
+    return getattr(args, "field", None) == "auto"
+
+
+def _skip_blocked_error(args: argparse.Namespace) -> str | None:
+    if getattr(args, "skip_blocked", False) and not _is_auto_field(args):
+        return translate("--skip-blocked can only be used with --field auto.")
+    return None
+
+
+def _build_cli_signing_plan(
+    args: argparse.Namespace,
+    pdf_files: list[Path],
+    passwords: dict[Path, str],
+) -> SigningPlan:
+    """Build a per-file signing plan from explicit CLI options and settings."""
+    appearance = _resolve_cli_appearance(args)
+    settings = get_settings()
+    suffix = getattr(settings, "output_suffix", "_signed")
+    if not isinstance(suffix, str) or not suffix:
+        suffix = "_signed"
+    raw_output_dir = getattr(args, "output_dir", None)
+    output_dir = Path(raw_output_dir) if raw_output_dir is not None else None
+    overwrite = bool(getattr(settings, "output_overwrite", False))
+    if getattr(args, "overwrite", False):
+        overwrite = True
+    defaults = SigningDefaults(
+        appearance=appearance,
+        reason=getattr(args, "reason", None) or None,
+        location=getattr(args, "location", None) or None,
+        contact_info=getattr(args, "contact", None) or None,
+        template_override=appearance.template,
+        embed_ltv=_resolve_embed_ltv(args),
+        output_dir=output_dir,
+        output_suffix=suffix,
+        overwrite=overwrite,
+    )
+    return build_signing_plan([Path(path) for path in pdf_files], passwords, defaults)
+
+
+def _plan_problem_entries(plan: SigningPlan) -> list:
+    return [entry for entry in plan.entries if entry.status in ("blocked", "needs_choice")]
+
+
+def _plan_entry_reason(entry) -> str:
+    reason = "; ".join(entry.blockers)
+    if reason:
+        return reason
+    if entry.status == "needs_choice":
+        return translate("Multiple usable signature fields require a choice")
+    if entry.status == "skipped":
+        return translate("Skipped")
+    return translate("Blocked")
+
+
+def _print_plan_summary(plan: SigningPlan) -> None:
+    print(translate("Signing plan:"))
+    for entry in plan.entries:
+        name = entry.input_path.name
+        reason = _plan_entry_reason(entry)
+        if entry.status == "ready":
+            if entry.target == "field":
+                target = translate("field '{name}'").format(name=entry.field_name or "?")
+            else:
+                target = translate("new signature field")
+            if entry.placement is not None:
+                placement = translate("page {page}").format(page=entry.placement.page_index + 1)
+            else:
+                placement = translate("invisible")
+            print(f"  ✓ {name}: {target} · {placement}")
+        elif entry.status == "needs_choice":
+            print(f"  ✗ {name}: {translate('needs choice')}: {reason}")
+        elif entry.status == "blocked":
+            print(f"  ✗ {name}: {translate('blocked')}: {reason}")
+        else:
+            print(f"  - {name}: {translate('skipped')}: {reason}")
+
+
+def _apply_skip_blocked(
+    plan: SigningPlan,
+    pdf_files: list[Path],
+    passwords: dict[Path, str],
+) -> SigningPlan:
+    overrides: dict[Path, SigningPlanOverride] = {}
+    for entry in plan.entries:
+        if entry.status in ("blocked", "needs_choice"):
+            overrides[entry.input_path] = SigningPlanOverride(target="skip", skip=True)
+    if not overrides:
+        return plan
+    return build_signing_plan(
+        [Path(path) for path in pdf_files],
+        passwords,
+        plan.defaults,
+        overrides,
+    )
+
+
+def _prepare_auto_plan(
+    args: argparse.Namespace,
+    pdf_files: list[Path],
+    passwords: dict[Path, str],
+) -> SigningPlan | None:
+    """Build/validate an auto plan; return None when signing must abort."""
+    try:
+        plan = _build_cli_signing_plan(args, pdf_files, passwords)
+    except Exception as exc:
+        logger.error(f"Could not build signing plan: {exc}")
+        return None
+    problems = _plan_problem_entries(plan)
+    if problems and not getattr(args, "skip_blocked", False):
+        _print_plan_summary(plan)
+        print(
+            translate("Signing aborted: resolve the blocked/ambiguous files or use --skip-blocked.")
+        )
+        return None
+    if problems:
+        plan = _apply_skip_blocked(plan, pdf_files, passwords)
+    _print_plan_summary(plan)
+    return plan
+
+
+def _attach_plan_certificate(plan: SigningPlan, cert: Any) -> SigningPlan:
+    pkcs11_id = getattr(getattr(cert, "info", None), "pkcs11_id", None)
+    if not pkcs11_id:
+        return plan
+    return replace(
+        plan,
+        defaults=replace(plan.defaults, cert_id=bytes(pkcs11_id)),
+    )
+
+
+def _print_plan_skipped(result: Any) -> None:
+    getter = getattr(result, "get_skipped_files", None)
+    if not callable(getter):
+        return
+    for raw_path, reason in getter():
+        print(f"  - {Path(raw_path).name}: {translate('skipped')}: {reason}")
+
+
 def cmd_sign(args: argparse.Namespace) -> int:
     """Signature command."""
     try:
@@ -71,6 +217,11 @@ def cmd_sign(args: argparse.Namespace) -> int:
         _, tsa_error = _checked_tsa_url(args)
         if tsa_error:
             logger.error(f"Invalid TSA URL: {tsa_error}")
+            return 1
+        skip_blocked_error = _skip_blocked_error(args)
+        if skip_blocked_error:
+            logger.error(skip_blocked_error)
+            print(skip_blocked_error)
             return 1
 
         raw_template = getattr(args, "template", None)
@@ -144,6 +295,11 @@ def _sign_dry_run(args: argparse.Namespace, pdf_files: list[Path]) -> int:
     if output_dir_error:
         logger.error(f"Invalid output directory: {output_dir_error}")
         return 1
+    skip_blocked_error = _skip_blocked_error(args)
+    if skip_blocked_error:
+        logger.error(skip_blocked_error)
+        print(skip_blocked_error)
+        return 1
 
     from pdfsigner.core.mock import MockBatchManager, MockNSSHandler, create_mock_certificate
 
@@ -152,6 +308,13 @@ def _sign_dry_run(args: argparse.Namespace, pdf_files: list[Path]) -> int:
     print("=" * 60)
     print("Files will be copied with _signed suffix")
     print("but will NOT contain real digital signature.\n")
+
+    auto_plan: SigningPlan | None = None
+    if _is_auto_field(args):
+        # Dry-run never prompts for passwords and never decrypts inputs.
+        auto_plan = _prepare_auto_plan(args, pdf_files, {})
+        if auto_plan is None:
+            return 1
 
     logger.info("[DRY-RUN] Simulating token connection...")
     nss_handler = MockNSSHandler()
@@ -191,21 +354,29 @@ def _sign_dry_run(args: argparse.Namespace, pdf_files: list[Path]) -> int:
     signable_files = list(pdf_files)
 
     print()
-    result = batch_manager.sign_batch(
-        files=signable_files,
-        pin=pin,
-        visible=visible,
-        page=page,
-        qr_enabled=qr_enabled,
-        appearance=appearance,
-        template_override=appearance.template,
-        progress_callback=progress_callback,
-        field_name=getattr(args, "field", None),
-        passwords={},
-        overwrite=overwrite,
-        output_dir=getattr(args, "output_dir", None),
-        embed_ltv=_resolve_embed_ltv(args),
-    )
+    if auto_plan is not None:
+        result = batch_manager.sign_plan(
+            auto_plan,
+            {},
+            progress_callback,
+            overwrite=overwrite,
+        )
+    else:
+        result = batch_manager.sign_batch(
+            files=signable_files,
+            pin=pin,
+            visible=visible,
+            page=page,
+            qr_enabled=qr_enabled,
+            appearance=appearance,
+            template_override=appearance.template,
+            progress_callback=progress_callback,
+            field_name=getattr(args, "field", None),
+            passwords={},
+            overwrite=overwrite,
+            output_dir=getattr(args, "output_dir", None),
+            embed_ltv=_resolve_embed_ltv(args),
+        )
     print()
 
     nss_handler.close()
@@ -213,10 +384,35 @@ def _sign_dry_run(args: argparse.Namespace, pdf_files: list[Path]) -> int:
     print("\n" + "-" * 60)
     _print_result_verification(result)
     _print_result_warnings(result)
-    exit_code = 0 if result.all_successful else 1
-    if not _write_report_if_requested(args, result, dry_run=True, input_files=pdf_files):
+    if auto_plan is not None:
+        _print_plan_skipped(result)
+        exit_code = 0 if result.failed == 0 else 1
+    else:
+        exit_code = 0 if result.all_successful else 1
+    if not _write_report_if_requested(
+        args,
+        result,
+        dry_run=True,
+        input_files=pdf_files,
+        plan=auto_plan,
+    ):
         exit_code = 1
-    if result.all_successful:
+    if auto_plan is not None:
+        if result.failed == 0:
+            print(f"✓ [DRY-RUN] {result.successful} file(s) copied with _signed suffix")
+            skipped = int(getattr(result, "skipped", 0) or 0)
+            if skipped:
+                print(translate("{} file(s) skipped").format(skipped))
+            print("\n⚠️  Note: Files are NOT actually signed.")
+            print("   Copies were created to simulate the process.")
+        else:
+            print(
+                f"[DRY-RUN] {result.successful} copied, {result.failed} failed, "
+                f"{int(getattr(result, 'skipped', 0) or 0)} skipped"
+            )
+            for path, error in result.get_failed_files():
+                print(f"  ✗ {path.name}: {error}")
+    elif result.all_successful:
         print(f"✓ [DRY-RUN] {result.successful} file(s) copied with _signed suffix")
         print("\n⚠️  Note: Files are NOT actually signed.")
         print("   Copies were created to simulate the process.")
@@ -342,6 +538,11 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
     if output_dir_error:
         logger.error(f"Invalid output directory: {output_dir_error}")
         return 1
+    skip_blocked_error = _skip_blocked_error(args)
+    if skip_blocked_error:
+        logger.error(skip_blocked_error)
+        print(skip_blocked_error)
+        return 1
 
     # Check if PHI scanning is requested
     if getattr(args, "scan_phi", False):
@@ -355,9 +556,50 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
         logger.error(f"Invalid signing options: {exc}")
         return 1
 
-    if getattr(args, "p12", None) is not None:
-        return _sign_real_pkcs12(args, pdf_files, appearance, tsa_override)
+    auto_plan: SigningPlan | None = None
+    auto_passwords: dict[Path, str] = {}
+    try:
+        if _is_auto_field(args):
+            auto_passwords, _password_failures = collect_pdf_passwords(
+                pdf_files,
+                create_new_field=False,
+            )
+            auto_plan = _prepare_auto_plan(args, pdf_files, auto_passwords)
+            if auto_plan is None:
+                return 1
 
+        if getattr(args, "p12", None) is not None:
+            return _sign_real_pkcs12(
+                args,
+                pdf_files,
+                appearance,
+                tsa_override,
+                auto_plan=auto_plan,
+                auto_passwords=auto_passwords,
+            )
+
+        return _sign_real_token(
+            args,
+            pdf_files,
+            appearance,
+            tsa_override,
+            auto_plan=auto_plan,
+            auto_passwords=auto_passwords,
+        )
+    finally:
+        auto_passwords.clear()
+
+
+def _sign_real_token(
+    args: argparse.Namespace,
+    pdf_files: list[Path],
+    appearance,
+    tsa_override: str | None,
+    *,
+    auto_plan: SigningPlan | None = None,
+    auto_passwords: dict[Path, str] | None = None,
+) -> int:
+    """Real signing with a USB token."""
     logger.info("Connecting to USB token...")
     nss_handler = NSSHandler()
     nss_handler.initialize()
@@ -396,64 +638,34 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
 
     try:
         if tsa_override:
-            lta_handler = create_lta_handler_from_settings(tsa_url_override=tsa_override)
+            try:
+                lta_handler = create_lta_handler_from_settings(tsa_url_override=tsa_override)
+            except Exception as e:
+                logger.error(f"Invalid TSA URL: {e}")
+                return 1
         else:
-            lta_handler = create_lta_handler_from_settings()
-    except Exception as e:
-        if tsa_override:
-            logger.error(f"Invalid TSA URL: {e}")
-            nss_handler.close()
-            return 1
-        logger.warning(f"TSA not available: {e}")
-        lta_handler = None
+            try:
+                lta_handler = create_lta_handler_from_settings()
+            except Exception as e:
+                logger.warning(f"TSA not available: {e}")
+                lta_handler = None
 
-    if getattr(args, "qr_code", None) and not getattr(args, "visible", None):
-        logger.info("QR code requires visible signature, enabling --visible")
+        if getattr(args, "qr_code", None) and not getattr(args, "visible", None):
+            logger.info("QR code requires visible signature, enabling --visible")
 
-    # Get metadata fields from CLI args
-    reason = getattr(args, "reason", None)
-    location = getattr(args, "location", None)
-    contact_info = getattr(args, "contact", None)
-
-    batch_manager = BatchManager(nss_handler, lta_handler)
-
-    def progress_callback(progress):
-        pct = progress.percentage
-        current = progress.current_file or "Completed"
-        print(f"\r[{pct:5.1f}%] {current:<50}", end="", flush=True)
-
-    overwrite = True if getattr(args, "overwrite", False) else None
-    field_name = getattr(args, "field", None)
-    passwords, password_failures = collect_pdf_passwords(
-        pdf_files,
-        create_new_field=field_name is None,
-    )
-    signable_files = [
-        path for path in pdf_files if _canonical_pdf_path(path) not in password_failures
-    ]
-
-    print()
-    result = batch_manager.sign_batch(
-        pdf_files=signable_files,
-        appearance=appearance,
-        cert_id=cert.info.pkcs11_id,
-        template_override=appearance.template,
-        progress_callback=progress_callback,
-        reason=reason,
-        location=location,
-        contact_info=contact_info,
-        field_name=field_name,
-        passwords=passwords,
-        overwrite=overwrite,
-        output_dir=getattr(args, "output_dir", None),
-        embed_ltv=_resolve_embed_ltv(args),
-    )
-    _merge_password_failures(result, password_failures)
-    print()
-
-    nss_handler.close()
-
-    return _finish_real_signing(args, result, pdf_files)
+        batch_manager = BatchManager(nss_handler, lta_handler)
+        result, plan = _execute_real_signing(
+            args,
+            pdf_files,
+            appearance,
+            batch_manager,
+            cert=cert,
+            auto_plan=auto_plan,
+            auto_passwords=auto_passwords,
+        )
+    finally:
+        nss_handler.close()
+    return _finish_real_signing(args, result, pdf_files, plan=plan)
 
 
 def _sign_real_pkcs12(
@@ -461,6 +673,9 @@ def _sign_real_pkcs12(
     pdf_files: list[Path],
     appearance,
     tsa_override: str | None,
+    *,
+    auto_plan: SigningPlan | None = None,
+    auto_passwords: dict[Path, str] | None = None,
 ) -> int:
     """Real signing with an unlocked PKCS#12 certificate (one unlock per batch)."""
     if getattr(args, "cert", None) is not None:
@@ -496,10 +711,29 @@ def _sign_real_pkcs12(
     if getattr(args, "qr_code", None) and not getattr(args, "visible", None):
         logger.info("QR code requires visible signature, enabling --visible")
 
-    reason = getattr(args, "reason", None)
-    location = getattr(args, "location", None)
-    contact_info = getattr(args, "contact", None)
     batch_manager = BatchManager(signer=signer, lta_handler=lta_handler)
+    result, plan = _execute_real_signing(
+        args,
+        pdf_files,
+        appearance,
+        batch_manager,
+        auto_plan=auto_plan,
+        auto_passwords=auto_passwords,
+    )
+    return _finish_real_signing(args, result, pdf_files, plan=plan)
+
+
+def _execute_real_signing(
+    args: argparse.Namespace,
+    pdf_files: list[Path],
+    appearance,
+    batch_manager,
+    *,
+    cert: Any = None,
+    auto_plan: SigningPlan | None = None,
+    auto_passwords: dict[Path, str] | None = None,
+):
+    """Run planned or batch signing and return ``(result, executed_plan)``."""
 
     def progress_callback(progress):
         pct = progress.percentage
@@ -508,48 +742,98 @@ def _sign_real_pkcs12(
 
     overwrite = True if getattr(args, "overwrite", False) else None
     field_name = getattr(args, "field", None)
+    plan: SigningPlan | None = None
+    if auto_plan is not None:
+        plan = _attach_plan_certificate(auto_plan, cert) if cert is not None else auto_plan
+        print()
+        result = batch_manager.sign_plan(
+            plan,
+            dict(auto_passwords or {}),
+            progress_callback,
+            overwrite=overwrite,
+        )
+        print()
+        return result, plan
+
     passwords, password_failures = collect_pdf_passwords(
         pdf_files,
         create_new_field=field_name is None,
     )
-    signable_files = [
-        path for path in pdf_files if _canonical_pdf_path(path) not in password_failures
-    ]
+    try:
+        signable_files = [
+            path for path in pdf_files if _canonical_pdf_path(path) not in password_failures
+        ]
+        reason = getattr(args, "reason", None)
+        location = getattr(args, "location", None)
+        contact_info = getattr(args, "contact", None)
+        print()
+        result = batch_manager.sign_batch(
+            pdf_files=signable_files,
+            appearance=appearance,
+            cert_id=None if cert is None else cert.info.pkcs11_id,
+            template_override=appearance.template,
+            progress_callback=progress_callback,
+            reason=reason,
+            location=location,
+            contact_info=contact_info,
+            field_name=field_name,
+            passwords=dict(passwords),
+            overwrite=overwrite,
+            output_dir=getattr(args, "output_dir", None),
+            embed_ltv=_resolve_embed_ltv(args),
+        )
+        _merge_password_failures(result, password_failures)
+        print()
+        return result, None
+    finally:
+        passwords.clear()
 
-    print()
-    result = batch_manager.sign_batch(
-        pdf_files=signable_files,
-        appearance=appearance,
-        template_override=appearance.template,
-        progress_callback=progress_callback,
-        reason=reason,
-        location=location,
-        contact_info=contact_info,
-        field_name=field_name,
-        passwords=passwords,
-        overwrite=overwrite,
-        output_dir=getattr(args, "output_dir", None),
-        embed_ltv=_resolve_embed_ltv(args),
-    )
-    _merge_password_failures(result, password_failures)
-    print()
-    return _finish_real_signing(args, result, pdf_files)
 
-
-def _finish_real_signing(args: argparse.Namespace, result, pdf_files: list[Path]) -> int:
+def _finish_real_signing(
+    args: argparse.Namespace,
+    result,
+    pdf_files: list[Path],
+    *,
+    plan: SigningPlan | None = None,
+) -> int:
     """Print verification/results, write optional report and return exit code."""
     _print_result_verification(result)
     _print_result_warnings(result)
-    exit_code = 0 if result.all_successful else 1
-    if not _write_report_if_requested(args, result, dry_run=False, input_files=pdf_files):
+    if plan is not None:
+        _print_plan_skipped(result)
+        exit_code = 0 if result.failed == 0 else 1
+    else:
+        exit_code = 0 if result.all_successful else 1
+    if not _write_report_if_requested(
+        args,
+        result,
+        dry_run=False,
+        input_files=pdf_files,
+        plan=plan,
+    ):
         exit_code = 1
-    if result.all_successful:
+    if plan is not None:
+        if result.failed == 0:
+            print(f"\n✓ {result.successful} file(s) signed successfully")
+            skipped = int(getattr(result, "skipped", 0) or 0)
+            if skipped:
+                print(translate("{} file(s) skipped").format(skipped))
+        else:
+            print(
+                f"\n{result.successful} successful, {result.failed} failed, "
+                f"{int(getattr(result, 'skipped', 0) or 0)} skipped"
+            )
+            for path, error in result.get_failed_files():
+                print(f"  ✗ {path.name}: {error}")
+    elif result.all_successful:
         print(f"\n✓ {result.successful} file(s) signed successfully")
     else:
         print(f"\n{result.successful} successful, {result.failed} failed")
         for path, error in result.get_failed_files():
             print(f"  ✗ {path.name}: {error}")
     return exit_code
+
+
 
 
 def _structured_skip_reason(item) -> str | None:
@@ -809,26 +1093,98 @@ def _serialize_signing_result(item: Any) -> dict[str, Any]:
     }
 
 
-def _build_report(result: Any, *, dry_run: bool) -> dict[str, Any]:
+def _serialize_plan_entry(entry: Any) -> dict[str, Any]:
+    """Serialize one signing plan entry with status and explicit reasons."""
+    placement = getattr(entry, "placement", None)
+    placement_data = None
+    if placement is not None:
+        placement_data = {
+            "page_index": int(placement.page_index),
+            "rect": [float(value) for value in placement.rect],
+            "source": str(placement.source),
+        }
+    blockers = [str(reason) for reason in getattr(entry, "blockers", ()) or ()]
+    warnings = [str(item) for item in getattr(entry, "warnings", ()) or ()]
+    raw_output = getattr(entry, "output_hint", None)
+    return {
+        "input": str(entry.input_path),
+        "input_path": str(entry.input_path),
+        "target": str(entry.target),
+        "field_name": getattr(entry, "field_name", None),
+        "placement": placement_data,
+        "status": str(entry.status),
+        "blockers": blockers,
+        "reasons": blockers,
+        "warnings": warnings,
+        "output_hint": str(raw_output) if raw_output is not None else None,
+    }
+
+
+def _build_report(result: Any, *, dry_run: bool, plan: Any = None) -> dict[str, Any]:
     """Build the JSON report payload for a signing batch."""
     raw_results = getattr(result, "results", None) or []
-    files = [_serialize_signing_result(item) for item in raw_results]
+    plan_entries: list[dict[str, Any]] = []
+    plan_map: dict[str, Any] = {}
+    if plan is not None:
+        for entry in getattr(plan, "entries", ()) or ():
+            plan_entries.append(_serialize_plan_entry(entry))
+            try:
+                plan_map[str(_canonical_pdf_path(entry.input_path))] = entry
+            except (TypeError, ValueError, OSError):
+                continue
+    files: list[dict[str, Any]] = []
+    for item in raw_results:
+        serialized = _serialize_signing_result(item)
+        if plan is not None:
+            raw_input = getattr(item, "input_path", None)
+            entry = None
+            if raw_input is not None:
+                try:
+                    entry = plan_map.get(str(_canonical_pdf_path(raw_input)))
+                except (TypeError, ValueError, OSError):
+                    entry = None
+            if entry is not None:
+                serialized["plan_status"] = str(entry.status)
+                serialized["plan_reasons"] = [
+                    str(reason) for reason in getattr(entry, "blockers", ()) or ()
+                ]
+                serialized["plan_field_name"] = getattr(entry, "field_name", None)
+        files.append(serialized)
     total = getattr(result, "total", None)
-    if not isinstance(total, int):
-        total = len(files)
+    if not isinstance(total, int) or total == 0 and plan is not None:
+        total = len(plan_entries) if plan is not None else len(files)
     successful = int(getattr(result, "successful", 0) or 0)
     failed = int(getattr(result, "failed", 0) or 0)
+    skipped = int(getattr(result, "skipped", 0) or 0)
     all_successful = getattr(result, "all_successful", failed == 0)
-    return {
+    raw_skipped = getattr(result, "skipped_files", None)
+    skipped_files: list[dict[str, str]] = []
+    if isinstance(raw_skipped, (list, tuple)):
+        for item in raw_skipped:
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                skipped_files.append(
+                    {
+                        "input": str(item[0]),
+                        "input_path": str(item[0]),
+                        "reason": str(item[1]),
+                    }
+                )
+    report: dict[str, Any] = {
         "command": "sign",
         "dry_run": bool(dry_run),
         "total": total,
         "successful": successful,
         "failed": failed,
+        "skipped": skipped,
         "all_successful": bool(all_successful),
         "files": files,
         "results": files,
     }
+    if skipped_files:
+        report["skipped_files"] = skipped_files
+    if plan is not None:
+        report["plan"] = plan_entries
+    return report
 
 
 def _paths_collide(first: Path, second: Path) -> bool:
@@ -919,6 +1275,7 @@ def _write_report_if_requested(
     *,
     dry_run: bool,
     input_files: list[Path] | None = None,
+    plan: Any = None,
 ) -> bool:
     """Write the JSON results report when --report was provided."""
     report_path = getattr(args, "report", None)
@@ -933,7 +1290,12 @@ def _write_report_if_requested(
         if path.parent != Path("."):
             path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
-            json.dumps(_build_report(result, dry_run=dry_run), ensure_ascii=False, indent=2) + "\n",
+            json.dumps(
+                _build_report(result, dry_run=dry_run, plan=plan),
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
             encoding="utf-8",
         )
     except (OSError, TypeError, ValueError) as exc:

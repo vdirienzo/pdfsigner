@@ -127,6 +127,7 @@ class TestSignCommand:
             "--report",
             "--no-ltv",
             "--field",
+            "--skip-blocked",
             "--qr-code",
         ):
             assert flag in output
@@ -1991,3 +1992,366 @@ def test_spanish_skip_status_has_no_double_prefix_or_duplicate(capsys):
         assert "secret_signed.pdf" in out
     finally:
         i18n._current_translation = previous
+
+
+class TestCLIAutoFieldPlan:
+    @staticmethod
+    def _settings(**overrides):
+        values = {
+            "output_suffix": "_signed",
+            "output_overwrite": False,
+            "dry_run": False,
+            "default_visible": True,
+            "default_page": "last",
+            "signature_width_mm": 50,
+            "signature_height_mm": 20,
+            "signature_image_path": None,
+            "qr_enabled": False,
+            "qr_position": "left",
+            "signature_template": "",
+            "signature_position": "bottom_right",
+            "tsa_url": "",
+            "archive_ts_tsa_urls": [],
+        }
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    @staticmethod
+    def _args(**overrides):
+        values = {
+            "cert": None,
+            "page": "last",
+            "visible": False,
+            "qr_code": False,
+            "reason": None,
+            "location": None,
+            "contact": None,
+            "overwrite": False,
+            "field": "auto",
+            "scan_phi": False,
+            "skip_blocked": False,
+            "output_dir": None,
+            "report": None,
+        }
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    @staticmethod
+    def _patch_token(monkeypatch, captured, *, skip_blocked=False):
+        class FakeHandler:
+            def initialize(self):
+                pass
+
+            def connect_token(self):
+                pass
+
+            def get_available_tokens(self):
+                return ["Token"]
+
+            def authenticate(self, pin):
+                self.pin = pin
+
+            def close(self):
+                pass
+
+        class FakeSelector:
+            def __init__(self, handler):
+                pass
+
+            def get_valid_certificates(self):
+                return [
+                    SimpleNamespace(
+                        display_name="Signer",
+                        days_until_expiry=100,
+                        is_expiring_soon=False,
+                        info=SimpleNamespace(pkcs11_id=b"cert-id"),
+                    )
+                ]
+
+        class FakeBatchManager:
+            def __init__(self, handler, lta_handler):
+                pass
+
+            def sign_plan(self, plan, auth, progress_callback, *, overwrite=None):
+                captured["plan"] = plan
+                captured["auth"] = dict(auth)
+                captured["overwrite"] = overwrite
+                skipped = sum(1 for entry in plan.entries if entry.status != "ready")
+                skipped_files = [
+                    (entry.input_path, "; ".join(entry.blockers))
+                    for entry in plan.entries
+                    if entry.status != "ready"
+                ]
+                return BatchResult(
+                    total=len(plan.entries),
+                    successful=len(plan.entries) - skipped,
+                    failed=0,
+                    skipped=skipped,
+                    skipped_files=skipped_files,
+                    results=[],
+                )
+
+            def sign_batch(self, **kwargs):
+                raise AssertionError("auto mode must execute BatchManager.sign_plan")
+
+        monkeypatch.setattr("pdfsigner.cli.sign.NSSHandler", FakeHandler)
+        monkeypatch.setattr("pdfsigner.cli.sign.CertificateSelector", FakeSelector)
+        monkeypatch.setattr("pdfsigner.cli.sign.BatchManager", FakeBatchManager)
+        monkeypatch.setattr("pdfsigner.cli.sign.create_lta_handler_from_settings", lambda: None)
+        monkeypatch.setattr("pdfsigner.cli.sign.get_pin_from_user", lambda: "1234")
+        monkeypatch.setattr(
+            "pdfsigner.cli.sign.collect_pdf_passwords",
+            lambda files, **kwargs: ({}, {}),
+        )
+        monkeypatch.setattr(
+            "pdfsigner.cli.sign.get_settings",
+            lambda: TestCLIAutoFieldPlan._settings(),
+        )
+
+    def test_parser_accepts_auto_field_and_skip_blocked(self, monkeypatch):
+        captured: dict[str, object] = {}
+
+        def fake_cmd_sign(args):
+            captured.update(vars(args))
+            return 0
+
+        monkeypatch.setattr("pdfsigner.main.cmd_sign", fake_cmd_sign)
+        with patch.object(
+            sys,
+            "argv",
+            ["pdfsigner", "sign", "doc.pdf", "--field", "auto", "--skip-blocked"],
+        ):
+            assert main() == 0
+        assert captured["field"] == "auto"
+        assert captured["skip_blocked"] is True
+
+    def test_skip_blocked_without_auto_is_rejected_with_clear_message(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        pdf = create_pdf_with_fields(
+            tmp_path / "plain.pdf",
+            [{"name": "Sig1", "page": 0, "rect": (50, 50, 200, 100)}],
+        )
+
+        def fail_token(*args, **kwargs):
+            raise AssertionError("invalid option combination must not touch the token")
+
+        monkeypatch.setattr("pdfsigner.cli.sign.NSSHandler", fail_token)
+        monkeypatch.setattr("pdfsigner.cli.sign.get_settings", lambda: self._settings())
+
+        result = _sign_real(
+            self._args(field="Sig1", skip_blocked=True),
+            [pdf],
+        )
+
+        assert result == 1
+        out = capsys.readouterr().out
+        assert "--skip-blocked" in out
+        assert "--field auto" in out
+        assert not (tmp_path / "plain_signed.pdf").exists()
+
+    @pytest.mark.parametrize("failure", ["empty_token", "exception"])
+    def test_auto_passwords_cleared_on_early_return_and_exception(
+        self, tmp_path, monkeypatch, failure
+    ):
+        pdf = create_pdf_with_fields(
+            tmp_path / f"secret_{failure}.pdf",
+            [{"name": "Sig1", "page": 0, "rect": (50, 50, 200, 100)}],
+        )
+
+        class SpyPasswords(dict):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.cleared = False
+
+            def clear(self):
+                self.cleared = True
+                super().clear()
+
+        spy = SpyPasswords({pdf.resolve(): "pdf-secret"})
+
+        class FakeHandler:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def initialize(self):
+                if failure == "exception":
+                    raise RuntimeError("token failure")
+
+            def get_available_tokens(self):
+                return []
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr("pdfsigner.cli.sign.NSSHandler", FakeHandler)
+        monkeypatch.setattr(
+            "pdfsigner.cli.sign.collect_pdf_passwords",
+            lambda files, **kwargs: (spy, {}),
+        )
+        monkeypatch.setattr("pdfsigner.cli.sign.get_settings", lambda: self._settings())
+        monkeypatch.setattr("pdfsigner.cli.sign.get_pin_from_user", lambda: "1234")
+
+        if failure == "exception":
+            with pytest.raises(RuntimeError, match="token failure"):
+                _sign_real(self._args(), [pdf])
+        else:
+            assert _sign_real(self._args(), [pdf]) == 1
+
+        assert spy.cleared is True
+        assert dict(spy) == {}
+
+    def test_auto_field_single_usable_resolves_and_signs_via_plan(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        pdf = create_pdf_with_fields(
+            tmp_path / "single.pdf",
+            [
+                {"name": "Sig1", "page": 0, "rect": (50, 50, 200, 100)},
+                {"name": "Locked", "page": 0, "rect": (50, 200, 200, 250), "readonly": True},
+            ],
+        )
+        captured: dict[str, object] = {}
+        self._patch_token(monkeypatch, captured)
+
+        result = _sign_real(self._args(), [pdf])
+
+        assert result == 0, capsys.readouterr().out
+        plan = captured["plan"]
+        assert len(plan.entries) == 1
+        assert plan.entries[0].status == "ready"
+        assert plan.entries[0].target == "field"
+        assert plan.entries[0].field_name == "Sig1"
+        assert plan.defaults.cert_id == b"cert-id"
+        out = capsys.readouterr().out
+        assert "Signing plan:" in out
+        assert "Sig1" in out
+        assert "single.pdf" in out
+
+    def test_auto_field_multiple_usable_aborts_before_token_and_signing(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        pdf = create_pdf_with_fields(
+            tmp_path / "ambiguous.pdf",
+            [
+                {"name": "S1", "page": 0, "rect": (50, 50, 200, 100)},
+                {"name": "S2", "page": 0, "rect": (50, 200, 200, 250)},
+            ],
+        )
+
+        def fail_token(*args, **kwargs):
+            raise AssertionError("ambiguous plan must not touch the token")
+
+        monkeypatch.setattr("pdfsigner.cli.sign.NSSHandler", fail_token)
+        monkeypatch.setattr(
+            "pdfsigner.cli.sign.collect_pdf_passwords",
+            lambda files, **kwargs: ({}, {}),
+        )
+        monkeypatch.setattr("pdfsigner.cli.sign.get_settings", lambda: self._settings())
+
+        result = _sign_real(self._args(), [pdf])
+
+        assert result == 1
+        out = capsys.readouterr().out
+        assert "ambiguous.pdf" in out
+        assert "S1" in out
+        assert "S2" in out
+        assert "multiple usable signature fields" in out.lower()
+        assert not (tmp_path / "ambiguous_signed.pdf").exists()
+
+    def test_auto_field_blocked_aborts_and_skip_blocked_reports_skipped_with_report(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        ready = create_pdf_with_fields(
+            tmp_path / "ready.pdf",
+            [{"name": "Sig1", "page": 0, "rect": (50, 50, 200, 100)}],
+        )
+        blocked = create_pdf_with_fields(
+            tmp_path / "blocked.pdf",
+            [{"name": "Used", "page": 0, "rect": (50, 50, 200, 100), "signed": True}],
+        )
+        report_path = tmp_path / "report.json"
+        captured: dict[str, object] = {}
+        self._patch_token(monkeypatch, captured)
+        monkeypatch.setattr("pdfsigner.cli.sign.get_settings", lambda: self._settings())
+
+        assert _sign_real(self._args(), [ready, blocked]) == 1
+        aborted_out = capsys.readouterr().out
+        assert "blocked.pdf" in aborted_out
+        assert "blocked" in aborted_out.lower()
+        assert captured == {}
+
+        result = _sign_real(
+            self._args(skip_blocked=True, report=report_path),
+            [ready, blocked],
+        )
+
+        assert result == 0, capsys.readouterr().out
+        plan = captured["plan"]
+        assert [entry.status for entry in plan.entries] == ["ready", "skipped"]
+        assert plan.entries[0].field_name == "Sig1"
+        assert plan.entries[1].blockers
+        out = capsys.readouterr().out
+        assert "skipped" in out.lower()
+        report = __import__("json").loads(report_path.read_text(encoding="utf-8"))
+        assert report["failed"] == 0
+        assert report["skipped"] == 1
+        assert [item["status"] for item in report["plan"]] == ["ready", "skipped"]
+        assert report["plan"][1]["reasons"]
+        assert "Used" in " ".join(report["plan"][1]["reasons"])
+
+    def test_dry_run_auto_field_accepts_plan_and_writes_report(self, tmp_path, monkeypatch, capsys):
+        from pdfsigner.core.mock import MockBatchManager
+
+        pdf = create_pdf_with_fields(
+            tmp_path / "dry_auto.pdf",
+            [{"name": "Sig1", "page": 0, "rect": (50, 50, 200, 100)}],
+        )
+        report_path = tmp_path / "dry-report.json"
+        monkeypatch.setattr("pdfsigner.cli.sign.get_pin_from_user", lambda: "1234")
+        monkeypatch.setattr("pdfsigner.core.mock.mock_batch.time.sleep", lambda _s: None)
+        monkeypatch.setattr("pdfsigner.cli.sign.get_settings", lambda: self._settings())
+        monkeypatch.setattr(
+            "pdfsigner.core.mock.mock_batch._output_naming_settings",
+            lambda: ("_signed", False),
+        )
+        original_init = MockBatchManager.__init__
+
+        def fast_init(self, *args, **kwargs):
+            original_init(self, *args, **kwargs)
+            self.delay = 0.0
+
+        monkeypatch.setattr(MockBatchManager, "__init__", fast_init)
+        args = self._args(report=report_path, dry_run=True)
+        result = _sign_dry_run(args, [pdf])
+
+        assert result == 0, capsys.readouterr().out
+        assert (tmp_path / "dry_auto_signed.pdf").exists()
+        out = capsys.readouterr().out
+        assert "Signing plan:" in out
+        assert "Sig1" in out
+        report = __import__("json").loads(report_path.read_text(encoding="utf-8"))
+        assert report["dry_run"] is True
+        assert report["plan"][0]["status"] == "ready"
+        assert report["plan"][0]["field_name"] == "Sig1"
+
+    def test_auto_field_real_signing_preserves_explicit_field_behavior(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from pdfsigner.core.certificate.pkcs12_certificate import create_pkcs12_signer
+        from tests.unit.test_cli import TestSignCommandFieldOption
+
+        p12_path, password = create_basic_pkcs12(tmp_path / "signer.p12")
+        signer = create_pkcs12_signer(p12_path, password)
+        TestSignCommandFieldOption()._patch_real_sign_dependencies(monkeypatch, tmp_path, signer)
+        pdf = create_pdf_with_fields(
+            tmp_path / "auto_real.pdf",
+            [{"name": "SigAuto", "page": 0, "rect": (72, 72, 272, 132)}],
+        )
+        result = _sign_real(self._args(), [pdf])
+        assert result == 0, capsys.readouterr().out
+        output = tmp_path / "auto_real_signed.pdf"
+        assert output.exists()
+        fields = list_signature_fields(output)
+        assert [field.name for field in fields] == ["SigAuto"]
+        assert fields[0].is_signed is True

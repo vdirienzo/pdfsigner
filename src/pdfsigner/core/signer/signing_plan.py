@@ -163,6 +163,12 @@ class SigningPlanEntry:
     warnings: tuple[str, ...]
     output_hint: Path | None
 
+    @property
+    def blocker_codes(self) -> tuple[str, ...]:
+        """Stable machine-readable blocker codes (never localized)."""
+        raw = getattr(self, "_blocker_codes", ())
+        return tuple(str(code) for code in raw if str(code))
+
 
 @dataclass(frozen=True)
 class SigningPlan:
@@ -413,6 +419,21 @@ def _field_blocker(info: SignatureFieldInfo) -> str | None:
     return None
 
 
+def _field_blocker_code(info: SignatureFieldInfo) -> str:
+    """Return a stable machine-readable code for a blocked field, if any."""
+    if info.rejection_reason:
+        return "field_rejected"
+    if field_has_seed_constraints(info):
+        return "field_seed"
+    if info.page_index is None or info.rect is None:
+        return "field_geometry"
+    try:
+        _normalize_rect(info.rect)
+    except ValueError:
+        return "field_geometry"
+    return ""
+
+
 def _field_placement(info: SignatureFieldInfo) -> Placement | None:
     if info.page_index is None or info.rect is None:
         return None
@@ -434,6 +455,10 @@ def _permission_blocker(can_fill: bool, can_create: bool, *, create_new: bool) -
     return _(
         "PDF permissions do not allow filling an existing signature field; use the owner password"
     )
+
+
+def _permission_blocker_code(*, create_new: bool) -> str:
+    return "permission_create" if create_new else "permission_fill"
 
 
 def _signature_dimensions_pt(appearance: SignatureAppearance) -> tuple[float, float]:
@@ -567,8 +592,10 @@ def _blocked_entry(
     warnings: list[str],
     appearance: SignatureAppearance | None = None,
     status: PlanStatus = "blocked",
+    blocker_codes: list[str] | None = None,
 ) -> SigningPlanEntry:
-    return SigningPlanEntry(
+    codes = _dedupe(blocker_codes or [])
+    entry = SigningPlanEntry(
         input_path=path,
         fingerprint=fingerprint,
         target="blocked",
@@ -580,6 +607,8 @@ def _blocked_entry(
         warnings=_dedupe(warnings),
         output_hint=None,
     )
+    object.__setattr__(entry, "_blocker_codes", tuple(str(code) for code in codes))
+    return entry
 
 
 def _build_entry(
@@ -592,6 +621,7 @@ def _build_entry(
     path = Path(input_path)
     fingerprint = file_fingerprint(path)
     blockers: list[str] = []
+    blocker_codes: list[str] = []
     warnings: list[str] = []
     skip_requested = bool(override and (override.skip or override.target == "skip"))
     effective_appearance = (
@@ -609,6 +639,7 @@ def _build_entry(
             [_("File not found: {}").format(path)],
             warnings,
             status="skipped" if skip_requested else "blocked",
+            blocker_codes=["file_missing"],
         )
     if not path.is_file():
         return _blocked_entry(
@@ -617,6 +648,7 @@ def _build_entry(
             [_("Path is not a regular file: {}").format(path)],
             warnings,
             status="skipped" if skip_requested else "blocked",
+            blocker_codes=["not_regular_file"],
         )
 
     access = probe_pdf_access(path, password, read_only=True)
@@ -631,6 +663,7 @@ def _build_entry(
             [message],
             warnings,
             status="skipped" if skip_requested else "blocked",
+            blocker_codes=[access.state],
         )
     if access.state == "unsupported":
         detail = redact_secret(access.detail or _("unsupported security handler"), password)
@@ -640,6 +673,7 @@ def _build_entry(
             [_("Unsupported PDF encryption: {}").format(detail)],
             warnings,
             status="skipped" if skip_requested else "blocked",
+            blocker_codes=["unsupported_encryption"],
         )
     if access.state != "ok":
         detail = redact_secret(access.detail or _("invalid PDF structure"), password)
@@ -649,6 +683,7 @@ def _build_entry(
             [_("PDF is unreadable or corrupt: {}").format(detail)],
             warnings,
             status="skipped" if skip_requested else "blocked",
+            blocker_codes=["pdf_unreadable"],
         )
 
     try:
@@ -660,6 +695,7 @@ def _build_entry(
             [redact_secret(exc, password)],
             warnings,
             status="skipped" if skip_requested else "blocked",
+            blocker_codes=["pdf_unreadable"],
         )
     except Exception as exc:
         return _blocked_entry(
@@ -668,6 +704,7 @@ def _build_entry(
             [_("PDF is unreadable or corrupt: {}").format(redact_secret(exc, password))],
             warnings,
             status="skipped" if skip_requested else "blocked",
+            blocker_codes=["pdf_unreadable"],
         )
 
     can_fill = access.can_fill_existing_field is True
@@ -686,6 +723,7 @@ def _build_entry(
                 "existing fields keep their geometry"
             )
         )
+        blocker_codes.append("manual_placement_field_conflict")
         status = "skipped" if skip_requested else "blocked"
         return _blocked_entry(
             path,
@@ -693,6 +731,7 @@ def _build_entry(
             blockers,
             warnings,
             status=status,
+            blocker_codes=blocker_codes,
         )
 
     force_new = bool(override and override.target == "new")
@@ -714,12 +753,14 @@ def _build_entry(
         permission_error = _permission_blocker(can_fill, can_create, create_new=True)
         if permission_error:
             blockers.append(permission_error)
+            blocker_codes.append(_permission_blocker_code(create_new=True))
         else:
             placement, placement_error = _resolve_new_placement(
                 path, password, effective_appearance, override, warnings
             )
             if placement_error:
                 blockers.append(placement_error)
+                blocker_codes.append("placement_error")
             else:
                 target = "new"
                 status = "ready"
@@ -732,16 +773,21 @@ def _build_entry(
         )
         if matching is None:
             blockers.append(_("Signature field '{}' not found in PDF").format(field_name))
+            blocker_codes.append("field_not_found")
             field_name = None
         else:
             blocker = _field_blocker(matching)
             if blocker:
                 blockers.append(blocker)
+                field_code = _field_blocker_code(matching)
+                if field_code:
+                    blocker_codes.append(field_code)
                 field_name = None
             else:
                 permission_error = _permission_blocker(can_fill, can_create, create_new=False)
                 if permission_error:
                     blockers.append(permission_error)
+                    blocker_codes.append(_permission_blocker_code(create_new=False))
                     field_name = None
                 else:
                     placement = _field_placement(matching)
@@ -751,6 +797,7 @@ def _build_entry(
                                 _field_plain_name(matching)
                             )
                         )
+                        blocker_codes.append("field_geometry")
                         field_name = None
                     else:
                         target = "field"
@@ -761,14 +808,17 @@ def _build_entry(
         permission_error = _permission_blocker(can_fill, can_create, create_new=True)
         if override is not None and override.target == "field":
             blockers.append(_("No usable signature fields are available"))
+            blocker_codes.append("no_usable_fields")
         elif permission_error:
             blockers.append(permission_error)
+            blocker_codes.append(_permission_blocker_code(create_new=True))
         else:
             placement, placement_error = _resolve_new_placement(
                 path, password, effective_appearance, override, warnings
             )
             if placement_error:
                 blockers.append(placement_error)
+                blocker_codes.append("placement_error")
             else:
                 target = "new"
                 status = "ready"
@@ -781,6 +831,7 @@ def _build_entry(
             permission_error = _permission_blocker(can_fill, can_create, create_new=False)
             if permission_error:
                 blockers.append(permission_error)
+                blocker_codes.append(_permission_blocker_code(create_new=False))
             else:
                 placement = _field_placement(info)
                 if placement is None:  # pragma: no cover - guarded by _field_blocker
@@ -789,6 +840,7 @@ def _build_entry(
                             _field_plain_name(info)
                         )
                     )
+                    blocker_codes.append("field_geometry")
                 else:
                     target = "field"
                     status = "ready"
@@ -798,22 +850,28 @@ def _build_entry(
             permission_error = _permission_blocker(can_fill, can_create, create_new=False)
             if permission_error:
                 blockers.append(permission_error)
+                blocker_codes.append(_permission_blocker_code(create_new=False))
             else:
                 names = ", ".join(_field_plain_name(info) for info in usable_fields)
                 target = "field"
                 status = "needs_choice"
                 entry_appearance = effective_appearance
                 blockers.append(_("Multiple usable signature fields available: {}").format(names))
+                blocker_codes.append("multiple_usable_fields")
         else:
             target = "blocked"
             status = "blocked"
             for info, blocker in usable:
                 if blocker:
                     blockers.append(blocker)
+                    field_code = _field_blocker_code(info)
+                    if field_code:
+                        blocker_codes.append(field_code)
             if not can_fill:
                 permission_error = _permission_blocker(can_fill, can_create, create_new=False)
                 if permission_error:
                     blockers.append(permission_error)
+                    blocker_codes.append(_permission_blocker_code(create_new=False))
 
     if skip_requested:
         status = "skipped"
@@ -832,6 +890,7 @@ def _build_entry(
             blockers.append(
                 _("Could not resolve output path: {}").format(redact_secret(exc, password))
             )
+            blocker_codes.append("output_path_error")
             target = "blocked"
             status = "blocked"
             field_name = None
@@ -839,7 +898,7 @@ def _build_entry(
             entry_appearance = None
             output_hint = None
 
-    return SigningPlanEntry(
+    entry = SigningPlanEntry(
         input_path=path,
         fingerprint=fingerprint,
         target=target,
@@ -851,6 +910,8 @@ def _build_entry(
         warnings=_dedupe(warnings),
         output_hint=output_hint,
     )
+    object.__setattr__(entry, "_blocker_codes", tuple(str(code) for code in _dedupe(blocker_codes)))
+    return entry
 
 
 def build_signing_plan(

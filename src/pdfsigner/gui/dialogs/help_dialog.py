@@ -345,6 +345,15 @@ def help_html() -> str:
         )
     )
 
+    sections.append(
+        _p(
+            _(
+                "Batch signing plan: use --field auto to resolve each PDF independently; "
+                "--skip-blocked skips blocked or ambiguous files instead of aborting."
+            )
+        )
+    )
+
     # Troubleshooting
     sections.append(_h2(_("Troubleshooting"), accent))
     sections.append(

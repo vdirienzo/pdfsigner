@@ -97,7 +97,11 @@ class SignRequest(BaseModel):
         ),
     )
     field_name: str | None = Field(
-        None, max_length=255, description="Existing signature field name to fill"
+        None,
+        max_length=255,
+        description=(
+            "Existing signature field name to fill, or 'auto' to resolve only when unambiguous"
+        ),
     )
     width_mm: float | None = Field(
         None, gt=0, le=500, description="Visible signature width in millimetres"

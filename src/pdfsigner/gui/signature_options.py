@@ -6,13 +6,16 @@ and reused independently from the presentation layer.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
 
 from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
 from pdfsigner.core.signature import load_template
 from pdfsigner.core.signer.appearance_defaults import (
     TEXT_STAMP_VALUE,
+    appearance_from_settings,
     get_template_properties,
 )
 from pdfsigner.core.signer.appearance_defaults import (
@@ -23,6 +26,11 @@ from pdfsigner.core.signer.appearance_defaults import (
 )
 from pdfsigner.core.signer.pdf_signer import SignatureAppearance
 from pdfsigner.core.signer.signature_fields import SignatureFieldInfo
+from pdfsigner.core.signer.signing_plan import (
+    SigningDefaults,
+    SigningPlan,
+    SigningPlanEntry,
+)
 from pdfsigner.core.validator.pades_expectation import PAdESExpectation, predict_pades_level
 from pdfsigner.i18n import _
 
@@ -53,6 +61,7 @@ class SignatureOptionsResult:
     visible: bool | None = None
     page: int | str | None = None
     pades_expectation: PAdESExpectation | None = None
+    plan: SigningPlan | None = None
 
     def __post_init__(self) -> None:
         if self.visible is None:
@@ -233,14 +242,164 @@ def format_signature_field_info(field_info: SignatureFieldInfo) -> str:
     )
 
 
+def plan_defaults_from_settings(
+    settings: Any,
+    *,
+    appearance: SignatureAppearance | None = None,
+    template: str | None = None,
+    metadata: Mapping[str, str] | None = None,
+    overwrite: bool | None = None,
+    output_dir: Path | None = None,
+    embed_ltv: bool | None = None,
+    cert_id: bytes | None = None,
+) -> SigningDefaults:
+    """Build shared signing-plan defaults from GUI settings and dialog values."""
+    resolved = appearance if appearance is not None else appearance_from_settings(settings)
+    info = metadata or {}
+    raw_template = template if template is not None else getattr(resolved, "template", "")
+    template_override = str(raw_template) if isinstance(raw_template, str) else ""
+    suffix = getattr(settings, "output_suffix", "_signed")
+    if not isinstance(suffix, str) or not suffix:
+        suffix = "_signed"
+    if overwrite is None:
+        raw_overwrite = getattr(settings, "output_overwrite", False)
+        overwrite = bool(raw_overwrite) if isinstance(raw_overwrite, bool) else False
+    reason = info.get("reason", "")
+    location = info.get("location", "")
+    contact = info.get("contact_info", "")
+    return SigningDefaults(
+        appearance=resolved,
+        reason=str(reason) if reason else None,
+        location=str(location) if location else None,
+        contact_info=str(contact) if contact else None,
+        template_override=template_override,
+        embed_ltv=embed_ltv,
+        output_dir=Path(output_dir) if output_dir is not None else None,
+        output_suffix=suffix,
+        overwrite=bool(overwrite),
+        add_archive_ts=None,
+        archive_ts_tsa_urls=None,
+        cert_id=bytes(cert_id) if cert_id is not None else None,
+    )
+
+
+def plan_predicted_outputs(plan: SigningPlan) -> list[Path]:
+    """Return output hints resolved by the plan, in entry order."""
+    outputs: list[Path] = []
+    for entry in plan.entries:
+        if entry.status == "skipped":
+            continue
+        if entry.output_hint is not None and entry.output_hint not in outputs:
+            outputs.append(Path(entry.output_hint))
+    return outputs
+
+
+def _base_output_candidate(plan: SigningPlan, entry: SigningPlanEntry) -> Path | None:
+    if entry.output_hint is None:
+        return None
+    suffix = plan.defaults.output_suffix or "_signed"
+    source = Path(entry.input_path)
+    candidate = source.with_name(f"{source.stem}{suffix}{source.suffix}")
+    if plan.defaults.output_dir is not None:
+        candidate = Path(plan.defaults.output_dir).expanduser() / candidate.name
+    try:
+        if candidate.resolve(strict=False) == source.resolve(strict=False):
+            return None
+    except OSError:
+        if str(candidate) == str(source):
+            return None
+    return candidate
+
+
+def plan_output_conflicts(plan: SigningPlan) -> list[Path]:
+    """Return existing base output paths that the plan would collide with."""
+    conflicts: list[Path] = []
+    seen: set[str] = set()
+    for entry in plan.entries:
+        if entry.status == "skipped" or entry.output_hint is None:
+            continue
+        base = _base_output_candidate(plan, entry)
+        if base is None:
+            continue
+        try:
+            exists = base.exists() or base.is_symlink()
+        except OSError:
+            exists = False
+        if not exists:
+            continue
+        key = str(base)
+        if key not in seen:
+            seen.add(key)
+            conflicts.append(base)
+    return conflicts
+
+
+def format_plan_target(entry: SigningPlanEntry) -> str:
+    """Human-readable target description for the batch plan table."""
+    if entry.status == "skipped":
+        return _("Skipped")
+    if entry.target == "field":
+        return entry.field_name or _("Existing field")
+    if entry.target == "new":
+        return _("New signature field")
+    return _("Blocked")
+
+
+def format_plan_placement(entry: SigningPlanEntry) -> str:
+    """Human-readable placement description for the batch plan table."""
+    if entry.status == "skipped":
+        return "—"
+    if entry.target == "field":
+        placement = entry.placement
+        if placement is None:
+            return _("Field '{name}'").format(name=entry.field_name or "?")
+        return _("Page {page} · field '{name}'").format(
+            page=placement.page_index + 1,
+            name=entry.field_name or "?",
+        )
+    if entry.target == "new":
+        placement = entry.placement
+        appearance = entry.appearance
+        if placement is None:
+            if appearance is not None and not appearance.visible:
+                return _("Invisible (metadata only)")
+            return _("No placement")
+        source_labels = {
+            "label": _("Next to label"),
+            "free_space": _("Free space"),
+            "manual": _("Reviewed placement"),
+            "field": _("Field"),
+        }
+        source = source_labels.get(placement.source, placement.source)
+        return _("Page {page} · {source}").format(page=placement.page_index + 1, source=source)
+    return "—"
+
+
+def format_plan_status(entry: SigningPlanEntry) -> str:
+    """Human-readable status/reason description for the batch plan table."""
+    if entry.status == "skipped":
+        reason = "; ".join(entry.blockers)
+        if reason:
+            return _("Skipped: {reason}").format(reason=reason)
+        return _("Skipped")
+    if entry.status == "blocked":
+        reason = "; ".join(entry.blockers)
+        return _("Blocked: {reason}").format(reason=reason) if reason else _("Blocked")
+    if entry.status == "needs_choice":
+        return _("Needs a choice")
+    if entry.status == "ready":
+        return _("Ready")
+    return entry.status
+
+
 def intersect_signature_fields(
     field_lists: Sequence[Sequence[SignatureFieldInfo]],
     file_names: Sequence[str] | None = None,
 ) -> list[SignatureFieldInfo]:
-    """Return fields available in every file of a batch, in first-file order.
+    """Deprecated helper: fields available in every file of a batch.
 
-    Rejection reasons from any file are merged onto the common field entry so
-    the selector can disable it with an actionable explanation.
+    Production GUI/CLI/API flows resolve each file independently through the
+    signing plan; this helper is kept only for backwards compatibility.
     """
     if not field_lists:
         return []

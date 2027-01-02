@@ -116,6 +116,24 @@ class TestCLIAPIOptionParity:
         assert request.tsa_url == "https://1.1.1.1/tsr"
         assert request.embed_ltv is False
 
+    def test_cli_auto_field_and_skip_blocked_map_to_api_auto_semantics(self, monkeypatch):
+        captured: dict[str, object] = {}
+
+        def fake_cmd_sign(args):
+            captured.update(vars(args))
+            return 0
+
+        monkeypatch.setattr("pdfsigner.main.cmd_sign", fake_cmd_sign)
+        with patch.object(
+            sys,
+            "argv",
+            ["pdfsigner", "sign", "document.pdf", "--field", "auto", "--skip-blocked"],
+        ):
+            assert main() == 0
+        assert captured["field"] == "auto"
+        assert captured["skip_blocked"] is True
+        assert SignRequest(field_name=captured["field"]).field_name == "auto"
+
     def test_cli_accepts_same_named_positions_and_rejects_custom(self, monkeypatch, capsys):
         captured: dict[str, object] = {}
 

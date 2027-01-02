@@ -1558,3 +1558,170 @@ msgstr "Segundos antes de a palavra-passe PKCS#12 na memória expirar (1-86400)"
 msgid "Enter the PKCS#12 password for {}:"
 msgstr "Introduza a palavra-passe PKCS#12 para {}:"
 
+msgid "Blocked: {reason}"
+msgstr "Bloqueado: {reason}"
+
+msgid "Choose a field or skip each file that needs a choice."
+msgstr "Escolha um campo ou ignore cada arquivo que exija uma escolha."
+
+msgid "Choose a field…"
+msgstr "Escolha um campo…"
+
+msgid "Choose an existing signature field or create a new signature field"
+msgstr "Escolha um campo de assinatura existente ou crie um novo campo de assinatura"
+
+msgid "Continue"
+msgstr "Continuar"
+
+msgid "Continue with signing"
+msgstr "Continuar com a assinatura"
+
+msgid "Could not build the signing plan"
+msgstr "Não foi possível criar o plano de assinatura"
+
+msgid "Could not prepare signing options"
+msgstr "Não foi possível preparar as opções de assinatura"
+
+msgid "Exclude this file from batch signing."
+msgstr "Excluir este arquivo da assinatura em lote."
+
+msgid "Existing field"
+msgstr "Campo existente"
+
+msgid "Field"
+msgstr "Campo"
+
+msgid "Field '{name}'"
+msgstr "Campo '{name}'"
+
+msgid "File"
+msgstr "Arquivo"
+
+msgid "Free space"
+msgstr "Espaço livre"
+
+msgid "Keep this file's target and placement when shared options change."
+msgstr "Manter o destino e a colocação deste arquivo quando as opções compartilhadas mudarem."
+
+msgid "Needs a choice"
+msgstr "Precisa de uma escolha"
+
+msgid "New signature field"
+msgstr "Novo campo de assinatura"
+
+msgid "Next to label"
+msgstr "Ao lado do rótulo"
+
+msgid "No placement"
+msgstr "Sem colocação"
+
+msgid "Output conflicts: none"
+msgstr "Conflitos de saída: nenhum"
+
+msgid "Output conflicts: {paths}"
+msgstr "Conflitos de saída: {paths}"
+
+msgid "Page {page} · field '{name}'"
+msgstr "Página {page} · campo '{name}'"
+
+msgid "Page {page} · {source}"
+msgstr "Página {page} · {source}"
+
+msgid "Per-file signing plan"
+msgstr "Plano de assinatura por arquivo"
+
+msgid "Pin this file's choices"
+msgstr "Fixar as opções deste arquivo"
+
+msgid "Placement"
+msgstr "Colocação"
+
+msgid "Predicted output conflicts"
+msgstr "Conflitos de saída previstos"
+
+msgid "Predicted output: {output}"
+msgstr "Saída prevista: {output}"
+
+msgid "Predicted outputs"
+msgstr "Saídas previstas"
+
+msgid "Predicted outputs: none"
+msgstr "Saídas previstas: nenhuma"
+
+msgid "Predicted outputs: {outputs}"
+msgstr "Saídas previstas: {outputs}"
+
+msgid "Ready"
+msgstr "Pronto"
+
+msgid "Review and adjust the signing target, placement and status for each file."
+msgstr "Revise e ajuste o destino, a colocação e o status de cada arquivo."
+
+msgid "Reviewed placement"
+msgstr "Colocação revisada"
+
+msgid "Seed value constraints require explicit handling"
+msgstr "As restrições de valor de semente exigem tratamento explícito"
+
+msgid "Signed {} of {} file(s); {} skipped"
+msgstr "Assinados {} de {} arquivo(s); {} ignorado(s)"
+
+msgid "Signing aborted: resolve the blocked/ambiguous files or use --skip-blocked."
+msgstr "Assinatura abortada: resolva os arquivos bloqueados/ambíguos ou use --skip-blocked."
+
+msgid "Signing plan"
+msgstr "Plano de assinatura"
+
+msgid "Signing plan:"
+msgstr "Plano de assinatura:"
+
+msgid "Skip this file"
+msgstr "Ignorar este arquivo"
+
+msgid "Skipped {name}: {reason}"
+msgstr "Ignorado {name}: {reason}"
+
+msgid "Skipped: {reason}"
+msgstr "Ignorado: {reason}"
+
+msgid "Status"
+msgstr "Status"
+
+msgid "Target"
+msgstr "Destino"
+
+msgid "Target for {file}"
+msgstr "Destino para {file}"
+
+msgid "blocked"
+msgstr "bloqueado"
+
+msgid "field '{name}'"
+msgstr "campo '{name}'"
+
+msgid "invisible"
+msgstr "invisible"
+
+msgid "needs choice"
+msgstr "precisa de escolha"
+
+msgid "new signature field"
+msgstr "novo campo de assinatura"
+
+msgid "page {page}"
+msgstr "página {page}"
+
+msgid "skipped"
+msgstr "ignorado"
+
+msgid "{} file(s) skipped"
+msgstr "{} arquivo(s) ignorado(s)"
+
+msgid "--skip-blocked can only be used with --field auto."
+msgstr "--skip-blocked só pode ser usado com --field auto."
+
+msgid "Batch signing plan: use --field auto to resolve each PDF independently; --skip-blocked skips blocked or ambiguous files instead of aborting."
+msgstr "Plano de assinatura em lote: use --field auto para resolver cada PDF de forma independente; --skip-blocked ignora arquivos bloqueados ou ambíguos em vez de abortar."
+
+msgid "Choose a target…"
+msgstr "Escolha um destino…"

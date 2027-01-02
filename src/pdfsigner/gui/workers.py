@@ -15,9 +15,11 @@ from typing import Any, Protocol
 from loguru import logger
 from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
 
+from pdfsigner.core.signer.signing_plan import SigningDefaults, SigningPlanOverride
 from pdfsigner.exceptions import CertificatePasswordError
 from pdfsigner.gui.models import SignOutcome, SignRequest, normalize_pdf_passwords
 from pdfsigner.gui.services import (
+    build_signing_plan_for_files,
     friendly_error_message,
     inspect_pdfs,
     load_certificates,
@@ -135,6 +137,51 @@ class PdfInspectWorker(QObject):
             self.failed.emit(friendly_error_message(exc))
             return
         self.finished.emit(inspections)
+
+
+class SigningPlanWorker(QObject):
+    """Build a per-file signing plan off the GUI thread (worker-only)."""
+
+    finished = Signal(object)  # SigningPlan
+    failed = Signal(str)
+    finished_generation = Signal(object, int)  # SigningPlan, generation
+    failed_generation = Signal(str, int)
+
+    def __init__(
+        self,
+        files: list[Path],
+        passwords: Mapping[Path, str] | None,
+        defaults: SigningDefaults,
+        overrides: Mapping[Path, SigningPlanOverride] | None = None,
+        generation: int = 0,
+    ) -> None:
+        super().__init__()
+        self._files = [Path(path) for path in files]
+        self._passwords = normalize_pdf_passwords(passwords)
+        self._defaults = defaults
+        self._overrides = dict(overrides) if overrides else None
+        self._generation = int(generation)
+
+    @Slot()
+    def run(self) -> None:
+        try:
+            try:
+                plan = build_signing_plan_for_files(
+                    self._files,
+                    self._passwords,
+                    self._defaults,
+                    self._overrides,
+                )
+            finally:
+                self._passwords.clear()
+        except Exception as exc:  # noqa: BLE001 - worker boundary
+            logger.warning(f"Signing plan build failed: {exc}")
+            message = friendly_error_message(exc)
+            self.failed.emit(message)
+            self.failed_generation.emit(message, self._generation)
+            return
+        self.finished.emit(plan)
+        self.finished_generation.emit(plan, self._generation)
 
 
 class SignWorker(QObject):

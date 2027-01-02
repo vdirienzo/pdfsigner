@@ -28,6 +28,11 @@ from pdfsigner.core.signer.appearance_defaults import (
 from pdfsigner.core.signer.lta_handler import LTAHandler
 from pdfsigner.core.signer.output_paths import resolve_output_path
 from pdfsigner.core.signer.pdf_signer import PDFSigner
+from pdfsigner.core.signer.signature_fields import (
+    field_has_seed_constraints,
+    list_signature_fields,
+)
+from pdfsigner.core.signer.signing_plan import SigningDefaults, build_signing_plan
 from pdfsigner.core.token.nss_handler import NSSHandler
 from pdfsigner.core.validator import post_sign as _post_sign_module
 from pdfsigner.core.validator.post_sign import verify_signed_output
@@ -129,6 +134,111 @@ def resolve_request_appearance(settings: Any, request: SignRequest) -> Any:
         position=request.signature_position,
         width_mm=request.width_mm,
         height_mm=request.height_mm,
+    )
+
+
+class AutoFieldResolutionError(Exception):
+    """Structured 422 error for unambiguous auto field resolution failures."""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        available_fields: list[str] | None = None,
+        reasons: list[str] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.available_fields = list(available_fields or [])
+        self.reasons = list(reasons or [])
+
+
+def resolve_auto_field_name(
+    pdf_path: Path,
+    request: SignRequest,
+    password: str | None = None,
+    *,
+    settings: Any | None = None,
+) -> str:
+    """Resolve ``field_name='auto'`` only when exactly one usable field exists.
+
+    Never creates a new field or falls back silently: multiple usable fields,
+    zero usable fields, or blocked targets raise :class:`AutoFieldResolutionError`
+    with the available field names and per-field reasons.
+    """
+    app_settings = settings if settings is not None else get_settings()
+    appearance = resolve_request_appearance(app_settings, request)
+    suffix = getattr(app_settings, "output_suffix", "_signed")
+    if not isinstance(suffix, str) or not suffix:
+        suffix = "_signed"
+    defaults = SigningDefaults(
+        appearance=appearance,
+        reason=request.reason or None,
+        location=request.location or None,
+        contact_info=request.contact_info or None,
+        template_override=request.signature_template,
+        embed_ltv=request.embed_ltv,
+        output_suffix=suffix,
+        overwrite=False,
+    )
+    passwords: dict[Path, str] = {}
+    if password is not None:
+        passwords[Path(pdf_path)] = password
+    try:
+        plan = build_signing_plan([Path(pdf_path)], passwords, defaults)
+    finally:
+        passwords.clear()
+    entry = plan.entries[0]
+    if entry.status == "ready" and entry.target == "field" and entry.field_name:
+        return entry.field_name
+    try:
+        fields = list_signature_fields(pdf_path, password=password)
+    except Exception:
+        fields = []
+    available = [
+        str(info.name)
+        for info in fields
+        if not getattr(info, "rejection_reason", None) and not field_has_seed_constraints(info)
+    ]
+    reasons = [str(reason) for reason in entry.blockers if str(reason).strip()]
+    if entry.status == "needs_choice":
+        if not reasons:
+            reasons = ["Multiple usable signature fields require a choice"]
+        names_text = ", ".join(available)
+        message = (
+            f"Multiple usable signature fields available: {names_text}; choose one with field_name"
+            if names_text
+            else "Multiple usable signature fields available; choose one with field_name"
+        )
+        raise AutoFieldResolutionError(
+            "ambiguous_field",
+            message,
+            available_fields=available,
+            reasons=reasons,
+        )
+    if entry.status == "blocked":
+        if not reasons:
+            reasons = ["Signing target is blocked"]
+        code = "blocked_field" if fields else "no_usable_field"
+        message = (
+            "No usable signature fields are available"
+            if code == "no_usable_field"
+            else "Signature field is blocked"
+        )
+        raise AutoFieldResolutionError(
+            code,
+            message,
+            available_fields=available,
+            reasons=reasons,
+        )
+    reasons = reasons or ["No usable signature fields are available"]
+    raise AutoFieldResolutionError(
+        "no_usable_field",
+        "No usable signature fields are available",
+        available_fields=available,
+        reasons=reasons,
     )
 
 

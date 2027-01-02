@@ -31,9 +31,11 @@ from pdfsigner.api.config import get_api_settings, signing_status
 from pdfsigner.api.middleware.auth import get_current_user_or_api_key
 from pdfsigner.api.schemas.sign import SignJobStatus, SignRequest, SignResponse
 from pdfsigner.api.services.signing_service import (
+    AutoFieldResolutionError,
     SigningJob,
     SigningService,
     get_signing_service,
+    resolve_auto_field_name,
 )
 from pdfsigner.api.services.upload_handler import validate_and_save_upload
 from pdfsigner.core.certificate.pkcs12_certificate import (
@@ -49,15 +51,28 @@ from pdfsigner.exceptions import CertificateError
 router = APIRouter(prefix="/api/v1/sign", tags=["signing"])
 
 
-def _error_detail(code: str, message: str) -> dict[str, str]:
+def _error_detail(
+    code: str,
+    message: str,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Stable error payload with both common code keys for clients."""
-    return {"error_code": code, "code": code, "message": message}
+    detail: dict[str, Any] = {"error_code": code, "code": code, "message": message}
+    if extra:
+        detail.update(extra)
+    return detail
 
 
-def _http_error(status_code: int, code: str, message: str) -> HTTPException:
+def _http_error(
+    status_code: int,
+    code: str,
+    message: str,
+    *,
+    extra: dict[str, Any] | None = None,
+) -> HTTPException:
     return HTTPException(
         status_code=status_code,
-        detail=_error_detail(code, message),
+        detail=_error_detail(code, message, extra),
     )
 
 
@@ -399,6 +414,28 @@ async def sign_document(
         )
         if probe.state != "ok":
             raise _map_probe_failure(probe)
+
+        if sign_request.field_name == "auto":
+            try:
+                resolved_field = await asyncio.to_thread(
+                    resolve_auto_field_name,
+                    temp_path,
+                    sign_request,
+                    pdf_password_value,
+                )
+            except AutoFieldResolutionError as exc:
+                raise _http_error(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    exc.code,
+                    exc.message,
+                    extra={
+                        "available_fields": list(exc.available_fields),
+                        "available_names": list(exc.available_fields),
+                        "reasons": list(exc.reasons),
+                        "blockers": list(exc.reasons),
+                    },
+                ) from None
+            sign_request = sign_request.model_copy(update={"field_name": resolved_field})
 
         if sign_request.signature_page is not None and sign_request.signature_page.isdigit():
             page_count = await asyncio.to_thread(
