@@ -226,6 +226,68 @@ def test_validation_dialog_error_result_shows_message_and_hides_export(qapp):
     assert dialog.signature_cards == []
 
 
+def test_validation_dialog_encrypted_password_required_state(qapp):
+    result = ValidationResult(
+        file_path=Path("/documents/locked.pdf"),
+        is_signed=False,
+        signature_count=0,
+        all_valid=False,
+        signatures=[],
+        error="PDF is encrypted and requires a password",
+        error_code="password_required",
+        encrypted=True,
+    )
+    dialog = ValidationDialog(result=result)
+
+    assert dialog.state == "encrypted"
+    assert dialog.encrypted_title is not None
+    assert dialog.encrypted_title.text() == "Encrypted PDF"
+    assert dialog.encrypted_label is not None
+    text = dialog.encrypted_label.text()
+    assert "encrypted" in text.lower()
+    assert "password" in text.lower()
+    assert "owner" not in text.lower()
+    assert dialog.error_label is dialog.encrypted_label
+    assert dialog.export_button is None
+
+
+def test_validation_dialog_encrypted_incorrect_password_state(qapp):
+    result = ValidationResult(
+        file_path=Path("/documents/locked.pdf"),
+        is_signed=False,
+        signature_count=0,
+        all_valid=False,
+        signatures=[],
+        error="PDF password is incorrect",
+        error_code="password_incorrect",
+        encrypted=True,
+    )
+    dialog = ValidationDialog(result=result)
+
+    assert dialog.state == "encrypted"
+    assert dialog.encrypted_label is not None
+    text = dialog.encrypted_label.text()
+    assert "incorrect" in text.lower()
+    assert "owner" not in text.lower()
+
+
+def test_validation_dialog_unsigned_encrypted_document_shows_encrypted_indicator(qapp):
+    result = ValidationResult(
+        file_path=Path("/documents/encrypted.pdf"),
+        is_signed=False,
+        signature_count=0,
+        all_valid=True,
+        signatures=[],
+        error=None,
+        encrypted=True,
+    )
+    dialog = ValidationDialog(result=result)
+
+    assert dialog.state == "unsigned"
+    assert dialog.encrypted_label is not None
+    assert "encrypted" in dialog.encrypted_label.text().lower()
+
+
 def test_validation_dialog_unsigned_document(qapp):
     result = ValidationResult(
         file_path=Path("/documents/unsigned.pdf"),

@@ -32,6 +32,7 @@ from pdfsigner.core.certificate.revocation_checker import (
     RevocationChecker,
     RevocationStatus,
 )
+from pdfsigner.core.pdf_security import PDFPasswordRequiredError, authenticate_reader
 from pdfsigner.core.validator.pades_assessment import assess_pades_level
 from pdfsigner.core.validator.signature_validation import (
     check_dss_present,
@@ -60,6 +61,7 @@ from pdfsigner.core.validator.validator_types import (  # noqa: F401
     SignatureStatus,
     ValidationResult,
 )
+from pdfsigner.exceptions import PDFProtectedError
 
 # Argentine compliance validator (optional import)
 try:
@@ -210,12 +212,39 @@ class PDFValidator:
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
+    @staticmethod
+    def _failure_result(
+        pdf_path: Path,
+        *,
+        error: str,
+        error_code: str,
+        encrypted: bool,
+    ) -> ValidationResult:
+        return ValidationResult(
+            file_path=pdf_path,
+            is_signed=False,
+            signature_count=0,
+            all_valid=False,
+            all_trusted=False,
+            signatures=[],
+            error=error,
+            error_code=error_code,
+            encrypted=encrypted,
+        )
+
     def validate(
         self,
         pdf_path: Path | str,
+        password: str | None = None,
+        *,
         field_names: set[str] | None = None,
     ) -> ValidationResult:
         """Validate regular signatures and document timestamps in a PDF.
+
+        Encrypted PDFs are authenticated with ``password`` (user or owner;
+        signing permissions are not required for read-only validation) before
+        touching the document catalog, DSS or document timestamps. ``None``
+        and an empty password both try the empty user password.
 
         When ``field_names`` is provided, only signatures whose field name is
         in the set are validated. This is used by post-sign verification to
@@ -223,92 +252,151 @@ class PDFValidator:
         signatures as failures.
         """
         pdf_path = Path(pdf_path)
-        signatures: list[SignatureInfo] = []
-
         try:
-            with open(pdf_path, "rb") as f:
-                reader = PdfFileReader(f, strict=False)
-                if self._reader_is_encrypted(reader):
-                    return ValidationResult(
-                        file_path=pdf_path,
-                        is_signed=False,
-                        signature_count=0,
-                        all_valid=False,
-                        all_trusted=False,
-                        signatures=[],
-                        error="PDF is encrypted and requires a password",
-                    )
-                sig_fields = self._get_signature_fields(reader)
-                if field_names is not None:
-                    selected_fields = set(field_names)
-                    available_fields = set(sig_fields)
-                    missing_fields = sorted(selected_fields - available_fields)
-                    if missing_fields:
-                        missing_text = ", ".join(missing_fields)
-                        return ValidationResult(
-                            file_path=pdf_path,
-                            is_signed=False,
-                            signature_count=0,
-                            all_valid=False,
-                            all_trusted=False,
-                            signatures=[],
-                            error=f"Signature field(s) not found: {missing_text}",
-                        )
-                    sig_fields = [name for name in sig_fields if name in selected_fields]
-                document_timestamps = self._validate_document_timestamps(reader)
+            stream = open(pdf_path, "rb")  # noqa: SIM115 - closed in finally
+        except OSError as exc:
+            logger.error(f"Error validating {pdf_path.name}: {exc}")
+            return self._failure_result(
+                pdf_path,
+                error=str(exc),
+                error_code="unreadable",
+                encrypted=False,
+            )
 
-                if not sig_fields:
-                    return ValidationResult(
-                        file_path=pdf_path,
-                        is_signed=False,
-                        signature_count=0,
-                        all_valid=True,
-                        all_trusted=False,
-                        signatures=[],
-                        document_timestamps=document_timestamps,
-                    )
-
-                for field_name in sig_fields:
-                    sig_info = self._validate_signature(
-                        reader,
-                        field_name,
+        encrypted = False
+        try:
+            with stream:
+                try:
+                    reader = PdfFileReader(stream, strict=False)
+                except Exception as exc:
+                    logger.error(f"Error validating {pdf_path.name}: {exc}")
+                    return self._failure_result(
                         pdf_path,
-                        doc_timestamps=document_timestamps,
+                        error=str(exc),
+                        error_code="unreadable",
+                        encrypted=False,
                     )
-                    signatures.append(sig_info)
 
-                all_valid = all(sig.status == SignatureStatus.VALID for sig in signatures)
-                all_trusted = bool(signatures) and all(
-                    sig.status == SignatureStatus.VALID for sig in signatures
+                encrypted = self._reader_is_encrypted(reader)
+                try:
+                    authenticate_reader(reader, password)
+                except PDFPasswordRequiredError:
+                    code = "password_incorrect" if password else "password_required"
+                    message = (
+                        "PDF password is incorrect"
+                        if code == "password_incorrect"
+                        else "PDF is encrypted and requires a password"
+                    )
+                    logger.info(f"Validation blocked for {pdf_path.name}: {code}")
+                    return self._failure_result(
+                        pdf_path,
+                        error=message,
+                        error_code=code,
+                        encrypted=True,
+                    )
+                except PDFProtectedError as exc:
+                    logger.warning(f"Unsupported encryption in {pdf_path.name}")
+                    return self._failure_result(
+                        pdf_path,
+                        error=str(exc),
+                        error_code="unsupported_encryption",
+                        encrypted=True,
+                    )
+
+                try:
+                    return self._validate_loaded_reader(
+                        reader,
+                        pdf_path,
+                        password=password,
+                        field_names=field_names,
+                        encrypted=encrypted,
+                    )
+                except Exception as exc:
+                    logger.error(f"Error validating {pdf_path.name}: {exc}")
+                    return self._failure_result(
+                        pdf_path,
+                        error=str(exc),
+                        error_code="validation_error",
+                        encrypted=encrypted,
+                    )
+        except Exception as exc:
+            logger.error(f"Error validating {pdf_path.name}: {exc}")
+            return self._failure_result(
+                pdf_path,
+                error=str(exc),
+                error_code="validation_error",
+                encrypted=encrypted,
+            )
+
+    def _validate_loaded_reader(
+        self,
+        reader: PdfFileReader,
+        pdf_path: Path,
+        *,
+        password: str | None,
+        field_names: set[str] | None,
+        encrypted: bool,
+    ) -> ValidationResult:
+        signatures: list[SignatureInfo] = []
+        sig_fields = self._get_signature_fields(reader)
+        if field_names is not None:
+            selected_fields = set(field_names)
+            available_fields = set(sig_fields)
+            missing_fields = sorted(selected_fields - available_fields)
+            if missing_fields:
+                missing_text = ", ".join(missing_fields)
+                return self._failure_result(
+                    pdf_path,
+                    error=f"Signature field(s) not found: {missing_text}",
+                    error_code="validation_error",
+                    encrypted=encrypted,
                 )
+            sig_fields = [name for name in sig_fields if name in selected_fields]
+        document_timestamps = self._validate_document_timestamps(reader)
 
-                logger.info(
-                    f"Validation completed: {pdf_path.name} - "
-                    f"{len(signatures)} signature(s), valid: {all_valid}, "
-                    f"trusted: {all_trusted}"
-                )
-
-                return ValidationResult(
-                    file_path=pdf_path,
-                    is_signed=True,
-                    signature_count=len(signatures),
-                    all_valid=all_valid,
-                    all_trusted=all_trusted,
-                    signatures=signatures,
-                    document_timestamps=document_timestamps,
-                )
-
-        except Exception as e:
-            logger.error(f"Error validating {pdf_path.name}: {e}")
+        if not sig_fields:
             return ValidationResult(
                 file_path=pdf_path,
                 is_signed=False,
                 signature_count=0,
-                all_valid=False,
+                all_valid=True,
                 all_trusted=False,
                 signatures=[],
-                error=str(e),
+                document_timestamps=document_timestamps,
+                encrypted=encrypted,
             )
+
+        for field_name in sig_fields:
+            sig_info = self._validate_signature(
+                reader,
+                field_name,
+                pdf_path,
+                doc_timestamps=document_timestamps,
+                password=password,
+            )
+            signatures.append(sig_info)
+
+        all_valid = all(sig.status == SignatureStatus.VALID for sig in signatures)
+        all_trusted = bool(signatures) and all(
+            sig.status == SignatureStatus.VALID for sig in signatures
+        )
+
+        logger.info(
+            f"Validation completed: {pdf_path.name} - "
+            f"{len(signatures)} signature(s), valid: {all_valid}, "
+            f"trusted: {all_trusted}"
+        )
+
+        return ValidationResult(
+            file_path=pdf_path,
+            is_signed=True,
+            signature_count=len(signatures),
+            all_valid=all_valid,
+            all_trusted=all_trusted,
+            signatures=signatures,
+            document_timestamps=document_timestamps,
+            encrypted=encrypted,
+        )
 
     @staticmethod
     def _reader_is_encrypted(reader: PdfFileReader) -> bool:
@@ -415,6 +503,7 @@ class PDFValidator:
         pdf_path: Path,
         *,
         doc_timestamps: list[DocumentTimestampValidation] | None = None,
+        password: str | None = None,
     ) -> SignatureInfo:
         """Validate a specific regular signature field."""
         sig = None
@@ -453,6 +542,7 @@ class PDFValidator:
                     trust_problem="DSS_PARSE_ERROR",
                     message_prefix="Embedded DSS could not be parsed",
                     doc_timestamps=doc_timestamps,
+                    password=password,
                 )
             except RevocationInfoUnavailableError as exc:
                 return self._revocation_unavailable_info(
@@ -462,6 +552,7 @@ class PDFValidator:
                     pdf_path,
                     str(exc),
                     doc_timestamps=doc_timestamps,
+                    password=password,
                 )
 
             timestamp_trusted = _timestamp_is_trusted(getattr(status, "timestamp_validity", None))
@@ -496,6 +587,7 @@ class PDFValidator:
                             trust_problem="DSS_PARSE_ERROR",
                             message_prefix="Embedded DSS could not be parsed",
                             doc_timestamps=doc_timestamps,
+                            password=password,
                         )
                     except RevocationInfoUnavailableError as exc:
                         return self._revocation_unavailable_info(
@@ -505,6 +597,7 @@ class PDFValidator:
                             pdf_path,
                             str(exc),
                             doc_timestamps=doc_timestamps,
+                            password=password,
                         )
             if not isinstance(validation_time, datetime):
                 validation_time = datetime.now(UTC)
@@ -519,6 +612,7 @@ class PDFValidator:
                 timestamp_time=timestamp_time,
                 validation_time=validation_time,
                 doc_timestamps=doc_timestamps,
+                password=password,
             )
 
         except Exception as e:
@@ -542,6 +636,7 @@ class PDFValidator:
         timestamp_time: datetime | None,
         validation_time: datetime,
         doc_timestamps: list[DocumentTimestampValidation] | None = None,
+        password: str | None = None,
     ) -> SignatureInfo:
         cert = sig.signer_cert
         signer_name = extract_cn(cert.subject.human_friendly)
@@ -603,6 +698,7 @@ class PDFValidator:
             sig,
             status=status,
             doc_timestamps=doc_timestamps,
+            password=password,
         )
 
         return SignatureInfo(
@@ -649,6 +745,7 @@ class PDFValidator:
         trust_problem: str | None = None,
         message_prefix: str = "Revocation information unavailable",
         doc_timestamps: list[DocumentTimestampValidation] | None = None,
+        password: str | None = None,
     ) -> SignatureInfo:
         cert = getattr(sig, "signer_cert", None)
         signer_name = "Unknown"
@@ -682,6 +779,7 @@ class PDFValidator:
                 sig,
                 status=status,
                 doc_timestamps=doc_timestamps,
+                password=password,
             )
         except Exception as exc:
             logger.debug(f"Could not extract additional information for {field_name}: {exc}")

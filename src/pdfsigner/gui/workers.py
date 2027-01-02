@@ -8,6 +8,7 @@ signals, which are delivered with queued connections automatically.
 from __future__ import annotations
 
 import threading
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -196,17 +197,26 @@ class ValidateWorker(QObject):
     finished = Signal(object)  # list[ValidationResult]
     failed = Signal(str)
 
-    def __init__(self, files: list[Path]) -> None:
+    def __init__(
+        self,
+        files: list[Path],
+        passwords: Mapping[Path, str] | None = None,
+    ) -> None:
         super().__init__()
         self._files = [Path(path) for path in files]
+        self._passwords = normalize_pdf_passwords(passwords)
 
     @Slot()
     def run(self) -> None:
         try:
-            results = validate_files(
-                self._files,
-                result_callback=self.file_validated.emit,
-            )
+            try:
+                results = validate_files(
+                    self._files,
+                    passwords=dict(self._passwords),
+                    result_callback=self.file_validated.emit,
+                )
+            finally:
+                self._passwords.clear()
         except Exception as exc:  # noqa: BLE001 - worker boundary
             logger.warning(f"Validation batch failed: {exc}")
             self.failed.emit(friendly_error_message(exc))

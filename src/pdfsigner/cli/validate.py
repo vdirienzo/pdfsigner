@@ -11,7 +11,11 @@ from collections import Counter
 
 from loguru import logger
 
-from pdfsigner.cli.utils import collect_pdf_files
+from pdfsigner.cli.utils import (
+    collect_pdf_files,
+    prompt_validation_password,
+    read_password_from_stdin,
+)
 from pdfsigner.core.validator.pdf_validator import PDFValidator, SignatureStatus
 
 
@@ -23,12 +27,25 @@ def cmd_validate(args: argparse.Namespace) -> int:
         logger.error("No PDF files to validate")
         return 1
 
+    password_from_stdin = bool(getattr(args, "password_stdin", False))
+    shared_password = read_password_from_stdin() if password_from_stdin else None
+
     validator = PDFValidator()
     all_valid = True
     total_signatures = 0
 
     for pdf_path in pdf_files:
-        result = validator.validate(pdf_path)
+        password = shared_password
+        result = validator.validate(pdf_path, password=password)
+        while result.error_code in ("password_required", "password_incorrect"):
+            if password_from_stdin:
+                break
+            entered = prompt_validation_password(pdf_path, error_code=result.error_code)
+            if entered is None:
+                break
+            password = entered
+            result = validator.validate(pdf_path, password=password)
+        password = None
 
         if result.error:
             print(f"✗ {pdf_path.name}: Error - {result.error}")
@@ -75,5 +92,6 @@ def cmd_validate(args: argparse.Namespace) -> int:
                     f"[{sig.status.value}]{ts_info}: {sig.status_message}"
                 )
 
+    shared_password = None
     print(f"\nTotal: {len(pdf_files)} file(s), {total_signatures} signature(s)")
     return 0 if all_valid else 1

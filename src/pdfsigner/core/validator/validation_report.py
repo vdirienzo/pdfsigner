@@ -175,6 +175,8 @@ def generate_eidas_report(
             "is_signed": validation_result.is_signed,
             "signature_count": validation_result.signature_count,
             "all_trusted": validation_result.all_trusted,
+            "error_code": validation_result.error_code,
+            "encrypted": validation_result.encrypted,
         },
         "document_timestamps": [
             {

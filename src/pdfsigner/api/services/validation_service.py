@@ -49,12 +49,18 @@ class ValidationService:
         """Initialize validation service with PDFValidator."""
         self.validator = PDFValidator()
 
-    def validate_single(self, pdf_path: Path) -> ValidateResponse:
+    def validate_single(
+        self,
+        pdf_path: Path,
+        password: str | None = None,
+    ) -> ValidateResponse:
         """
         Validate a single PDF file.
 
         Args:
             pdf_path: Path to PDF file to validate
+            password: Optional PDF password for encrypted files. It is passed
+                directly to the core validator and never logged or returned.
 
         Returns:
             ValidateResponse with validation results
@@ -68,17 +74,23 @@ class ValidationService:
         logger.info(f"Validating PDF: {pdf_path.name}")
 
         # Validate using core validator
-        result = self.validator.validate(pdf_path)
+        result = self.validator.validate(pdf_path, password=password)
 
         # Convert to API response
         return self._convert_validation_result(result)
 
-    def validate_batch(self, pdf_paths: list[Path]) -> BatchValidateResponse:
+    def validate_batch(
+        self,
+        pdf_paths: list[Path],
+        password: str | None = None,
+    ) -> BatchValidateResponse:
         """
         Validate multiple PDF files.
 
         Args:
             pdf_paths: List of PDF file paths to validate
+            password: Optional PDF password applied to encrypted files in the
+                batch. Never logged or returned.
 
         Returns:
             BatchValidateResponse with aggregated results
@@ -90,7 +102,7 @@ class ValidationService:
 
         for pdf_path in pdf_paths:
             try:
-                response = self.validate_single(pdf_path)
+                response = self.validate_single(pdf_path, password=password)
                 results.append(response)
 
                 if response.is_valid:
@@ -106,6 +118,8 @@ class ValidationService:
                         is_valid=False,
                         signature_count=0,
                         errors=[f"Validation failed: {str(e)}"],
+                        error_code="validation_error",
+                        encrypted=False,
                     )
                 )
 
@@ -154,6 +168,8 @@ class ValidationService:
             ltv_info=ltv_info,
             pades_level=pades_level,
             errors=errors,
+            error_code=result.error_code,
+            encrypted=result.encrypted,
         )
 
     @staticmethod
@@ -278,7 +294,11 @@ class ValidationService:
 
         return highest_level
 
-    def validate_eidas(self, pdf_path: Path) -> dict:
+    def validate_eidas(
+        self,
+        pdf_path: Path,
+        password: str | None = None,
+    ) -> dict:
         """Validate PDF with eIDAS qualification detection.
 
         Generates a structured validation report per ETSI TS 119 102-2
@@ -287,6 +307,8 @@ class ValidationService:
 
         Args:
             pdf_path: Path to PDF file to validate
+            password: Optional PDF password for encrypted files. Never logged
+                or included in the report.
 
         Returns:
             eIDAS validation report dictionary
@@ -301,7 +323,7 @@ class ValidationService:
 
         logger.info(f"eIDAS validating PDF: {pdf_path.name}")
 
-        validation_result = self.validator.validate(pdf_path)
+        validation_result = self.validator.validate(pdf_path, password=password)
         return generate_eidas_report(validation_result, pdf_path)
 
 

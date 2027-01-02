@@ -14,6 +14,8 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from loguru import logger
@@ -92,6 +94,41 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # - Close database connections
     # - Cancel background tasks
     # - Cleanup temporary files
+
+
+_SENSITIVE_VALIDATION_FIELDS = frozenset({"password", "pin"})
+
+
+def _is_sensitive_validation_location(loc: object) -> bool:
+    if not isinstance(loc, (list, tuple)):
+        return False
+    for part in loc:
+        name = str(part).lower()
+        if name in _SENSITIVE_VALIDATION_FIELDS or name.endswith("_password"):
+            return True
+    return False
+
+
+def redact_validation_errors(errors: list[dict]) -> list[dict]:
+    """Return FastAPI validation errors without sensitive input values."""
+    redacted: list[dict] = []
+    for error in errors:
+        item = dict(error)
+        if _is_sensitive_validation_location(item.get("loc")) and "input" in item:
+            item["input"] = "<redacted>"
+        redacted.append(item)
+    return redacted
+
+
+async def validation_exception_handler(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    """Return 422 validation errors with password/pin inputs redacted."""
+    _ = request
+    return JSONResponse(
+        status_code=422,
+        content={"detail": jsonable_encoder(redact_validation_errors(exc.errors()))},
+    )
 
 
 async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -187,6 +224,9 @@ def create_app() -> FastAPI:
         elif settings.tls_redirect_http:
             app.add_middleware(TLSRedirectMiddleware, tls_redirect_enabled=True)
             logger.info("TLS redirect enabled: HTTP requests will redirect to HTTPS")
+
+    # Register validation error handler that redacts password/pin inputs
+    app.add_exception_handler(RequestValidationError, validation_exception_handler)
 
     # Register global exception handler (prevents stack trace exposure)
     app.add_exception_handler(Exception, global_exception_handler)

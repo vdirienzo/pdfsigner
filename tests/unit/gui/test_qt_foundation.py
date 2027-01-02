@@ -1155,7 +1155,7 @@ class TestValidateFiles:
                 self.validated: list[Path] = []
                 FakeValidator.instances.append(self)
 
-            def validate(self, pdf_path: Path) -> ValidationResult:
+            def validate(self, pdf_path: Path, password: str | None = None) -> ValidationResult:
                 self.validated.append(pdf_path)
                 result = ValidationResult(
                     file_path=pdf_path,
@@ -1179,6 +1179,36 @@ class TestValidateFiles:
         assert all(isinstance(result, ValidationResult) for result in results)
         assert callbacks == synthetic
 
+    def test_forwards_normalized_passwords_to_validator(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        pdf = _make_pdf(tmp_path / "locked.pdf")
+        captured: list[tuple[Path, str | None]] = []
+
+        class FakeValidator:
+            def __init__(self) -> None:
+                pass
+
+            def validate(self, pdf_path: Path, password: str | None = None) -> ValidationResult:
+                captured.append((pdf_path, password))
+                return ValidationResult(
+                    file_path=pdf_path,
+                    is_signed=False,
+                    signature_count=0,
+                    all_valid=True,
+                    signatures=[],
+                    encrypted=True,
+                )
+
+        monkeypatch.setattr(services, "PDFValidator", FakeValidator)
+        results = services.validate_files([pdf], passwords={pdf: "pdf-secret"})
+
+        assert captured == [(pdf, "pdf-secret")]
+        assert results[0].encrypted is True
+        assert "pdf-secret" not in repr(results)
+
     def test_exception_falls_back_to_error_result(
         self,
         tmp_path: Path,
@@ -1198,7 +1228,7 @@ class TestValidateFiles:
             def __init__(self) -> None:
                 self.calls: list[Path] = []
 
-            def validate(self, pdf_path: Path) -> ValidationResult:
+            def validate(self, pdf_path: Path, password: str | None = None) -> ValidationResult:
                 self.calls.append(pdf_path)
                 if pdf_path == p1:
                     raise RuntimeError("validator exploded")
@@ -1218,6 +1248,7 @@ class TestValidateFiles:
         assert error_result.all_valid is False
         assert error_result.signatures == []
         assert error_result.error == "validator exploded"
+        assert error_result.error_code == "validation_error"
         assert results[1] is ok_result
         assert callbacks == results
 
@@ -1381,15 +1412,16 @@ class TestWorkers:
         ]
         captured: dict[str, object] = {}
 
-        def fake_validate_files(files_arg, *, result_callback):
+        def fake_validate_files(files_arg, *, passwords=None, result_callback):
             captured["files"] = files_arg
+            captured["passwords"] = passwords
             captured["callback"] = result_callback
             for result in results:
                 result_callback(result)
             return results
 
         monkeypatch.setattr(workers, "validate_files", fake_validate_files)
-        worker = workers.ValidateWorker(files)
+        worker = workers.ValidateWorker(files, passwords={files[0]: "pdf-secret"})
         file_validated = QSignalSpy(worker.file_validated)
         finished = QSignalSpy(worker.finished)
         failed = QSignalSpy(worker.failed)
@@ -1398,6 +1430,9 @@ class TestWorkers:
 
         assert captured["files"] == files
         assert all(isinstance(path, Path) for path in captured["files"])
+        assert captured["passwords"] == {files[0].resolve(): "pdf-secret"}
+        assert worker._passwords == {}
+        assert "pdf-secret" not in repr(worker._passwords)
         assert file_validated.count() == 2
         assert file_validated.at(0)[0] == results[0]
         assert file_validated.at(1)[0] == results[1]
@@ -1410,7 +1445,7 @@ class TestWorkers:
         qapp: object,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        def fake_validate_files(files_arg, *, result_callback):
+        def fake_validate_files(files_arg, *, passwords=None, result_callback):
             raise RuntimeError("validator exploded")
 
         monkeypatch.setattr(workers, "validate_files", fake_validate_files)

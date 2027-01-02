@@ -873,6 +873,26 @@ def _level_summary_reason(level: PAdESLevel, has_timestamp: bool, revinfo: bool)
     return "PAdES level unknown"
 
 
+def _ensure_reader_authenticated(reader: Any, password: str | None) -> None:
+    """Authenticate an encrypted reader when a password is available."""
+    if password is None or reader is None:
+        return
+    handler = getattr(reader, "security_handler", None)
+    is_authenticated = getattr(handler, "is_authenticated", None)
+    if callable(is_authenticated):
+        try:
+            if is_authenticated():
+                return
+        except Exception as exc:
+            logger.debug(f"Could not inspect reader authentication state: {exc}")
+    try:
+        from pdfsigner.core.pdf_security import authenticate_reader
+
+        authenticate_reader(reader, password)
+    except Exception as exc:
+        logger.debug(f"Could not authenticate reader for PAdES assessment: {exc}")
+
+
 def assess_pades_level(
     pdf_path: Path | str,
     reader: Any,
@@ -888,7 +908,7 @@ def assess_pades_level(
     signature with valid B-T/B-LT/B-LTA evidence is still reported with that
     format level. Invalid/tampered signatures always return UNKNOWN.
     """
-    _ = password
+    _ensure_reader_authenticated(reader, password)
     _ = pdf_path
     reasons: list[str] = []
     info = LTVInfo()
