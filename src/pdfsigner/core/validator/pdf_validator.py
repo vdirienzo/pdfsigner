@@ -241,6 +241,19 @@ class PDFValidator:
                 sig_fields = self._get_signature_fields(reader)
                 if field_names is not None:
                     selected_fields = set(field_names)
+                    available_fields = set(sig_fields)
+                    missing_fields = sorted(selected_fields - available_fields)
+                    if missing_fields:
+                        missing_text = ", ".join(missing_fields)
+                        return ValidationResult(
+                            file_path=pdf_path,
+                            is_signed=False,
+                            signature_count=0,
+                            all_valid=False,
+                            all_trusted=False,
+                            signatures=[],
+                            error=f"Signature field(s) not found: {missing_text}",
+                        )
                     sig_fields = [name for name in sig_fields if name in selected_fields]
                 document_timestamps = self._validate_document_timestamps(reader)
 

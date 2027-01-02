@@ -1177,7 +1177,7 @@ class TestCliPostSignVerification:
         assert output.exists()
         out = capsys.readouterr().out
         assert "verification failed" in out.lower()
-        assert "Signature has been modified" in out
+        assert out.count("Signature has been modified") == 1
 
     def test_dry_run_prints_verification_skipped_warning(self, tmp_path, monkeypatch, capsys):
         from pdfsigner.core.mock import MockBatchManager
@@ -1207,4 +1207,44 @@ class TestCliPostSignVerification:
         assert result == 0
         assert (tmp_path / "dry_verify_signed.pdf").exists()
         out = capsys.readouterr().out
-        assert "Verification skipped: dry-run mode" in out
+        assert out.count("Verification skipped: dry-run mode") == 1
+
+
+def test_spanish_skip_status_has_no_double_prefix_or_duplicate(capsys):
+    from pdfsigner import i18n
+    from pdfsigner.cli.sign import _print_result_verification, _print_result_warnings
+    from pdfsigner.core.validator.post_sign import SignedOutputVerification
+    from pdfsigner.core.validator.validator_types import PAdESLevel, SignatureStatus
+
+    previous = i18n._current_translation
+    try:
+        i18n.set_language("es")
+        item = SigningResult(
+            success=True,
+            input_path=Path("secret.pdf"),
+            output_path=Path("secret_signed.pdf"),
+            warnings=["Verificación omitida: PDF cifrado"],
+            verification=SignedOutputVerification(
+                checked=False,
+                signature_field="Signature1",
+                valid=False,
+                trusted=False,
+                pades_level=PAdESLevel.UNKNOWN,
+                status=SignatureStatus.UNKNOWN,
+                reasons=("Verificación omitida: PDF cifrado",),
+                error="encrypted_pdf",
+            ),
+            verification_skipped_reason="encrypted_pdf",
+        )
+        batch = BatchResult(total=1, successful=1, failed=0, results=[item])
+
+        _print_result_verification(batch)
+        _print_result_warnings(batch)
+        out = capsys.readouterr().out
+
+        assert out.count("Verificación omitida: PDF cifrado") == 1
+        assert "Verificación omitida: Verificación omitida" not in out
+        assert "Verification skipped" not in out
+        assert "secret_signed.pdf" in out
+    finally:
+        i18n._current_translation = previous

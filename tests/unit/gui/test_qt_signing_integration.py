@@ -710,6 +710,7 @@ class TestPostSignVerificationGui:
         assert skipped.verified is None
         assert skipped.trusted is None
         assert skipped.verification_message == "Verification skipped: encrypted PDF"
+        assert skipped.verification_skipped_reason == "encrypted_pdf"
 
 
 @pytest.fixture
@@ -813,9 +814,11 @@ class TestPostSignVerificationMainWindow:
         assert window.file_list.get_message(output) == "Signature intact, certificate untrusted"
         cached = window._validation_cache[output]
         assert cached.is_signed is True
-        assert cached.all_valid is True
+        assert cached.all_valid is False
         assert cached.all_trusted is False
         assert cached.signatures[0].status is SignatureStatus.INTACT_UNTRUSTED
+        assert cached.signatures[0].integrity_ok is True
+        assert cached.signatures[0].trusted is False
         assert window.job_panel.status == "warning"
         assert window.job_panel.property("status") == "warning"
         assert window.toast.property("tone") == "warning"
@@ -910,6 +913,7 @@ def test_dry_run_results_mark_verification_skipped(tmp_path: Path, monkeypatch) 
     assert result.trusted is None
     assert result.pades_level is None
     assert result.verification_message == "Verification skipped: dry-run mode"
+    assert result.verification_skipped_reason == "dry_run"
     assert "Verification skipped: dry-run mode" in result.warnings
 
 
@@ -987,3 +991,198 @@ class TestPostSignVerificationNoExtraPrompt:
         assert window._validation_cache[output].all_trusted is True
         assert window.job_panel.status == "done"
         assert window.toast.property("tone") == "success"
+
+
+class TestPostSignVerificationLocalizationAndMixedBatches:
+    def test_spanish_skip_messages_have_no_double_prefix(self, tmp_path: Path) -> None:
+        from types import SimpleNamespace
+
+        from pdfsigner import i18n
+
+        previous = i18n._current_translation
+        try:
+            i18n.set_language("es")
+            encrypted = SimpleNamespace(
+                success=True,
+                input_path=tmp_path / "encrypted.pdf",
+                output_path=tmp_path / "encrypted_signed.pdf",
+                error=None,
+                signed_at=None,
+                warnings=["Verificación omitida: PDF cifrado"],
+                verification=SignedOutputVerification(
+                    checked=False,
+                    signature_field="Signature1",
+                    valid=False,
+                    trusted=False,
+                    pades_level=PAdESLevel.UNKNOWN,
+                    status=SignatureStatus.UNKNOWN,
+                    reasons=("Verificación omitida: PDF cifrado",),
+                    error="encrypted_pdf",
+                ),
+                verification_skipped_reason="encrypted_pdf",
+            )
+            dry_run = SimpleNamespace(
+                success=True,
+                input_path=tmp_path / "dry.pdf",
+                output_path=tmp_path / "dry_signed.pdf",
+                error=None,
+                signed_at=None,
+                warnings=["Verificación omitida: modo simulación"],
+                verification=None,
+                verification_skipped_reason="dry_run",
+            )
+
+            encrypted_result, dry_run_result = services._normalize_results([encrypted, dry_run])
+
+            assert encrypted_result.verified is None
+            assert encrypted_result.verification_skipped_reason == "encrypted_pdf"
+            assert encrypted_result.verification_message == "Verificación omitida: PDF cifrado"
+            assert "Verificación omitida: Verificación" not in (
+                encrypted_result.verification_message or ""
+            )
+            assert dry_run_result.verified is None
+            assert dry_run_result.verification_skipped_reason == "dry_run"
+            assert dry_run_result.verification_message == "Verificación omitida: modo simulación"
+            assert "Verification skipped" not in (dry_run_result.verification_message or "")
+            assert "Verificación omitida: Verificación" not in (
+                dry_run_result.verification_message or ""
+            )
+        finally:
+            i18n._current_translation = previous
+
+    def test_mixed_verified_untrusted_failed_skipped_batch_precedence_and_retention(
+        self, window, tmp_path: Path
+    ) -> None:
+        inputs = [_make_pdf(tmp_path / f"input_{index}.pdf") for index in range(4)]
+        outputs = [tmp_path / f"input_{index}_signed.pdf" for index in range(4)]
+        for output in outputs:
+            output.write_bytes(b"%PDF-1.4 signed")
+        # Pre-add one output to prove deduplication by resolved path.
+        window.file_list.add_file(outputs[0])
+        for path in inputs:
+            window.file_list.add_file(path)
+        results = [
+            SignFileResult(
+                success=True,
+                input_path=inputs[0],
+                output_path=outputs[0],
+                verified=True,
+                trusted=True,
+                pades_level="B-B",
+            ),
+            SignFileResult(
+                success=True,
+                input_path=inputs[1],
+                output_path=outputs[1],
+                verified=True,
+                trusted=False,
+                pades_level="B-B",
+                verification_message="Signature intact, certificate untrusted",
+                warnings=["Signature intact, certificate untrusted"],
+            ),
+            SignFileResult(
+                success=True,
+                input_path=inputs[2],
+                output_path=outputs[2],
+                verified=False,
+                trusted=False,
+                verification_message="Verification failed: Signature has been modified",
+                warnings=["Verification failed: Signature has been modified"],
+            ),
+            SignFileResult(
+                success=True,
+                input_path=inputs[3],
+                output_path=outputs[3],
+                verified=None,
+                verification_message="Verification skipped: encrypted PDF",
+                verification_skipped_reason="encrypted_pdf",
+                warnings=["Verification skipped: encrypted PDF"],
+            ),
+        ]
+        window._active_sign_files = list(inputs)
+        window._active_preflight_failed = {}
+
+        window._on_sign_finished(
+            SignOutcome(
+                total=4,
+                successful=4,
+                failed=0,
+                results=results,
+                dry_run=False,
+            )
+        )
+
+        assert all(output.exists() for output in outputs)
+        files = window.file_list.get_files()
+        assert len(files) == 8
+        assert all(files.count(output) == 1 for output in outputs)
+        assert window.file_list.get_status(outputs[0]) == "signed"
+        assert window.file_list.get_status(outputs[1]) == "warning"
+        assert window.file_list.get_status(outputs[2]) == "error"
+        assert window.file_list.get_status(outputs[3]) == "warning"
+        assert set(window._validation_cache) >= set(outputs)
+        assert window._validation_cache[outputs[1]].all_valid is False
+        assert window._validation_cache[outputs[2]].all_valid is False
+        assert window.job_panel.status == "failed"
+        assert window.job_panel.property("status") == "error"
+        assert window.toast.property("tone") == "error"
+        assert "verification failed" in window.job_panel.message_label.text().lower()
+        warning_details = window.job_panel.warnings_label.toolTip()
+        assert "Signature intact, certificate untrusted" in warning_details
+        assert "Verification skipped: encrypted PDF" in warning_details
+
+    def test_mixed_untrusted_and_skipped_prefers_untrusted_warning(
+        self, window, tmp_path: Path
+    ) -> None:
+        inputs = [_make_pdf(tmp_path / f"u_input_{index}.pdf") for index in range(3)]
+        outputs = [tmp_path / f"u_input_{index}_signed.pdf" for index in range(3)]
+        for output in outputs:
+            output.write_bytes(b"%PDF-1.4 signed")
+        for path in inputs:
+            window.file_list.add_file(path)
+        results = [
+            SignFileResult(
+                success=True,
+                input_path=inputs[0],
+                output_path=outputs[0],
+                verified=True,
+                trusted=True,
+                pades_level="B-B",
+            ),
+            SignFileResult(
+                success=True,
+                input_path=inputs[1],
+                output_path=outputs[1],
+                verified=True,
+                trusted=False,
+                pades_level="B-B",
+                verification_message="Signature intact, certificate untrusted",
+                warnings=["Signature intact, certificate untrusted"],
+            ),
+            SignFileResult(
+                success=True,
+                input_path=inputs[2],
+                output_path=outputs[2],
+                verified=None,
+                verification_message="Verification skipped: encrypted PDF",
+                verification_skipped_reason="encrypted_pdf",
+                warnings=["Verification skipped: encrypted PDF"],
+            ),
+        ]
+        window._active_sign_files = list(inputs)
+        window._active_preflight_failed = {}
+
+        window._on_sign_finished(
+            SignOutcome(
+                total=3,
+                successful=3,
+                failed=0,
+                results=results,
+                dry_run=False,
+            )
+        )
+
+        assert window.job_panel.status == "warning"
+        assert window.job_panel.property("status") == "warning"
+        assert window.toast.property("tone") == "warning"
+        assert "Signature intact, certificate untrusted" in (window.job_panel.message_label.text())

@@ -95,4 +95,5 @@ class SignJobStatus(BaseModel):
     download_url: str | None = Field(None, max_length=1024)
     pades_level: str | None = None
     verified: bool | None = None
+    trusted: bool | None = None
     warnings: list[str] = Field(default_factory=list)

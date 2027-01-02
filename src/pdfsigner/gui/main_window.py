@@ -1475,9 +1475,11 @@ class MainWindow(QMainWindow):
                 error=message or _("Verification skipped"),
             )
         trusted = self._sign_result_trusted(result)
-        if result.verified and trusted:
+        integrity_valid = result.verified is True
+        fully_valid = integrity_valid and trusted
+        if fully_valid:
             status = SignatureStatus.VALID
-        elif result.verified:
+        elif integrity_valid:
             status = SignatureStatus.INTACT_UNTRUSTED
         else:
             status = SignatureStatus.INVALID
@@ -1508,14 +1510,14 @@ class MainWindow(QMainWindow):
             page_number=None,
             ltv_info=ltv_info,
             trusted=trusted,
-            integrity_ok=bool(result.verified),
+            integrity_ok=integrity_valid,
         )
         return ValidationResult(
             file_path=output_path,
             is_signed=True,
             signature_count=1,
-            all_valid=bool(result.verified),
-            all_trusted=trusted,
+            all_valid=fully_valid,
+            all_trusted=fully_valid,
             signatures=[signature],
             error=None,
         )

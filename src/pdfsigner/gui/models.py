@@ -152,6 +152,7 @@ class SignFileResult:
     pades_level: str | None = None
     verification_message: str | None = None
     trusted: bool | None = None
+    verification_skipped_reason: str | None = None
 
 
 @dataclass(frozen=True)

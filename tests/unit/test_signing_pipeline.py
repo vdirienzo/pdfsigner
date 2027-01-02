@@ -866,6 +866,7 @@ class TestPostSignAutoVerification:
         assert result.verification.checked is False
         assert result.verification.valid is False
         assert result.pades_level is None
+        assert result.verification_skipped_reason == "encrypted_pdf"
         assert "Verification skipped: encrypted PDF" in result.warnings
 
     def test_verification_receives_password_and_resolved_field(
@@ -910,3 +911,36 @@ class TestPostSignAutoVerification:
         assert captured["path"] == output_path
         assert captured["signature_field"] == result.field_name
         assert captured["password"] == PDF_SECRET
+
+
+def test_auto_verification_performs_no_nss_or_pkcs11_calls(
+    sample_pdf: Path, p12_signer, tmp_path: Path, monkeypatch
+):
+    _patch_settings(monkeypatch)
+    create_calls: list[bytes | None] = []
+    original_create = PDFSigner._create_signer
+
+    def spy_create(self, cert_id=None):
+        create_calls.append(cert_id)
+        return original_create(self, cert_id)
+
+    def exploding(*args, **kwargs):
+        raise AssertionError("post-sign verification must not use NSS/PKCS#11")
+
+    monkeypatch.setattr(PDFSigner, "_create_signer", spy_create)
+    monkeypatch.setattr("pdfsigner.core.signer.pdf_signer.NSSHandler", exploding)
+    monkeypatch.setattr("pyhanko.sign.pkcs11.PKCS11Signer", exploding)
+    output_path = tmp_path / "no_token_verification.pdf"
+
+    result = PDFSigner(signer=p12_signer).sign_pdf(
+        sample_pdf,
+        output_path=output_path,
+        embed_ltv=False,
+    )
+
+    assert result.success is True, result.error
+    assert result.verification is not None
+    assert result.verification.checked is True
+    assert result.verification.valid is True
+    assert output_path.exists()
+    assert len(create_calls) == 1

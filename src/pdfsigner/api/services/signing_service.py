@@ -44,6 +44,7 @@ class SigningJob:
     error_code: str | None = None
     pades_level: str | None = None
     verified: bool | None = None
+    trusted: bool | None = None
     warnings: list[str] = field(default_factory=list)
     user_id: str | None = None  # Track which user owns this job
 
@@ -191,22 +192,25 @@ class SigningService:
                         job.error = "Post-sign verification failed: no signed output"
                         job.error_code = "verification_failed"
                         job.verified = False
+                        job.trusted = None
                         job.pades_level = None
                         job.output_path = None
                     logger.error(f"Job {job_id} failed verification: no signed output")
                     return
                 output_path = Path(output_candidate)
                 field_name = getattr(result, "field_name", None)
-                verifier = verify_signed_output
-                if verifier is _ORIGINAL_VERIFY_SIGNED_OUTPUT:
-                    verifier = _post_sign_module.verify_signed_output
-                # Run offline validation in a worker thread: pyHanko's sync
-                # validation API cannot run inside the active API event loop.
-                verification = await asyncio.to_thread(
-                    verifier,
-                    output_path,
-                    signature_field=field_name,
-                )
+                verification = getattr(result, "verification", None)
+                if verification is None:
+                    verifier = verify_signed_output
+                    if verifier is _ORIGINAL_VERIFY_SIGNED_OUTPUT:
+                        verifier = _post_sign_module.verify_signed_output
+                    # Run offline validation in a worker thread: pyHanko's
+                    # sync validation API cannot run inside the active API loop.
+                    verification = await asyncio.to_thread(
+                        verifier,
+                        output_path,
+                        signature_field=field_name,
+                    )
                 warnings = [
                     str(item).strip()
                     for item in (getattr(result, "warnings", None) or [])
@@ -226,6 +230,7 @@ class SigningService:
                         job.output_path = output_path
                         job.pades_level = level
                         job.verified = True
+                        job.trusted = bool(verification.trusted)
                         job.error = None
                         job.error_code = None
                         job.warnings = warnings
@@ -234,10 +239,12 @@ class SigningService:
                         f"(verified, PAdES {level or 'unknown'})"
                     )
                 else:
-                    detail = verification.error or (
-                        verification.reasons[0]
-                        if getattr(verification, "reasons", None)
-                        else "signature verification failed"
+                    reasons = getattr(verification, "reasons", None) or []
+                    human_reason = reasons[0] if reasons else None
+                    detail = (
+                        human_reason
+                        or getattr(verification, "error", None)
+                        or "signature verification failed"
                     )
                     if str(detail) not in warnings:
                         warnings.append(str(detail))
@@ -254,6 +261,7 @@ class SigningService:
                         job.error = f"Post-sign verification failed: {detail}"
                         job.error_code = "verification_failed"
                         job.verified = False
+                        job.trusted = None
                         job.pades_level = None
                         job.warnings = warnings
                     logger.error(f"Job {job_id} failed verification: {detail}")
@@ -269,6 +277,7 @@ class SigningService:
                     job.error = result.error or "Unknown signing error"
                     job.error_code = getattr(result, "error_code", None)
                     job.verified = False
+                    job.trusted = None
                     job.warnings = warnings
                 logger.error(f"Job {job_id} failed: {job.error}")
 

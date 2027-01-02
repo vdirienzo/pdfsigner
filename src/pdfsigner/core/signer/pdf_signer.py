@@ -54,6 +54,8 @@ from pdfsigner.core.signer.stamp_builder import build_stamp_style, render_templa
 from pdfsigner.core.token.nss_handler import NSSHandler
 from pdfsigner.core.validator import post_sign as _post_sign_module
 from pdfsigner.core.validator.post_sign import (
+    VERIFICATION_SKIP_DISABLED,
+    VERIFICATION_SKIP_ENCRYPTED,
     SignedOutputVerification,
     verify_signed_output,
 )
@@ -184,6 +186,7 @@ class SigningResult:
     verification: SignedOutputVerification | None = None
     field_name: str | None = None
     pades_level: PAdESLevel | None = None
+    verification_skipped_reason: str | None = None
 
 
 class SigningMode(str, Enum):
@@ -535,7 +538,7 @@ class PDFSigner:
         input_is_encrypted: bool,
         settings: Any,
         warnings: list[str],
-    ) -> tuple[SignedOutputVerification | None, PAdESLevel | None]:
+    ) -> tuple[SignedOutputVerification | None, PAdESLevel | None, str | None]:
         """Auto-verify the committed output offline without raising."""
         enabled = getattr(settings, "auto_verify_after_signing", True)
         if not isinstance(enabled, bool):
@@ -545,11 +548,19 @@ class PDFSigner:
                 warnings,
                 _("Verification skipped: automatic post-sign verification is disabled"),
             )
-            return None, None
+            return None, None, VERIFICATION_SKIP_DISABLED
         if input_is_encrypted:
             reason = _("Verification skipped: encrypted PDF")
             _append_warning(warnings, reason)
-            return self._skipped_verification(field_name, reason, "encrypted_pdf"), None
+            return (
+                self._skipped_verification(
+                    field_name,
+                    reason,
+                    VERIFICATION_SKIP_ENCRYPTED,
+                ),
+                None,
+                VERIFICATION_SKIP_ENCRYPTED,
+            )
 
         try:
             verifier = verify_signed_output
@@ -569,6 +580,7 @@ class PDFSigner:
                     message,
                     str(exc).strip() or type(exc).__name__,
                 ),
+                None,
                 None,
             )
 
@@ -595,7 +607,7 @@ class PDFSigner:
             )
         elif not verification.trusted:
             _append_warning(warnings, _("Signature intact, certificate untrusted"))
-        return verification, pades_level
+        return verification, pades_level, None
 
     @staticmethod
     def _same_path(first: Path, second: Path) -> bool:
@@ -925,7 +937,11 @@ class PDFSigner:
             except Exception as audit_error:
                 logger.warning(f"Could not record signing success audit event: {audit_error}")
 
-            verification, pades_level = self._verify_signed_output_after_signing(
+            (
+                verification,
+                pades_level,
+                verification_skipped_reason,
+            ) = self._verify_signed_output_after_signing(
                 pdf_path=target_path,
                 field_name=resolved_field_name,
                 password=password,
@@ -943,6 +959,7 @@ class PDFSigner:
                 verification=verification,
                 field_name=resolved_field_name,
                 pades_level=pades_level,
+                verification_skipped_reason=verification_skipped_reason,
             )
 
         except (PDFCorruptedError, PDFProtectedError) as e:

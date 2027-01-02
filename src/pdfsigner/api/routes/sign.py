@@ -176,6 +176,7 @@ async def get_sign_status(
         download_url=download_url,
         pades_level=job.pades_level,
         verified=job.verified,
+        trusted=job.trusted,
         warnings=list(job.warnings),
     )
 

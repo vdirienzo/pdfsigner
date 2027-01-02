@@ -1161,6 +1161,7 @@ async def test_signing_service_background_verifies_output_and_reports_fields(
     assert job is not None
     assert job.status == "completed"
     assert job.verified is True
+    assert job.trusted is False
     assert job.pades_level == "B-B"
     assert job.output_path is not None and job.output_path.exists()
     assert job.error_code is None
@@ -1214,6 +1215,7 @@ async def test_signing_service_failed_verification_marks_job_failed_and_deletes_
     assert job.status == "failed"
     assert job.error_code == "verification_failed"
     assert job.verified is False
+    assert job.trusted is None
     assert job.pades_level is None
     assert job.output_path is None
     assert not output_path.exists()
@@ -1282,8 +1284,84 @@ async def test_sign_status_exposes_warnings_error_code_verified_and_failed_downl
     assert data["status"] == "failed"
     assert data["error_code"] == "verification_failed"
     assert data["verified"] is False
+    assert data["trusted"] is None
     assert data["pades_level"] is None
-    assert data["warnings"] == ["warning one", "no_signatures"]
+    assert data["warnings"] == [
+        "warning one",
+        "No regular signatures found in signed output",
+    ]
     assert data["download_url"] is None
     assert download_response.status_code == status.HTTP_400_BAD_REQUEST
     assert not output_path.exists()
+
+
+async def test_signing_service_reuses_result_verification_without_rerun(
+    tmp_path: Path, monkeypatch
+):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from pdfsigner.api.schemas.sign import SignRequest
+    from pdfsigner.api.services.signing_service import SigningService
+    from pdfsigner.core.signer.pdf_signer import SigningResult
+    from pdfsigner.core.validator.post_sign import SignedOutputVerification
+    from pdfsigner.core.validator.validator_types import PAdESLevel, SignatureStatus
+
+    monkeypatch.setattr(
+        "pdfsigner.api.services.signing_service.get_settings",
+        lambda: SimpleNamespace(output_suffix="_signed"),
+    )
+    service = SigningService()
+    input_path = tmp_path / "input.pdf"
+    input_path.write_bytes(b"%PDF-1.4")
+    job_id = service.create_job("document.pdf", input_path, "testuser")
+    output_path = tmp_path / "document_signed.pdf"
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("API must reuse SigningResult.verification")
+
+    monkeypatch.setattr(
+        "pdfsigner.api.services.signing_service.verify_signed_output",
+        fail_if_called,
+    )
+
+    class VerifiedPDFSigner:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def sign_pdf(self, **kwargs):
+            output = Path(kwargs["output_path"])
+            output.write_bytes(b"%PDF-1.4 already verified")
+            return SigningResult(
+                success=True,
+                input_path=kwargs["input_path"],
+                output_path=output,
+                field_name="Signature1",
+                verification=SignedOutputVerification(
+                    checked=True,
+                    signature_field="Signature1",
+                    valid=True,
+                    trusted=True,
+                    pades_level=PAdESLevel.B_T,
+                    status=SignatureStatus.VALID,
+                    reasons=(),
+                    error=None,
+                ),
+                pades_level=PAdESLevel.B_T,
+                warnings=[],
+            )
+
+    monkeypatch.setattr("pdfsigner.api.services.signing_service.PDFSigner", VerifiedPDFSigner)
+    try:
+        await service.sign_pdf_background(job_id, SignRequest(), Mock())
+        job = service.get_job(job_id)
+    finally:
+        service._jobs.pop(job_id, None)
+
+    assert job is not None
+    assert job.status == "completed"
+    assert job.verified is True
+    assert job.trusted is True
+    assert job.pades_level == "B-T"
+    assert job.warnings == []
+    assert job.output_path == output_path and output_path.exists()

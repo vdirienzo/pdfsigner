@@ -31,6 +31,10 @@ from pdfsigner.core.signer.pdf_signer import SignatureAppearance
 from pdfsigner.core.token.cert_selector import CertificateSelector
 from pdfsigner.core.token.nss_handler import NSSHandler
 from pdfsigner.core.validator.pdf_validator import PDFValidator, ValidationResult
+from pdfsigner.core.validator.post_sign import (
+    VERIFICATION_SKIP_REASONS,
+    format_verification_skip_reason,
+)
 from pdfsigner.exceptions import (
     CertificateExpiredError,
     CertificateLoadError,
@@ -324,16 +328,29 @@ def _pades_level_text(value: Any) -> str | None:
 
 def _normalize_verification(
     raw: Any,
-    warnings: list[str],
-) -> tuple[bool | None, str | None, str | None, bool | None]:
-    """Map a raw SignedOutputVerification-like object to GUI fields."""
+    _warnings: list[str] | None = None,
+) -> tuple[bool | None, str | None, str | None, bool | None, str | None]:
+    """Map a raw SignedOutputVerification-like object to GUI fields.
+
+    Skip state is taken from the structured ``verification_skipped_reason``
+    (or the verification error code), never by matching localized warning
+    text.
+    """
     verification = getattr(raw, "verification", None)
+    raw_skip_reason = getattr(raw, "verification_skipped_reason", None)
+    skip_reason = (raw_skip_reason.strip() or None) if isinstance(raw_skip_reason, str) else None
+    if skip_reason is not None and skip_reason not in VERIFICATION_SKIP_REASONS:
+        skip_reason = None
     if verification is None:
-        skip_warning = next(
-            (warning for warning in warnings if "verification skipped" in warning.lower()),
-            None,
-        )
-        return None, None, skip_warning, None
+        if skip_reason is not None:
+            return (
+                None,
+                None,
+                format_verification_skip_reason(skip_reason),
+                None,
+                skip_reason,
+            )
+        return None, None, None, None, None
 
     checked = bool(getattr(verification, "checked", False))
     valid = bool(getattr(verification, "valid", False))
@@ -350,26 +367,22 @@ def _normalize_verification(
     detail = (reasons[0] if reasons else "") or error_text
 
     if not checked:
-        skip_warning = next(
-            (warning for warning in warnings if "verification skipped" in warning.lower()),
-            None,
-        )
-        if skip_warning:
-            message = skip_warning
-        elif detail:
-            message = _("Verification skipped: {}").format(detail)
+        if skip_reason is None and error_text in VERIFICATION_SKIP_REASONS:
+            skip_reason = error_text
+        if skip_reason is not None:
+            message = format_verification_skip_reason(skip_reason)
         else:
-            message = _("Verification skipped")
-        return None, pades_level, message, None
+            message = format_verification_skip_reason(None, detail)
+        return None, pades_level, message, None, skip_reason
     if valid and trusted:
-        return True, pades_level, None, True
+        return True, pades_level, None, True, None
     if valid and not trusted:
-        return True, pades_level, _("Signature intact, certificate untrusted"), False
+        return True, pades_level, _("Signature intact, certificate untrusted"), False, None
     if detail:
         message = _("Verification failed: {}").format(detail)
     else:
         message = _("Verification failed")
-    return False, pades_level, message, False
+    return False, pades_level, message, False, None
 
 
 def _normalize_results(raw_results: list[Any]) -> list[SignFileResult]:
@@ -384,11 +397,21 @@ def _normalize_results(raw_results: list[Any]) -> list[SignFileResult]:
         )
         success = bool(getattr(raw, "success", False))
         if success:
-            verified, pades_level, verification_message, trusted = _normalize_verification(
-                raw, warnings
-            )
+            (
+                verified,
+                pades_level,
+                verification_message,
+                trusted,
+                verification_skipped_reason,
+            ) = _normalize_verification(raw, warnings)
         else:
-            verified, pades_level, verification_message, trusted = None, None, None, None
+            (
+                verified,
+                pades_level,
+                verification_message,
+                trusted,
+                verification_skipped_reason,
+            ) = (None, None, None, None, None)
         results.append(
             SignFileResult(
                 success=success,
@@ -401,6 +424,7 @@ def _normalize_results(raw_results: list[Any]) -> list[SignFileResult]:
                 pades_level=pades_level,
                 verification_message=verification_message,
                 trusted=trusted,
+                verification_skipped_reason=verification_skipped_reason,
             )
         )
     return results

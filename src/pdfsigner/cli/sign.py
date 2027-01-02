@@ -21,7 +21,12 @@ from pdfsigner.core.signer.batch_manager import BatchManager
 from pdfsigner.core.signer.lta_handler import create_lta_handler_from_settings
 from pdfsigner.core.token.cert_selector import CertificateSelector
 from pdfsigner.core.token.nss_handler import NSSHandler
+from pdfsigner.core.validator.post_sign import (
+    VERIFICATION_SKIP_REASONS,
+    format_verification_skip_reason,
+)
 from pdfsigner.exceptions import PDFSignerError
+from pdfsigner.i18n import _ as translate
 
 # Global flag for dry-run (set from main.py)
 _dry_run_mode = False
@@ -344,6 +349,59 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
         return 1
 
 
+def _structured_skip_reason(item) -> str | None:
+    """Return the structured verification-skip code for a result item."""
+    raw_reason = getattr(item, "verification_skipped_reason", None)
+    if isinstance(raw_reason, str) and raw_reason.strip():
+        return raw_reason.strip()
+    verification = getattr(item, "verification", None)
+    if verification is not None and not bool(getattr(verification, "checked", False)):
+        error = str(getattr(verification, "error", None) or "").strip()
+        if error in VERIFICATION_SKIP_REASONS:
+            return error
+    return None
+
+
+def _verification_reasons(verification) -> list[str]:
+    raw_reasons = getattr(verification, "reasons", None)
+    if not isinstance(raw_reasons, (list, tuple)):
+        return []
+    return [str(reason).strip() for reason in raw_reasons if str(reason).strip()]
+
+
+def _verification_human_detail(verification) -> str:
+    reasons = _verification_reasons(verification)
+    if reasons:
+        return reasons[0]
+    return str(getattr(verification, "error", None) or "").strip()
+
+
+def _verification_warning_texts(item) -> set[str]:
+    """Build warning strings already represented by the verification status line."""
+    texts: set[str] = set()
+    skip_reason = _structured_skip_reason(item)
+    if skip_reason is not None:
+        texts.add(format_verification_skip_reason(skip_reason))
+    verification = getattr(item, "verification", None)
+    if verification is None:
+        return texts
+    reasons = _verification_reasons(verification)
+    error_text = str(getattr(verification, "error", None) or "").strip()
+    checked = bool(getattr(verification, "checked", False))
+    valid = bool(getattr(verification, "valid", False))
+    trusted = bool(getattr(verification, "trusted", False))
+    if not checked:
+        detail = error_text or (reasons[0] if reasons else "") or translate("unknown reason")
+        texts.add(translate("Post-sign verification could not be completed: {}").format(detail))
+        texts.add(translate("Post-sign verification failed: {}").format(detail))
+    elif not valid:
+        detail = error_text or (reasons[0] if reasons else "") or translate("invalid signature")
+        texts.add(translate("Post-sign verification failed: {}").format(detail))
+    elif not trusted:
+        texts.add(translate("Signature intact, certificate untrusted"))
+    return texts
+
+
 def _print_result_verification(result) -> None:
     """Print concise per-file post-sign verification status."""
     if result is None:
@@ -353,37 +411,16 @@ def _print_result_verification(result) -> None:
             continue
         raw_path = getattr(item, "output_path", None) or getattr(item, "input_path", None)
         name = Path(raw_path).name if raw_path else "PDF"
-        warnings = getattr(item, "warnings", None)
-        warning_list = (
-            [str(w).strip() for w in warnings if str(w).strip()]
-            if isinstance(warnings, (list, tuple))
-            else []
-        )
         verification = getattr(item, "verification", None)
+        skip_reason = _structured_skip_reason(item)
         if verification is None:
-            skip_warning = next(
-                (w for w in warning_list if "verification skipped" in w.lower()),
-                None,
-            )
-            if skip_warning:
-                print(f"  ⚠ {name}: {skip_warning}")
+            if skip_reason is not None:
+                print(f"  ⚠ {name}: {format_verification_skip_reason(skip_reason)}")
             continue
         checked = bool(getattr(verification, "checked", False))
-        raw_reasons = getattr(verification, "reasons", None)
-        reasons = (
-            [str(reason).strip() for reason in raw_reasons if str(reason).strip()]
-            if isinstance(raw_reasons, (list, tuple))
-            else []
-        )
-        detail = str(getattr(verification, "error", None) or "").strip()
-        if not detail and reasons:
-            detail = reasons[0]
+        human_detail = _verification_human_detail(verification)
         if not checked:
-            skip_warning = next(
-                (w for w in warning_list if "verification skipped" in w.lower()),
-                None,
-            )
-            message = skip_warning or detail or "verification not checked"
+            message = format_verification_skip_reason(skip_reason, human_detail)
             print(f"  ⚠ {name}: {message}")
             continue
         level = getattr(getattr(verification, "pades_level", None), "value", None)
@@ -398,7 +435,7 @@ def _print_result_verification(result) -> None:
         elif valid:
             print(f"  ⚠ {name}: Signature intact, certificate untrusted{level_text}")
         else:
-            reason_text = f": {detail}" if detail else ""
+            reason_text = f": {human_detail}" if human_detail else ""
             print(f"  ✗ {name}: verification failed{reason_text}{level_text}")
 
 
@@ -413,11 +450,10 @@ def _print_result_warnings(result) -> None:
             continue
         raw_path = getattr(item, "input_path", None)
         name = Path(raw_path).name if raw_path else "PDF"
+        suppressed = _verification_warning_texts(item)
         for raw_warning in raw_warnings:
             text = str(raw_warning).strip()
-            if not text:
-                continue
-            if "verification skipped" in text.lower():
+            if not text or text in suppressed:
                 continue
             key = (name, text)
             if key in seen:

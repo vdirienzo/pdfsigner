@@ -916,3 +916,6 @@ msgstr "{} arquivo(s) assinado(s); {}"
 
 msgid "Signature"
 msgstr "Assinatura"
+
+msgid "Verification skipped: dry-run mode"
+msgstr "Verificação ignorada: modo simulação"
