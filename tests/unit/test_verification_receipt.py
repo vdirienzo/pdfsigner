@@ -845,3 +845,43 @@ def test_extract_receipt_qr_payload_requires_complete_file_scope(
     assert extract_receipt_qr_payload(prefix_pdf) is None
     mixed_pdf = _make_text_pdf(tmp_path / "mixed_scope.pdf", f"{prefix_uri}\n{file_uri}")
     assert extract_receipt_qr_payload(mixed_pdf) == file_uri
+
+
+def test_post_sign_verification_carries_trust_metadata_and_receipt_warnings(
+    tmp_path: Path,
+    signed_pdf: Path,
+    p12_signer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ca_dir = _write_trust_ca(tmp_path, p12_signer)
+    _patch_validator_trust(monkeypatch, ca_dir)
+
+    verification = verify_signed_output(signed_pdf)
+    expected_anchor_fp = hashlib.sha256(p12_signer.signing_cert.dump()).hexdigest()
+
+    assert verification.checked is True
+    assert verification.valid is True
+    assert verification.trusted is True
+    assert verification.trust_anchor
+    assert "Receipt Test Signer" in verification.trust_anchor
+    assert verification.trust_anchor_fingerprint == expected_anchor_fp
+    assert verification.timestamp_trusted is False
+
+    receipt = build_verification_receipt(
+        verification,
+        signed_pdf,
+        tmp_path / "enriched_receipt.pdf",
+        warnings=("Signing warning alpha", "Signing warning alpha"),
+    )
+    with fitz.open(receipt) as receipt_doc:
+        flat = " ".join(receipt_doc[0].get_text().split())
+        compact = "".join(flat.split())
+
+    assert "Receipt Test Signer" in flat
+    assert "Trust anchor" in flat
+    assert "not available" not in flat.split("Trust anchor", 1)[1].split("Signer certificate", 1)[0]
+    assert expected_anchor_fp in compact.lower()
+    assert "Timestamp trusted" in flat
+    assert "no" in flat.lower()
+    assert "Warning: Signing warning alpha" in flat
+    assert "Trust anchor fingerprint (SHA-256)" in flat

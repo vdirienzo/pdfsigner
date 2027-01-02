@@ -11,6 +11,7 @@ format level is taken from the per-signature ``ltv_info`` assessment.
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -92,7 +93,13 @@ _FAILED_STATUSES = frozenset(
 
 @dataclass(frozen=True)
 class SignedOutputVerification:
-    """Condensed verification result for a freshly signed PDF output."""
+    """Condensed verification result for a freshly signed PDF output.
+
+    The optional trust metadata fields are populated when the underlying
+    validator result exposes them (trust anchor name/fingerprint and trusted
+    signature timestamp). They remain ``None`` when unavailable; callers must
+    never invent them.
+    """
 
     checked: bool
     signature_field: str | None
@@ -102,6 +109,9 @@ class SignedOutputVerification:
     status: SignatureStatus
     reasons: tuple[str, ...]
     error: str | None
+    trust_anchor: str | None = None
+    trust_anchor_fingerprint: str | None = None
+    timestamp_trusted: bool | None = None
 
 
 def _offline_policy(policy: ValidationPolicy | None) -> ValidationPolicy:
@@ -342,6 +352,48 @@ def _build_reasons(
     return tuple(reasons)
 
 
+def _trust_metadata(
+    signature: SignatureInfo,
+) -> tuple[str | None, str | None, bool | None]:
+    """Extract optional trust anchor and timestamp metadata without inventing it."""
+    trust_anchor_raw = getattr(signature, "trust_anchor", None)
+    trust_anchor: str | None = None
+    if isinstance(trust_anchor_raw, str) and trust_anchor_raw.strip():
+        trust_anchor = trust_anchor_raw.strip()
+
+    anchor_fingerprint: str | None = None
+    chain = getattr(signature, "chain_validation_result", None)
+    anchor_cert = getattr(chain, "trust_anchor", None) if chain is not None else None
+    if anchor_cert is not None:
+        der: bytes | None = None
+        try:
+            from cryptography.hazmat.primitives import serialization
+
+            der = anchor_cert.public_bytes(serialization.Encoding.DER)
+        except Exception:
+            dump = getattr(anchor_cert, "dump", None)
+            if callable(dump):
+                try:
+                    raw = dump()
+                except Exception:
+                    raw = None
+                if isinstance(raw, (bytes, bytearray)):
+                    der = bytes(raw)
+        if der:
+            anchor_fingerprint = hashlib.sha256(der).hexdigest()
+        if trust_anchor is None:
+            subject = getattr(anchor_cert, "subject", None)
+            human = getattr(subject, "human_friendly", None)
+            if isinstance(human, str) and human.strip():
+                trust_anchor = human.strip()
+
+    raw_timestamp = getattr(signature, "timestamp_trusted", None)
+    if not isinstance(raw_timestamp, bool):
+        raw_timestamp = getattr(signature, "is_timestamp_valid", None)
+    timestamp_trusted = raw_timestamp if isinstance(raw_timestamp, bool) else None
+    return trust_anchor, anchor_fingerprint, timestamp_trusted
+
+
 def _verify_result(
     result: ValidationResult,
     requested_field: str | None,
@@ -367,6 +419,7 @@ def _verify_result(
     trusted = bool(getattr(signature, "trusted", False))
     valid = _integrity_valid(signature, status)
     reasons = _build_reasons(signature, trusted=trusted, pades_level=pades_level)
+    trust_anchor, anchor_fingerprint, timestamp_trusted = _trust_metadata(signature)
 
     return SignedOutputVerification(
         checked=True,
@@ -377,6 +430,9 @@ def _verify_result(
         status=status,
         reasons=reasons,
         error=None,
+        trust_anchor=trust_anchor,
+        trust_anchor_fingerprint=anchor_fingerprint,
+        timestamp_trusted=timestamp_trusted,
     )
 
 

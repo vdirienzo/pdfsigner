@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import hashlib
+from pathlib import Path
 from typing import Any
 
+from loguru import logger
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QDialog,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -22,6 +26,7 @@ from pdfsigner.core.certificate.trust_actions import (
     issuer_candidate_for_signature,
 )
 from pdfsigner.core.certificate.trust_store import TrustStore
+from pdfsigner.core.reports.verification_receipt import build_verification_receipt
 from pdfsigner.core.validator.validator_types import (
     DocumentTimestampValidation,
     PAdESLevel,
@@ -182,6 +187,7 @@ class ValidationDialog(QDialog):
     """Dialog displaying PDF signature validation results."""
 
     trust_updated = Signal(object)
+    receipt_saved = Signal(str)
 
     def __init__(
         self,
@@ -199,6 +205,8 @@ class ValidationDialog(QDialog):
         self.state = "empty"
 
         self.export_button: QPushButton | None = None
+        self.receipt_button: QPushButton | None = None
+        self.last_saved_receipt: Path | None = None
         self.close_button: QPushButton | None = None
         self.signature_cards: list[QFrame] = []
         self.document_timestamp_cards: list[QFrame] = []
@@ -266,6 +274,7 @@ class ValidationDialog(QDialog):
         self._root_layout.addWidget(footer)
 
         self._update_export_button(result)
+        self._update_receipt_button(result)
         self._render_result(result)
 
     # ------------------------------------------------------------------
@@ -352,6 +361,48 @@ class ValidationDialog(QDialog):
             self.export_button.setVisible(
                 result is not None and result.is_signed and not result.error
             )
+        self._update_receipt_button(result)
+
+    @staticmethod
+    def _can_save_receipt(result: ValidationResult | None) -> bool:
+        """True for a signed result that exposes trust information."""
+        if result is None or result.error or not result.is_signed or not result.signatures:
+            return False
+        return any(
+            bool(getattr(sig, "trusted", False))
+            or getattr(sig, "trust_anchor", None)
+            or getattr(sig, "chain_validation_result", None) is not None
+            for sig in result.signatures
+        )
+
+    def _update_receipt_button(self, result: ValidationResult | None) -> None:
+        should_show = self._can_save_receipt(result)
+        if should_show and self.receipt_button is None:
+            receipt_button = QPushButton(_("Save verification receipt…"), self.footer)
+            receipt_button.setObjectName("receiptButton")
+            receipt_button.setAccessibleName(_("Save verification receipt…"))
+            receipt_button.setAccessibleDescription(
+                _("Save a separate verification receipt PDF for this signed document")
+            )
+            receipt_button.setToolTip(
+                _("Save a separate verification receipt PDF for this signed document")
+            )
+            receipt_button.setAutoDefault(False)
+            icons.apply_icon(receipt_button, "download", tone="ink", size=16)
+            receipt_button.clicked.connect(self._on_save_receipt_clicked)
+            self.receipt_button = receipt_button
+            close_index = self._footer_buttons.indexOf(self.close_button)
+            insert_index = max(0, close_index) if close_index >= 0 else 0
+            export_index = (
+                self._footer_buttons.indexOf(self.export_button)
+                if self.export_button is not None
+                else -1
+            )
+            if export_index >= 0:
+                insert_index = export_index
+            self._footer_buttons.insertWidget(insert_index, receipt_button)
+        elif self.receipt_button is not None:
+            self.receipt_button.setVisible(should_show)
 
     # ------------------------------------------------------------------
     # Content builders
@@ -906,9 +957,7 @@ class ValidationDialog(QDialog):
             candidate = None
             try:
                 pdf_path = (
-                    self.validation_result.file_path
-                    if self.validation_result is not None
-                    else None
+                    self.validation_result.file_path if self.validation_result is not None else None
                 )
                 candidate = issuer_candidate_for_signature(
                     sig,
@@ -1049,6 +1098,7 @@ class ValidationDialog(QDialog):
                 self.export_button.setVisible(
                     self.validation_result.is_signed and not self.validation_result.error
                 )
+            self._update_receipt_button(self.validation_result)
 
     def _get_trust_store(self) -> TrustStore:
         if self._trust_store is None:
@@ -1070,6 +1120,41 @@ class ValidationDialog(QDialog):
         for button in self.trust_issuer_buttons:
             button.setEnabled(False)
         self.trust_updated.emit(stored)
+
+    def _on_save_receipt_clicked(self) -> None:
+        result = self.validation_result
+        if result is None or not result.file_path:
+            return
+        pdf_path = Path(result.file_path)
+        default_path = pdf_path.with_name(f"{pdf_path.stem}_receipt.pdf")
+        filename, _selected_filter = QFileDialog.getSaveFileName(
+            self,
+            _("Save verification receipt"),
+            str(default_path),
+            _("PDF files (*.pdf)"),
+        )
+        if not filename:
+            return
+        password = self._validation_password
+        try:
+            receipt_path = build_verification_receipt(
+                result,
+                pdf_path,
+                Path(filename),
+                password=password,
+            )
+        except Exception as exc:
+            detail = str(exc).strip() or type(exc).__name__
+            if password:
+                detail = detail.replace(password, "[REDACTED]")
+            message = _("Could not save verification receipt: {}").format(detail)
+            logger.warning(f"Could not save verification receipt: {type(exc).__name__}")
+            QMessageBox.warning(self, _("Verification receipt"), message)
+            return
+        finally:
+            password = None
+        self.last_saved_receipt = receipt_path
+        self.receipt_saved.emit(str(receipt_path))
 
     def _show_certificate_details(self, sig_info: SignatureInfo) -> None:
         if not sig_info.certificate_bytes:

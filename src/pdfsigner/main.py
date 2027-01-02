@@ -106,6 +106,12 @@ def main() -> int:
         help="Write JSON signing results report to PATH",
     )
     sign_parser.add_argument(
+        "--receipt",
+        action="store_true",
+        default=False,
+        help="Generate a separate <output>_receipt.pdf verification receipt for verified outputs",
+    )
+    sign_parser.add_argument(
         "--no-ltv",
         dest="no_ltv",
         action="store_true",

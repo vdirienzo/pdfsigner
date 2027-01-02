@@ -1060,3 +1060,81 @@ def test_service_without_injection_follows_current_settings_and_semaphore_cache(
     assert semaphore_two is not semaphore_one
     assert semaphore_two._initial_value == 2
     assert service._get_semaphore() is semaphore_two
+
+
+def test_receipt_generation_failure_is_nonfatal_warning(tmp_path, monkeypatch):
+    api_settings = _api_settings(tmp_path)
+    app_settings = _app_settings(tmp_path)
+    _configure(monkeypatch, api_settings, app_settings)
+    service = SigningService(api_settings)
+    job_id, job = _make_job(service, tmp_path)
+
+    class FakePDFSigner:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def sign_pdf(self, **kwargs):
+            return _verified_result(kwargs)
+
+    monkeypatch.setattr(signing_service_module, "create_pkcs12_signer", lambda p, pw: object())
+    monkeypatch.setattr(signing_service_module, "PDFSigner", FakePDFSigner)
+    monkeypatch.setattr(
+        signing_service_module,
+        "build_verification_receipt",
+        lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("receipt build boom")),
+    )
+
+    request = SignRequest(receipt=True, pdf_password=SecretStr("pdf-secret-value"))
+    asyncio.run(service.sign_pdf_background(job_id, request))
+
+    assert job.status == "completed"
+    assert job.verified is True
+    assert job.receipt_path is None
+    assert job.output_path is not None and job.output_path.exists()
+    assert any(
+        "Verification receipt could not be generated: receipt build boom" in warning
+        for warning in job.warnings
+    )
+    assert "pdf-secret-value" not in " ".join(job.warnings)
+    assert request.pdf_password is None
+
+
+def test_receipt_generated_for_verified_job_without_storing_secrets(tmp_path, monkeypatch):
+    api_settings = _api_settings(tmp_path)
+    app_settings = _app_settings(tmp_path)
+    _configure(monkeypatch, api_settings, app_settings)
+    service = SigningService(api_settings)
+    job_id, job = _make_job(service, tmp_path)
+    captured = {}
+
+    class FakePDFSigner:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def sign_pdf(self, **kwargs):
+            return _verified_result(kwargs, warnings=["Signing warning"])
+
+    monkeypatch.setattr(signing_service_module, "create_pkcs12_signer", lambda p, pw: object())
+    monkeypatch.setattr(signing_service_module, "PDFSigner", FakePDFSigner)
+
+    def fake_receipt(verification, pdf_path, receipt_path, **kwargs):
+        captured["verification"] = verification
+        captured["pdf_path"] = Path(pdf_path)
+        captured["receipt_path"] = Path(receipt_path)
+        captured["password"] = kwargs.get("password")
+        captured["warnings"] = list(kwargs.get("warnings", []))
+        Path(receipt_path).write_bytes(b"%PDF-1.4 receipt")
+        return Path(receipt_path)
+
+    monkeypatch.setattr(signing_service_module, "build_verification_receipt", fake_receipt)
+    request = SignRequest(receipt=True, pdf_password=SecretStr("pdf-secret-value"))
+    asyncio.run(service.sign_pdf_background(job_id, request))
+
+    assert job.status == "completed"
+    assert job.receipt_path == job.output_path.with_name(f"{job.output_path.stem}_receipt.pdf")
+    assert job.receipt_path.is_file()
+    assert captured["password"] == "pdf-secret-value"  # noqa: S105
+    assert captured["pdf_path"] == job.output_path
+    assert captured["receipt_path"] == job.receipt_path
+    assert "Verification receipt" not in " ".join(job.warnings)
+    assert "pdf-secret-value" not in str(job)

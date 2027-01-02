@@ -119,6 +119,8 @@ def test_readme_documents_current_features_and_avoids_stale_claims() -> None:
         "appearance",
         "signing_not_configured",
         "auto_verify_after_signing",
+        "Verification receipts",
+        "/api/v1/sign/{id}/receipt",
     ):
         assert expected.lower() in readme.lower(), f"README missing {expected!r}"
     for stale in (
@@ -236,6 +238,10 @@ def test_help_covers_current_workflows_without_stale_claims() -> None:
         "one cryptographic signature",
         "visual-only",
         "Custom (select in preview)",
+        "Verification receipts",
+        "--receipt",
+        "receipt=true",
+        "/api/v1/sign/{id}/receipt",
         "Built with Python, PySide6 and pyHanko.",
     ):
         assert expected in plain, f"Help missing {expected!r}"

@@ -26,6 +26,7 @@ from pdfsigner.config.settings import get_settings
 from pdfsigner.core.audit import AuditEventType, get_audit_logger
 from pdfsigner.core.certificate.pkcs12_certificate import create_pkcs12_signer
 from pdfsigner.core.phi import get_phi_scanner
+from pdfsigner.core.reports.verification_receipt import build_verification_receipt
 from pdfsigner.core.signer.appearance_defaults import (
     appearance_from_settings,
     validate_template_name,
@@ -382,8 +383,10 @@ def _sign_dry_run(args: argparse.Namespace, pdf_files: list[Path]) -> int:
     nss_handler.close()
 
     print("\n" + "-" * 60)
+    _mark_dry_run_receipts(args, result)
     _print_result_verification(result)
     _print_result_warnings(result)
+    _print_result_receipts(result)
     if auto_plan is not None:
         _print_plan_skipped(result)
         exit_code = 0 if result.failed == 0 else 1
@@ -752,6 +755,12 @@ def _execute_real_signing(
             progress_callback,
             overwrite=overwrite,
         )
+        _generate_receipts_for_result(
+            args,
+            result,
+            auto_passwords or {},
+            input_files=pdf_files,
+        )
         print()
         return result, plan
 
@@ -783,6 +792,12 @@ def _execute_real_signing(
             embed_ltv=_resolve_embed_ltv(args),
         )
         _merge_password_failures(result, password_failures)
+        _generate_receipts_for_result(
+            args,
+            result,
+            passwords,
+            input_files=pdf_files,
+        )
         print()
         return result, None
     finally:
@@ -799,6 +814,7 @@ def _finish_real_signing(
     """Print verification/results, write optional report and return exit code."""
     _print_result_verification(result)
     _print_result_warnings(result)
+    _print_result_receipts(result)
     if plan is not None:
         _print_plan_skipped(result)
         exit_code = 0 if result.failed == 0 else 1
@@ -832,8 +848,6 @@ def _finish_real_signing(
         for path, error in result.get_failed_files():
             print(f"  ✗ {path.name}: {error}")
     return exit_code
-
-
 
 
 def _structured_skip_reason(item) -> str | None:
@@ -980,6 +994,141 @@ def _merge_password_failures(result, failures: dict[Path, str]) -> None:
             result.total += 1
 
 
+def _add_receipt_warning(item: Any, message: str) -> None:
+    """Append a non-fatal receipt warning to a signing result item."""
+    text = str(message).strip()
+    if not text:
+        return
+    warnings = getattr(item, "warnings", None)
+    if isinstance(warnings, list):
+        if text not in warnings:
+            warnings.append(text)
+        return
+    try:
+        setattr(item, "warnings", [text])
+    except Exception:
+        logger.warning(f"Could not record receipt warning: {text}")
+
+
+def _generate_receipts_for_result(
+    args: argparse.Namespace,
+    result: Any,
+    passwords: dict[Path, str] | None = None,
+    *,
+    input_files: list[Path] | None = None,
+) -> None:
+    """Generate sibling verification receipts for verified signing outputs.
+
+    Receipt failures are non-fatal warnings: the signed output and the signing
+    success status are preserved. Encrypted outputs use the in-memory PDF
+    password collected for signing; passwords are never logged or written.
+    """
+    if result is None or not getattr(args, "receipt", False):
+        return
+    results = list(getattr(result, "results", None) or [])
+    protected: list[Path] = [Path(path) for path in (input_files or [])]
+    for item in results:
+        for attribute in ("input_path", "output_path"):
+            raw_path = getattr(item, attribute, None)
+            if raw_path is not None:
+                protected.append(Path(raw_path))
+
+    for item in results:
+        if getattr(item, "receipt_path", None) is None:
+            try:
+                item.receipt_path = None
+            except Exception as exc:
+                logger.debug(f"Could not initialize receipt path on result: {exc}")
+        if not getattr(item, "success", False):
+            continue
+        raw_output = getattr(item, "output_path", None)
+        if raw_output is None:
+            continue
+        output_path = Path(raw_output)
+        verification = getattr(item, "verification", None)
+        if (
+            verification is None
+            or not bool(getattr(verification, "checked", False))
+            or not bool(getattr(verification, "valid", False))
+        ):
+            _add_receipt_warning(
+                item,
+                translate("Verification receipt skipped: signature was not verified"),
+            )
+            continue
+        receipt_path = output_path.with_name(f"{output_path.stem}_receipt.pdf")
+        if any(_paths_collide(receipt_path, candidate) for candidate in protected):
+            _add_receipt_warning(
+                item,
+                translate("Verification receipt not generated: path collides with another PDF"),
+            )
+            continue
+        password: str | None = None
+        password_map = passwords or {}
+        raw_input = getattr(item, "input_path", None)
+        if raw_input is not None:
+            password = password_map.get(_canonical_pdf_path(raw_input))
+        if password is None:
+            password = password_map.get(_canonical_pdf_path(output_path))
+        raw_warnings = getattr(item, "warnings", None)
+        warnings = (
+            [str(warning) for warning in raw_warnings if str(warning).strip()]
+            if isinstance(raw_warnings, (list, tuple))
+            else []
+        )
+        try:
+            build_verification_receipt(
+                verification,
+                output_path,
+                receipt_path,
+                password=password,
+                warnings=warnings,
+            )
+        except Exception as exc:
+            detail = str(exc).strip() or type(exc).__name__
+            if password:
+                detail = detail.replace(password, "[REDACTED]")
+            _add_receipt_warning(
+                item,
+                translate("Verification receipt could not be generated: {}").format(detail),
+            )
+            logger.warning(f"Verification receipt could not be generated for {output_path.name}")
+            continue
+        finally:
+            password = None
+        try:
+            item.receipt_path = receipt_path
+        except Exception:
+            logger.warning(f"Could not record receipt path for {output_path.name}")
+
+
+def _mark_dry_run_receipts(args: argparse.Namespace, result: Any) -> None:
+    """Report that --receipt is skipped in dry-run simulation mode."""
+    if result is None or not getattr(args, "receipt", False):
+        return
+    for item in getattr(result, "results", None) or []:
+        if getattr(item, "success", False):
+            _add_receipt_warning(
+                item,
+                translate("Verification receipt skipped: dry-run mode"),
+            )
+
+
+def _print_result_receipts(result: Any) -> None:
+    """Print sibling verification receipt paths for successful outputs."""
+    if result is None:
+        return
+    for item in getattr(result, "results", None) or []:
+        raw_receipt = getattr(item, "receipt_path", None)
+        if raw_receipt is None:
+            continue
+        raw_input = getattr(item, "input_path", None) or getattr(item, "output_path", None)
+        name = Path(raw_input).name if raw_input else "PDF"
+        print(
+            f"  \u2713 {name}: " + translate("Verification receipt saved: {}").format(raw_receipt)
+        )
+
+
 def _parse_page(page: str) -> str | int:
     """Parse page argument (last/first/all or 1-based numeric page)."""
     if not isinstance(page, str):
@@ -1077,11 +1226,15 @@ def _serialize_signing_result(item: Any) -> dict[str, Any]:
         pades_level = verification.get("pades_level")
     raw_error = getattr(item, "error", None)
     raw_error_code = getattr(item, "error_code", None)
+    raw_receipt = getattr(item, "receipt_path", None)
+    receipt_path = str(raw_receipt) if raw_receipt is not None else None
     return {
         "input": input_path,
         "output": output_path,
+        "receipt": receipt_path,
         "input_path": input_path,
         "output_path": output_path,
+        "receipt_path": receipt_path,
         "success": bool(getattr(item, "success", False)),
         "error": str(raw_error) if raw_error is not None else None,
         "error_code": str(raw_error_code) if raw_error_code is not None else None,

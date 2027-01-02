@@ -122,6 +122,7 @@ class MockSigningResult:
     field_name: str | None = None
     pades_level: object | None = None
     verification_skipped_reason: str | None = None
+    receipt_path: Path | None = None
 
 
 @dataclass

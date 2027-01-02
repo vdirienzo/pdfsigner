@@ -1725,3 +1725,54 @@ msgstr "Plano de assinatura em lote: use --field auto para resolver cada PDF de 
 
 msgid "Choose a target…"
 msgstr "Escolha um destino…"
+
+msgid "Save verification receipt…"
+msgstr "Salvar recibo de verificação…"
+
+msgid "Save a separate verification receipt PDF for the last verified signed file"
+msgstr "Salvar um recibo de verificação PDF separado para o último arquivo assinado verificado"
+
+msgid "Save a separate verification receipt PDF for this signed document"
+msgstr "Salvar um recibo de verificação PDF separado para este documento assinado"
+
+msgid "No verified signed output is available for a receipt"
+msgstr "Nenhuma saída assinada verificada está disponível para um recibo"
+
+msgid "Save verification receipt"
+msgstr "Salvar recibo de verificação"
+
+msgid "PDF files (*.pdf)"
+msgstr "Arquivos PDF (*.pdf)"
+
+msgid "Verification receipt not saved"
+msgstr "Recibo de verificação não salvo"
+
+msgid "Could not save verification receipt: {}"
+msgstr "Não foi possível salvar o recibo de verificação: {}"
+
+msgid "Verification receipt"
+msgstr "Recibo de verificação"
+
+msgid "Verification receipt saved: {}"
+msgstr "Recibo de verificação salvo: {}"
+
+msgid "Verification receipt skipped: signature was not verified"
+msgstr "Recibo de verificação ignorado: a assinatura não foi verificada"
+
+msgid "Verification receipt not generated: path collides with another PDF"
+msgstr "Recibo de verificação não gerado: o caminho colide com outro PDF"
+
+msgid "Verification receipt could not be generated: {}"
+msgstr "Não foi possível gerar o recibo de verificação: {}"
+
+msgid "Verification receipt skipped: dry-run mode"
+msgstr "Recibo de verificação ignorado: modo de simulação"
+
+msgid "Verification receipts"
+msgstr "Recibos de verificação"
+
+msgid "After a verified signature, use Save verification receipt… in the signing result or the validation dialog to save a separate one-page PDF receipt without modifying the signed file. It shows the signer, field, document SHA-256, trust status, verified PAdES level, warnings and an offline scope=file QR payload; a matching QR code or hash alone is not proof of validity."
+msgstr "Após uma assinatura verificada, use Salvar recibo de verificação… no resultado da assinatura ou no diálogo de validação para salvar um recibo PDF separado de uma página sem modificar o arquivo assinado. Ele mostra o signatário, o campo, o SHA-256 do documento, o estado de confiança, o nível PAdES verificado, avisos e um payload QR offline scope=file; um código QR ou hash correspondente sozinho não prova sua validade."
+
+msgid "In the CLI pass --receipt to pdfsigner sign to create <output>_receipt.pdf next to each verified output; dry-run skips receipts with a warning. In the REST API set receipt=true and download GET /api/v1/sign/{id}/receipt when receipt_available is true. Receipt failures are warnings and never invalidate the signature."
+msgstr "Na CLI, passe --receipt para pdfsigner sign para criar <output>_receipt.pdf ao lado de cada saída verificada; o modo de simulação ignora recibos com um aviso. Na API REST, defina receipt=true e baixe GET /api/v1/sign/{id}/receipt quando receipt_available for verdadeiro. Falhas no recibo são avisos e nunca invalidam a assinatura."

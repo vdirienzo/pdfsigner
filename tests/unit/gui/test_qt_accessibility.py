@@ -859,3 +859,43 @@ def test_main_window_focus_lands_on_a_key_control(window_env, tmp_path, qapp):
         assert window.add_button.hasFocus()
     finally:
         _cleanup(qapp, window)
+
+
+def test_receipt_actions_are_accessible(qapp):
+    from pdfsigner.gui.widgets.job_panel import JobPanel
+
+    panel = JobPanel()
+    try:
+        panel.finish("success", "Signed 1 file", folder=None)
+        panel.set_receipt_available(True)
+        panel.resize(420, 180)
+        assert panel.save_receipt_button.isVisibleTo(panel)
+        assert panel.save_receipt_button.accessibleName() == "Save verification receipt…"
+        assert panel.save_receipt_button.accessibleDescription()
+        assert_accessible(panel, "JobPanel(receipt)")
+    finally:
+        _cleanup(qapp, panel)
+
+    signed_result = ValidationResult(
+        file_path=Path("/documents/signed.pdf"),
+        is_signed=True,
+        signature_count=1,
+        all_valid=True,
+        all_trusted=True,
+        signatures=[
+            _signature_info(
+                certificate_bytes=b"dummy-certificate-bytes",
+                trust_anchor="CN=Test CA",
+            )
+        ],
+        error=None,
+    )
+    dialog = ValidationDialog(result=signed_result)
+    try:
+        assert dialog.receipt_button is not None
+        assert dialog.receipt_button.text() == "Save verification receipt…"
+        assert dialog.receipt_button.accessibleName() == "Save verification receipt…"
+        assert dialog.receipt_button.accessibleDescription()
+        assert_accessible(dialog, "ValidationDialog(signed-with-receipt)")
+    finally:
+        _cleanup(qapp, dialog)

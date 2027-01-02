@@ -21,6 +21,7 @@ from pdfsigner.api.config import get_api_settings, signing_status
 from pdfsigner.api.schemas.sign import SignRequest
 from pdfsigner.config.settings import get_settings
 from pdfsigner.core.certificate.pkcs12_certificate import create_pkcs12_signer
+from pdfsigner.core.reports.verification_receipt import build_verification_receipt
 from pdfsigner.core.signer.appearance_defaults import (
     appearance_from_settings,
     validate_template_name,
@@ -259,6 +260,7 @@ class SigningJob:
     verified: bool | None = None
     trusted: bool | None = None
     warnings: list[str] = field(default_factory=list)
+    receipt_path: Path | None = None
     user_id: str | None = None  # Track which user owns this job
 
 
@@ -766,10 +768,20 @@ class SigningService:
                 trust_warning = "Signer certificate is not trusted"
                 if trust_warning not in warnings:
                     warnings.append(trust_warning)
+            receipt_path: Path | None = None
+            if bool(getattr(request, "receipt", False)):
+                receipt_path = self._generate_receipt_for_output(
+                    output_path=output_path,
+                    verification=verification,
+                    pdf_password=pdf_password,
+                    warnings=warnings,
+                    secrets_to_redact=secrets_to_redact,
+                )
             with self._lock:
                 job.status = "completed"
                 job.completed_at = datetime.now(UTC)
                 job.output_path = output_path
+                job.receipt_path = receipt_path
                 job.pades_level = level
                 job.verified = True
                 job.trusted = bool(verification.trusted)
@@ -893,6 +905,37 @@ class SigningService:
         }
         return (generic_code, messages.get(generic_code, "Signing failed"))
 
+    def _generate_receipt_for_output(
+        self,
+        *,
+        output_path: Path,
+        verification: Any,
+        pdf_password: str | None,
+        warnings: list[str],
+        secrets_to_redact: list[str | None],
+    ) -> Path | None:
+        """Generate a separate receipt for a verified output; warn on failure."""
+        receipt_path = output_path.with_name(f"{output_path.stem}_receipt.pdf")
+        try:
+            build_verification_receipt(
+                verification,
+                output_path,
+                receipt_path,
+                password=pdf_password,
+                warnings=warnings,
+            )
+        except Exception as exc:
+            detail = _sanitize_diagnostic(
+                str(exc).strip() or type(exc).__name__,
+                secrets_to_redact,
+            )
+            message = f"Verification receipt could not be generated: {detail}"
+            if message not in warnings:
+                warnings.append(message)
+            logger.warning(f"Verification receipt could not be generated for {output_path.name}")
+            return None
+        return receipt_path
+
     def _fail_job(
         self,
         job: SigningJob,
@@ -903,10 +946,13 @@ class SigningService:
         verified: bool | None = None,
     ) -> None:
         """Mark a job failed and clear any downloadable output reference."""
+        if job.receipt_path is not None:
+            self._delete_receipt_file(job.receipt_path, job.job_id)
         with self._lock:
             job.status = "failed"
             job.completed_at = datetime.now(UTC)
             job.output_path = None
+            job.receipt_path = None
             job.error = _truncate(error)
             job.error_code = error_code
             job.verified = verified
@@ -920,6 +966,12 @@ class SigningService:
             output_path.unlink(missing_ok=True)
         except OSError as cleanup_error:
             logger.warning(f"Could not delete unverified output for job {job_id}: {cleanup_error}")
+
+    def _delete_receipt_file(self, receipt_path: Path, job_id: str) -> None:
+        try:
+            receipt_path.unlink(missing_ok=True)
+        except OSError as cleanup_error:
+            logger.warning(f"Could not delete receipt for job {job_id}: {cleanup_error}")
 
     @staticmethod
     def _cleanup_uploaded_p12(path: Path | None) -> None:
@@ -956,6 +1008,7 @@ class SigningService:
 
         self._cleanup_input_file(job)
         self._cleanup_output_file(job)
+        self._cleanup_receipt_file(job)
 
     def cleanup_old_jobs(self, max_age_hours: int | None = None) -> int:
         """
@@ -1038,6 +1091,15 @@ class SigningService:
                 logger.debug(f"Cleaned up output file: {job.output_path}")
             except Exception as e:
                 logger.warning(f"Failed to clean up output file: {e}")
+
+    def _cleanup_receipt_file(self, job: SigningJob) -> None:
+        """Remove generated verification receipt if it exists."""
+        if job.receipt_path and job.receipt_path.exists():
+            try:
+                job.receipt_path.unlink()
+                logger.debug(f"Cleaned up verification receipt: {job.receipt_path}")
+            except Exception as e:
+                logger.warning(f"Failed to clean up verification receipt: {e}")
 
     @staticmethod
     def validate_pdf_file(file_content: bytes, filename: str) -> None:

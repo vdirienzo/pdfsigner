@@ -205,3 +205,35 @@ def test_predefined_fields_translate_on_call(monkeypatch: pytest.MonkeyPatch) ->
     fields = ted.predefined_fields()
     assert fields[0] == ("XX[Signer name]", "{signer_name}")
     assert ("XX[Reason]", "{reason}") in fields
+
+
+def test_receipt_ui_strings_present_in_all_locale_catalogs() -> None:
+    msgids = [
+        "Save verification receipt…",
+        "Save a separate verification receipt PDF for the last verified signed file",
+        "Save a separate verification receipt PDF for this signed document",
+        "No verified signed output is available for a receipt",
+        "Save verification receipt",
+        "PDF files (*.pdf)",
+        "Verification receipt not saved",
+        "Could not save verification receipt: {}",
+        "Verification receipt",
+        "Verification receipt saved: {}",
+        "Verification receipt skipped: signature was not verified",
+        "Verification receipt not generated: path collides with another PDF",
+        "Verification receipt could not be generated: {}",
+        "Verification receipt skipped: dry-run mode",
+    ]
+    locales_dir = Path(help_dialog.__file__).resolve().parents[2] / "i18n" / "locales"
+    for locale in i18n.SUPPORTED_LANGUAGES:
+        mo_dir = locales_dir / locale / "LC_MESSAGES"
+        with (mo_dir / "pdfsigner.po").open("rb") as po_file:
+            catalog = read_po(po_file, locale=locale)
+        with (mo_dir / "pdfsigner.mo").open("rb") as mo_file:
+            translation = gettext.GNUTranslations(mo_file)
+        for msgid in msgids:
+            message = catalog.get(msgid)
+            assert message is not None, f"{locale}.po missing receipt string: {msgid!r}"
+            assert message.string, f"{locale}.po empty receipt translation: {msgid!r}"
+            assert msgid in translation._catalog, f"{locale}.mo missing receipt string: {msgid!r}"
+            assert translation._catalog[msgid], f"{locale}.mo empty receipt translation: {msgid!r}"
