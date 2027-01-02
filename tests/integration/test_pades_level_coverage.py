@@ -7,6 +7,7 @@ revocation information and DocTimeStamp revision coverage.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -21,7 +22,7 @@ from asn1crypto import keys as asn1_keys
 from asn1crypto import x509 as asn1_x509
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.x509 import ocsp
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
@@ -188,6 +189,54 @@ class _TamperedTimeStamper(DummyTimeStamper):
         data = bytearray(token.dump())
         data[-1] ^= 0x01
         return cms.ContentInfo.load(bytes(data))
+
+
+def _make_ocsp_by_hash(
+    *,
+    issuer_name_hash: bytes,
+    issuer_key_hash: bytes,
+    serial_number: int,
+    responder_cert: x509.Certificate,
+    signer_key,
+    embedded_certs: list[x509.Certificate] | None = None,
+) -> bytes:
+    now = datetime.now(UTC)
+    builder = ocsp.OCSPResponseBuilder().add_response_by_hash(
+        issuer_name_hash=issuer_name_hash,
+        issuer_key_hash=issuer_key_hash,
+        serial_number=serial_number,
+        algorithm=hashes.SHA256(),
+        cert_status=ocsp.OCSPCertStatus.GOOD,
+        this_update=now - timedelta(minutes=5),
+        next_update=now + timedelta(days=7),
+        revocation_time=None,
+        revocation_reason=None,
+    )
+    builder = builder.responder_id(ocsp.OCSPResponderEncoding.HASH, responder_cert)
+    if embedded_certs:
+        builder = builder.certificates(embedded_certs)
+    response = builder.sign(signer_key, hashes.SHA256())
+    return response.public_bytes(serialization.Encoding.DER)
+
+
+def _ocsp_issuer_hashes(pki: PKI) -> tuple[bytes, bytes]:
+    name_hash = hashlib.sha256(pki.intermediate_cert.subject.public_bytes()).digest()
+    public_key_der = pki.intermediate_cert.public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.PKCS1,
+    )
+    key_hash = hashlib.sha256(public_key_der).digest()
+    return name_hash, key_hash
+
+
+def _authorized_ocsp_responder(pki: PKI) -> tuple[x509.Certificate, object]:
+    return _make_cert(
+        "PAdES OCSP Responder",
+        issuer=pki.intermediate_cert,
+        issuer_key=pki.intermediate_key,
+        ca=False,
+        ocsp_signing=True,
+    )
 
 
 def _make_timestamper(
@@ -898,13 +947,7 @@ def test_b_lt_rejects_ocsp_with_wrong_issuer_certid(pki: PKI, tmp_path: Path):
 
 
 def test_b_lt_accepts_authorized_delegated_ocsp_responder(pki: PKI, tmp_path: Path):
-    delegated_cert, delegated_key = _make_cert(
-        "PAdES OCSP Responder",
-        issuer=pki.intermediate_cert,
-        issuer_key=pki.intermediate_key,
-        ca=False,
-        ocsp_signing=True,
-    )
+    delegated_cert, delegated_key = _authorized_ocsp_responder(pki)
     pdf = _sign_new(pki, tmp_path / "delegated_ocsp", with_timestamp=True)
     delegated_leaf = _make_ocsp(
         pki.leaf_cert,
@@ -933,6 +976,133 @@ def test_b_lt_accepts_authorized_delegated_ocsp_responder(pki: PKI, tmp_path: Pa
     assert ltv.has_vri_for_signature is True
     assert ltv.has_complete_revinfo is True
     assert ltv.pades_level == PAdESLevel.B_LT
+
+
+@pytest.mark.parametrize("mismatch", ["issuer_name", "issuer_key", "serial"])
+def test_b_lt_rejects_authorized_ocsp_responder_with_bad_certid(
+    pki: PKI, tmp_path: Path, mismatch: str
+):
+    responder_cert, responder_key = _authorized_ocsp_responder(pki)
+    name_hash, key_hash = _ocsp_issuer_hashes(pki)
+    serial = pki.leaf_cert.serial_number
+    if mismatch == "issuer_name":
+        name_hash = bytes([name_hash[0] ^ 0xFF]) + name_hash[1:]
+    elif mismatch == "issuer_key":
+        key_hash = bytes([key_hash[0] ^ 0xFF]) + key_hash[1:]
+    else:
+        serial += 1
+    forged_leaf = _make_ocsp_by_hash(
+        issuer_name_hash=name_hash,
+        issuer_key_hash=key_hash,
+        serial_number=serial,
+        responder_cert=responder_cert,
+        signer_key=responder_key,
+        embedded_certs=[responder_cert],
+    )
+    valid_intermediate = _make_ocsp(
+        pki.intermediate_cert,
+        pki.root_cert,
+        pki.root_key,
+    )
+    pdf = _sign_new(pki, tmp_path / f"bad_certid_{mismatch}", with_timestamp=True)
+    _embed_validation_info(
+        pdf,
+        ValidationInfo(
+            ocsp_responses=[forged_leaf, valid_intermediate],
+            crls=[],
+            certificates=pki.chain_ders,
+        ),
+    )
+    result = pki.validator().validate(pdf)
+    ltv = result.signatures[0].ltv_info
+    assert ltv is not None
+    assert ltv.has_vri_for_signature is True
+    assert ltv.has_complete_revinfo is False
+    assert ltv.pades_level not in (PAdESLevel.B_LT, PAdESLevel.B_LTA)
+
+
+def test_b_lt_rejects_forged_delegated_responder_key_mismatch(pki: PKI, tmp_path: Path):
+    attacker_key = ec.generate_private_key(ec.SECP256R1())
+    now = datetime.now(UTC)
+    forged_responder = (
+        x509.CertificateBuilder()
+        .subject_name(_name("PAdES Forged OCSP Responder"))
+        .issuer_name(pki.intermediate_cert.subject)
+        .public_key(attacker_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=30))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=False,
+                crl_sign=False,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(
+            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.OCSP_SIGNING]),
+            critical=False,
+        )
+        .sign(attacker_key, hashes.SHA256())
+    )
+    forged_leaf = _make_ocsp(
+        pki.leaf_cert,
+        pki.intermediate_cert,
+        pki.intermediate_key,
+        responder_cert=forged_responder,
+        signer_key=attacker_key,
+        embedded_certs=[forged_responder],
+    )
+    valid_intermediate = _make_ocsp(
+        pki.intermediate_cert,
+        pki.root_cert,
+        pki.root_key,
+    )
+    pdf = _sign_new(pki, tmp_path / "forged_delegated", with_timestamp=True)
+    _embed_validation_info(
+        pdf,
+        ValidationInfo(
+            ocsp_responses=[forged_leaf, valid_intermediate],
+            crls=[],
+            certificates=pki.chain_ders,
+        ),
+    )
+    result = pki.validator().validate(pdf)
+    ltv = result.signatures[0].ltv_info
+    assert ltv is not None
+    assert ltv.has_vri_for_signature is True
+    assert ltv.has_complete_revinfo is False
+    assert ltv.pades_level not in (PAdESLevel.B_LT, PAdESLevel.B_LTA)
+
+
+def test_detect_pades_level_legacy_validation_exception_returns_unknown(
+    pki: PKI, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from pdfsigner.core.validator.signature_validation import detect_pades_level
+
+    pdf = _sign_new(pki, tmp_path / "legacy_malformed", with_timestamp=True)
+
+    def _raise_validation_error(*args, **kwargs):
+        raise RuntimeError("malformed signature structure")
+
+    monkeypatch.setattr(
+        "pyhanko.sign.validation.validate_pdf_signature",
+        _raise_validation_error,
+    )
+    with open(pdf, "rb") as stream:
+        reader = PdfFileReader(stream, strict=False)
+        with pytest.warns(DeprecationWarning):
+            info = detect_pades_level(pdf, reader, True)
+    assert info.pades_level == PAdESLevel.UNKNOWN
+    assert info.pades_level != PAdESLevel.B_T
 
 
 def test_b_lt_rejects_partial_chain_missing_root(pki: PKI, tmp_path: Path):

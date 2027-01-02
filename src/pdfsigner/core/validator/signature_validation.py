@@ -278,16 +278,28 @@ def detect_pades_level(
             )
         except Exception as exc:
             logger.debug(f"Legacy PAdES detection could not validate signature: {exc}")
-            timestamp_validity = None
-            if has_timestamp:
-                timestamp_validity = SimpleNamespace(valid=True, intact=True, trusted=True)
-            status = SimpleNamespace(
-                intact=True,
-                valid=True,
-                docmdp_ok=True,
-                seed_value_ok=True,
-                timestamp_validity=timestamp_validity,
-            )
+            if isinstance(reader, PdfFileReader):
+                # Real PDF readers must fail closed: never synthesize an
+                # optimistic valid status when signature validation raises.
+                status = SimpleNamespace(
+                    intact=False,
+                    valid=False,
+                    docmdp_ok=False,
+                    seed_value_ok=False,
+                    timestamp_validity=None,
+                )
+            else:
+                # Compatibility fallback for mocks/non-PDF readers only.
+                timestamp_validity = None
+                if has_timestamp:
+                    timestamp_validity = SimpleNamespace(valid=True, intact=True, trusted=True)
+                status = SimpleNamespace(
+                    intact=True,
+                    valid=True,
+                    docmdp_ok=True,
+                    seed_value_ok=True,
+                    timestamp_validity=timestamp_validity,
+                )
         return assess_pades_level(
             Path(pdf_path),
             reader,

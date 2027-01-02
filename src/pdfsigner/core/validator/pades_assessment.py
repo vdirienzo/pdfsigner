@@ -16,7 +16,6 @@ from typing import Any
 
 from asn1crypto import keys as asn1_keys
 from cryptography import x509
-from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, padding, rsa
 from cryptography.hazmat.primitives.serialization import Encoding
@@ -361,12 +360,10 @@ def _cert_issued_by(cert: x509.Certificate, issuer: x509.Certificate) -> bool:
     try:
         cert.verify_directly_issued_by(issuer)
         return True
-    except InvalidSignature:
-        return False
     except Exception:
-        # Signature algorithm/verification unavailable; the issuer name match
-        # is still stronger than no chain link at all.
-        return True
+        # Any verification failure (bad signature, key/algorithm mismatch,
+        # malformed extensions, ...) must fail closed.
+        return False
 
 
 def _build_cert_chain(
