@@ -255,6 +255,22 @@ def detect_pades_level(
         signatures = list(reader.embedded_regular_signatures)
     except Exception as exc:
         logger.debug(f"Could not enumerate signatures for legacy PAdES detection: {exc}")
+        if isinstance(reader, PdfFileReader):
+            info = LTVInfo(
+                pades_level=PAdESLevel.UNKNOWN,
+                has_archive_timestamp=False,
+                reasons=[
+                    f"Legacy PAdES detection could not parse embedded signature objects: {exc}"
+                ],
+            )
+            try:
+                has_dss, has_ocsp, has_crl = check_dss_present(reader)
+                info.has_dss = has_dss
+                info.has_ocsp_in_dss = has_ocsp
+                info.has_crl_in_dss = has_crl
+            except Exception as dss_exc:
+                logger.debug(f"Could not read DSS metadata during legacy detection: {dss_exc}")
+            return info
         signatures = []
 
     if signatures:

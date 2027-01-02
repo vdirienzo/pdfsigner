@@ -557,6 +557,20 @@ def _tamper_signature(pdf_path: Path, output_path: Path) -> None:
         doc.close()
 
 
+def _corrupt_signature_contents(pdf_path: Path, output_path: Path) -> None:
+    with open(pdf_path, "rb") as stream:
+        reader = PdfFileReader(stream, strict=False)
+        byte_range = list(reader.embedded_regular_signatures[0].byte_range)
+    data = bytearray(pdf_path.read_bytes())
+    start = int(byte_range[1])
+    end = int(byte_range[2])
+    assert data[start : start + 1] == b"<"
+    assert data[end - 1 : end] == b">"
+    for index in range(start + 1, end - 1):
+        data[index] = ord("0")
+    output_path.write_bytes(bytes(data))
+
+
 def test_b_b_signature_is_basic_level(pki: PKI, tmp_path: Path):
     pdf = _sign_new(pki, tmp_path / "bb", with_timestamp=False)
     result = pki.validator().validate(pdf)
@@ -978,6 +992,43 @@ def test_b_lt_accepts_authorized_delegated_ocsp_responder(pki: PKI, tmp_path: Pa
     assert ltv.pades_level == PAdESLevel.B_LT
 
 
+def test_b_lt_accepts_authorized_responder_with_correct_hashes(pki: PKI, tmp_path: Path):
+    responder_cert, responder_key = _authorized_ocsp_responder(pki)
+    name_hash, key_hash = _ocsp_issuer_hashes(pki)
+    good_leaf = _make_ocsp_by_hash(
+        issuer_name_hash=name_hash,
+        issuer_key_hash=key_hash,
+        serial_number=pki.leaf_cert.serial_number,
+        responder_cert=responder_cert,
+        signer_key=responder_key,
+        embedded_certs=[responder_cert],
+    )
+    valid_intermediate = _make_ocsp(
+        pki.intermediate_cert,
+        pki.root_cert,
+        pki.root_key,
+    )
+    pdf = _sign_new(
+        pki,
+        tmp_path / "responder_correct_hashes",
+        with_timestamp=True,
+    )
+    _embed_validation_info(
+        pdf,
+        ValidationInfo(
+            ocsp_responses=[good_leaf, valid_intermediate],
+            crls=[],
+            certificates=pki.chain_ders,
+        ),
+    )
+    result = pki.validator().validate(pdf)
+    ltv = result.signatures[0].ltv_info
+    assert ltv is not None
+    assert ltv.has_vri_for_signature is True
+    assert ltv.has_complete_revinfo is True
+    assert ltv.pades_level == PAdESLevel.B_LT
+
+
 @pytest.mark.parametrize("mismatch", ["issuer_name", "issuer_key", "serial"])
 def test_b_lt_rejects_authorized_ocsp_responder_with_bad_certid(
     pki: PKI, tmp_path: Path, mismatch: str
@@ -1103,6 +1154,23 @@ def test_detect_pades_level_legacy_validation_exception_returns_unknown(
             info = detect_pades_level(pdf, reader, True)
     assert info.pades_level == PAdESLevel.UNKNOWN
     assert info.pades_level != PAdESLevel.B_T
+
+
+def test_detect_pades_level_legacy_malformed_cms_returns_unknown(pki: PKI, tmp_path: Path):
+    from pdfsigner.core.validator.signature_validation import detect_pades_level
+
+    pdf = _sign_new(pki, tmp_path / "legacy_malformed_cms_source", with_timestamp=True)
+    corrupted = tmp_path / "legacy_malformed_cms.pdf"
+    _corrupt_signature_contents(pdf, corrupted)
+    with open(corrupted, "rb") as stream:
+        reader = PdfFileReader(stream, strict=False)
+        with pytest.warns(DeprecationWarning):
+            info = detect_pades_level(corrupted, reader, True)
+    assert info.pades_level == PAdESLevel.UNKNOWN
+    assert info.pades_level != PAdESLevel.B_T
+    assert any(
+        "parse" in reason.lower() or "signature" in reason.lower() for reason in info.reasons
+    )
 
 
 def test_b_lt_rejects_partial_chain_missing_root(pki: PKI, tmp_path: Path):
