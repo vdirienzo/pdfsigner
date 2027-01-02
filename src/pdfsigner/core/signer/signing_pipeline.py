@@ -123,17 +123,28 @@ def preprocess_pdf_with_stamps(
     if not stamp_image_path:
         return input_path, None
 
-    temp_fd, temp_pdf_str = tempfile.mkstemp(suffix=".pdf")
-    temp_pdf_path = Path(temp_pdf_str)
-    os.close(temp_fd)
+    stamp_path = Path(stamp_image_path)
+    temp_pdf_path: Path | None = None
+    try:
+        temp_fd, temp_pdf_str = tempfile.mkstemp(suffix=".pdf")
+        temp_pdf_path = Path(temp_pdf_str)
+        os.close(temp_fd)
 
-    add_visual_stamps_to_pdf(
-        input_path,
-        temp_pdf_path,
-        visual_stamps,
-        stamp_image_path,
-    )
+        add_visual_stamps_to_pdf(
+            input_path,
+            temp_pdf_path,
+            visual_stamps,
+            stamp_path,
+        )
+    except BaseException:
+        if temp_pdf_path is not None:
+            temp_pdf_path.unlink(missing_ok=True)
+        raise
+    finally:
+        stamp_path.unlink(missing_ok=True)
 
+    if temp_pdf_path is None:  # pragma: no cover - defensive
+        return input_path, None
     logger.debug(f"Added visual stamps to {len(visual_stamps)} additional page(s)")
     return temp_pdf_path, temp_pdf_path
 

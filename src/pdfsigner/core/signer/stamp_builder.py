@@ -370,6 +370,7 @@ def render_template_stamp(
     Returns:
         Path to rendered PNG or None if failed
     """
+    stamp_path: Path | None = None
     try:
         from pdfsigner.core.signature import render_template
 
@@ -409,6 +410,8 @@ def render_template_stamp(
         return stamp_path
 
     except Exception as e:
+        if stamp_path is not None:
+            Path(stamp_path).unlink(missing_ok=True)
         logger.error(f"Failed to render template '{template_name}': {e}")
         return None
 
@@ -666,15 +669,13 @@ def build_stamp_style(
             logger.debug(f"Generated QR stamp: {stamp_image_path}")
 
             bg_layout = create_stretch_layout(rotation, stretch_fill=stretch_to_rect)
+            with Image.open(stamp_image_path) as qr_image:
+                composed_image = qr_image.convert("RGB").copy()
+            Path(stamp_image_path).unlink(missing_ok=True)
+            stamp_image_path = None
             if rotation:
-                with Image.open(stamp_image_path) as qr_image:
-                    composed_image = qr_image.convert("RGB").copy()
-                rotated_image = _rotate_stamp_image_for_page(composed_image, rotation)
-                background = images.PdfImage(rotated_image)
-                Path(stamp_image_path).unlink(missing_ok=True)
-                stamp_image_path = None
-            else:
-                background = images.PdfImage(str(stamp_image_path))
+                composed_image = _rotate_stamp_image_for_page(composed_image, rotation)
+            background = images.PdfImage(composed_image)
             return stamp.TextStampStyle(
                 stamp_text="",
                 background=background,
@@ -686,7 +687,7 @@ def build_stamp_style(
         except Exception as e:
             logger.warning(f"Could not generate QR stamp: {e}, falling back to text")
         finally:
-            if stamp_image_path is not None and rotation:
+            if stamp_image_path is not None:
                 Path(stamp_image_path).unlink(missing_ok=True)
 
     # Standard text-only stamp

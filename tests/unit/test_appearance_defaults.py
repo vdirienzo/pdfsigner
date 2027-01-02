@@ -461,3 +461,226 @@ def test_preprocess_raw_text_stamp_renders_raw_appearance_without_default_templa
     finally:
         stamped_pdf.unlink(missing_ok=True)
 
+
+
+def _create_two_page_pdf(path: Path) -> Path:
+    import fitz
+
+    doc = fitz.open()
+    try:
+        for index in range(2):
+            page = doc.new_page(width=400, height=600)
+            page.insert_text((30, 40), f"Page {index + 1}", fontsize=12)
+        doc.save(path)
+    finally:
+        doc.close()
+    return path
+
+
+def _field_visual_stamps(pdf: Path, width_mm: float, height_mm: float):
+    from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
+    from pdfsigner.core.signer.signature_field import create_signature_field_with_stamps
+
+    return create_signature_field_with_stamps(
+        pdf,
+        True,
+        "all",
+        width_mm,
+        height_mm,
+        PositionPreference.AUTO,
+    ).visual_stamps
+
+
+def test_preprocess_raw_image_stamp_content_and_cleans_stamp_temp_file(
+    tmp_path: Path, monkeypatch
+):
+    import fitz
+    from PIL import Image
+
+    from pdfsigner.core.signer import signing_pipeline
+    from pdfsigner.core.signer.signing_pipeline import preprocess_pdf_with_stamps
+
+    pdf = _create_two_page_pdf(tmp_path / "image_pages.pdf")
+    image_path = tmp_path / "raw_image.png"
+    Image.new("RGB", (120, 40), color=(20, 140, 220)).save(image_path)
+    monkeypatch.setattr(
+        signing_pipeline,
+        "render_template_stamp",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("raw image stamp must not render a template")
+        ),
+    )
+    real_render_raw = signing_pipeline.render_raw_stamp
+    raw_stamp_paths: list[Path | None] = []
+
+    def tracked_render_raw(*args, **kwargs):
+        result = real_render_raw(*args, **kwargs)
+        raw_stamp_paths.append(result)
+        return result
+
+    monkeypatch.setattr(signing_pipeline, "render_raw_stamp", tracked_render_raw)
+    appearance = SignatureAppearance(
+        visible=True,
+        template="",
+        page="all",
+        width_mm=60,
+        height_mm=20,
+        image_path=image_path,
+        show_name=False,
+        show_date=False,
+    )
+    stamps = _field_visual_stamps(pdf, 60, 20)
+
+    stamped_pdf, temp_pdf = preprocess_pdf_with_stamps(
+        pdf,
+        stamps,
+        None,
+        "Test Signer",
+        appearance,
+        "Test Org",
+    )
+
+    assert temp_pdf == stamped_pdf
+    assert raw_stamp_paths and raw_stamp_paths[0] is not None
+    assert not raw_stamp_paths[0].exists()
+    try:
+        with fitz.open(stamped_pdf) as stamped:
+            infos = stamped[1].get_image_info()
+            assert infos
+            bbox = infos[0]["bbox"]
+            assert bbox[2] - bbox[0] == pytest.approx(60 * 72 / 25.4, abs=3.0)
+            assert bbox[3] - bbox[1] == pytest.approx(20 * 72 / 25.4, abs=3.0)
+    finally:
+        stamped_pdf.unlink(missing_ok=True)
+
+
+def test_preprocess_raw_qr_stamp_content_and_cleans_stamp_temp_file(
+    tmp_path: Path, monkeypatch
+):
+    import fitz
+
+    from pdfsigner.core.signer import signing_pipeline
+    from pdfsigner.core.signer.signing_pipeline import preprocess_pdf_with_stamps
+
+    pdf = _create_two_page_pdf(tmp_path / "qr_pages.pdf")
+    monkeypatch.setattr(
+        signing_pipeline,
+        "render_template_stamp",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("raw QR stamp must not render a template")
+        ),
+    )
+    real_render_raw = signing_pipeline.render_raw_stamp
+    raw_stamp_paths: list[Path | None] = []
+
+    def tracked_render_raw(*args, **kwargs):
+        result = real_render_raw(*args, **kwargs)
+        raw_stamp_paths.append(result)
+        return result
+
+    monkeypatch.setattr(signing_pipeline, "render_raw_stamp", tracked_render_raw)
+    appearance = SignatureAppearance(
+        visible=True,
+        template="",
+        page="all",
+        width_mm=60,
+        height_mm=20,
+        qr_enabled=True,
+        show_name=False,
+        show_date=False,
+    )
+    stamps = _field_visual_stamps(pdf, 60, 20)
+
+    stamped_pdf, temp_pdf = preprocess_pdf_with_stamps(
+        pdf,
+        stamps,
+        None,
+        "Test Signer",
+        appearance,
+        "Test Org",
+    )
+
+    assert temp_pdf == stamped_pdf
+    assert raw_stamp_paths and raw_stamp_paths[0] is not None
+    assert not raw_stamp_paths[0].exists()
+    try:
+        with fitz.open(stamped_pdf) as stamped:
+            infos = stamped[1].get_image_info()
+            assert infos
+            bbox = infos[0]["bbox"]
+            assert bbox[2] - bbox[0] == pytest.approx(60 * 72 / 25.4, abs=3.0)
+            assert bbox[3] - bbox[1] == pytest.approx(20 * 72 / 25.4, abs=3.0)
+    finally:
+        stamped_pdf.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("mode", ["raw", "template"])
+def test_preprocess_failure_cleans_stamp_png_and_temp_pdf(
+    tmp_path: Path, monkeypatch, mode: str
+):
+    import tempfile
+
+    from PIL import Image
+
+    from pdfsigner.core.signer import signing_pipeline
+    from pdfsigner.core.signer.signing_pipeline import preprocess_pdf_with_stamps
+
+    pdf = _create_two_page_pdf(tmp_path / f"{mode}_failure.pdf")
+    stamp_png = tmp_path / f"{mode}_stamp.png"
+    Image.new("RGB", (60, 30), color="red").save(stamp_png)
+    if mode == "raw":
+        monkeypatch.setattr(
+            signing_pipeline,
+            "render_raw_stamp",
+            lambda *args, **kwargs: stamp_png,
+        )
+        appearance = SignatureAppearance(
+            visible=True,
+            template="",
+            page="all",
+            width_mm=50,
+            height_mm=20,
+        )
+    else:
+        monkeypatch.setattr(
+            signing_pipeline,
+            "render_template_stamp",
+            lambda *args, **kwargs: stamp_png,
+        )
+        appearance = SignatureAppearance(
+            visible=True,
+            template="default",
+            page="all",
+            width_mm=50,
+            height_mm=20,
+        )
+    stamps = _field_visual_stamps(pdf, 50, 20)
+
+    created_pdfs: list[Path] = []
+
+    def tracking_mkstemp(*args, **kwargs):
+        fd, name = real_mkstemp(*args, **kwargs)
+        created_pdfs.append(Path(name))
+        return fd, name
+
+    real_mkstemp = tempfile.mkstemp
+    monkeypatch.setattr(tempfile, "mkstemp", tracking_mkstemp)
+    monkeypatch.setattr(
+        signing_pipeline,
+        "add_visual_stamps_to_pdf",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("stamp failure")),
+    )
+
+    with pytest.raises(RuntimeError, match="stamp failure"):
+        preprocess_pdf_with_stamps(
+            pdf,
+            stamps,
+            None,
+            "Test Signer",
+            appearance,
+            "Test Org",
+        )
+
+    assert not stamp_png.exists()
+    assert len(created_pdfs) == 1
+    assert not created_pdfs[0].exists()

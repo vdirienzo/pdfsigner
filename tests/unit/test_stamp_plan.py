@@ -215,6 +215,70 @@ class TestTemplateQRCodeOverlay:
             plain.unlink()
             with_qr.unlink()
 
+    def test_raw_qr_style_cleans_composer_temp_file_without_rotation(
+        self, tmp_path, monkeypatch
+    ):
+        from pdfsigner.core.signer.stamp_builder import build_stamp_style
+        from pdfsigner.core.stamp import stamp_composer
+
+        pdf = self._doc(tmp_path)
+        temp_stamp = tmp_path / "qr_stamp.png"
+        Image.new("RGB", (80, 40), color="white").save(temp_stamp)
+        monkeypatch.setattr(
+            stamp_composer,
+            "compose_stamp_with_qr",
+            lambda **kwargs: temp_stamp,
+        )
+        appearance = SignatureAppearance(
+            visible=True,
+            template="",
+            qr_enabled=True,
+        )
+
+        style = build_stamp_style(
+            appearance,
+            input_path=pdf,
+            signer_name="Test Signer",
+            template_override="",
+            page_rotation=0,
+        )
+
+        assert style is not None
+        assert style.background is not None
+        assert not temp_stamp.exists()
+
+    def test_raw_qr_style_cleans_composer_temp_file_when_loading_fails(
+        self, tmp_path, monkeypatch
+    ):
+        from pdfsigner.core.signer.stamp_builder import build_stamp_style
+        from pdfsigner.core.stamp import stamp_composer
+
+        pdf = self._doc(tmp_path)
+        bad_stamp = tmp_path / "bad_qr_stamp.png"
+        bad_stamp.write_text("not an image")
+        monkeypatch.setattr(
+            stamp_composer,
+            "compose_stamp_with_qr",
+            lambda **kwargs: bad_stamp,
+        )
+        appearance = SignatureAppearance(
+            visible=True,
+            template="",
+            qr_enabled=True,
+        )
+
+        style = build_stamp_style(
+            appearance,
+            input_path=pdf,
+            signer_name="Test Signer",
+            template_override="",
+            page_rotation=0,
+        )
+
+        assert style is not None
+        assert style.background is None
+        assert not bad_stamp.exists()
+
     def test_raw_stamp_renderer_uses_appearance_dimensions(self):
         from pdfsigner.core.signer.stamp_builder import render_raw_stamp_image
 
