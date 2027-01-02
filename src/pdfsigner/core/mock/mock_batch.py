@@ -133,10 +133,17 @@ class MockBatchResult:
     all_successful: bool
     errors: dict[Path, str]
     results: list[MockSigningResult] = field(default_factory=list)
+    total: int = 0
+    skipped: int = 0
+    skipped_files: list[tuple[Path, str]] = field(default_factory=list)
 
     def get_failed_files(self):
         """Returns failed files."""
         return list(self.errors.items())
+
+    def get_skipped_files(self) -> list[tuple[Path, str]]:
+        """Returns blocked/skipped plan entries with their reasons."""
+        return list(self.skipped_files)
 
     @property
     def warnings(self) -> list[str]:
@@ -193,6 +200,7 @@ class MockBatchManager:
         output_dir: Path | None = None,
         embed_ltv: bool | None = None,
         add_archive_ts: bool | None = None,
+        output_suffix: str | None = None,
         *,
         delay: float | None = None,
         **kwargs: object,
@@ -234,6 +242,8 @@ class MockBatchManager:
 
         _ = (field_name, passwords, embed_ltv, add_archive_ts, kwargs)
         suffix, default_overwrite = _output_naming_settings()
+        if isinstance(output_suffix, str) and output_suffix:
+            suffix = output_suffix
         effective_overwrite = default_overwrite if overwrite is None else bool(overwrite)
         reserved: set[str] = set()
 
@@ -421,6 +431,117 @@ class MockBatchManager:
             all_successful=(failed == 0),
             errors=errors,
             results=results,
+            total=total,
+        )
+
+    def sign_plan(
+        self,
+        plan,
+        auth=None,
+        progress_callback=None,
+        *,
+        overwrite: bool | None = None,
+    ) -> MockBatchResult:
+        """Simulate signing a per-file :class:`SigningPlan`.
+
+        Blocked, skipped and ``needs_choice`` entries are reported separately
+        and never simulated as signed. Passwords are ignored in dry-run.
+        """
+        _ = auth
+        entries = list(getattr(plan, "entries", ()) or ())
+        total = len(entries)
+        if not total:
+            return MockBatchResult(
+                successful=0,
+                failed=0,
+                all_successful=True,
+                errors={},
+                results=[],
+                total=0,
+            )
+        defaults = plan.defaults
+        effective_overwrite = bool(overwrite) if overwrite is not None else bool(defaults.overwrite)
+        successful = 0
+        failed = 0
+        skipped = 0
+        errors: dict[Path, str] = {}
+        results: list[MockSigningResult] = []
+        skipped_files: list[tuple[Path, str]] = []
+        for index, entry in enumerate(entries):
+            if progress_callback:
+                progress_callback(
+                    MockBatchProgress(
+                        current=index + 1,
+                        total=total,
+                        current_file=str(entry.input_path),
+                        status="processing",
+                        message="Signing...",
+                    )
+                )
+            if entry.status != "ready":
+                reason = "; ".join(getattr(entry, "blockers", ()) or ())
+                if not reason:
+                    if entry.status == "needs_choice":
+                        reason = translate("Multiple usable signature fields require a choice")
+                    elif entry.status == "skipped":
+                        reason = translate("Skipped")
+                    else:
+                        reason = translate("Blocked")
+                skipped += 1
+                skipped_files.append((Path(entry.input_path), reason))
+                continue
+            appearance = entry.appearance or defaults.appearance
+            single = self.sign_batch(
+                files=[Path(entry.input_path)],
+                pin=None,
+                appearance=appearance,
+                cert_id=defaults.cert_id,
+                template_override=defaults.template_override,
+                reason=defaults.reason,
+                location=defaults.location,
+                contact_info=defaults.contact_info,
+                field_name=entry.field_name if entry.target == "field" else None,
+                passwords={},
+                overwrite=effective_overwrite,
+                output_dir=defaults.output_dir,
+                embed_ltv=defaults.embed_ltv,
+                add_archive_ts=defaults.add_archive_ts,
+                output_suffix=defaults.output_suffix,
+                delay=self.delay,
+            )
+            successful += single.successful
+            failed += single.failed
+            errors.update(single.errors)
+            results.extend(single.results)
+            if progress_callback and single.results:
+                progress_callback(
+                    MockBatchProgress(
+                        current=index + 1,
+                        total=total,
+                        current_file=str(entry.input_path),
+                        status="success" if single.results[-1].success else "error",
+                        message="",
+                    )
+                )
+        if progress_callback:
+            progress_callback(
+                MockBatchProgress(
+                    current=total,
+                    total=total,
+                    current_file="",
+                    status="success" if failed == 0 else "error",
+                    message="",
+                )
+            )
+        return MockBatchResult(
+            successful=successful,
+            failed=failed,
+            all_successful=(failed == 0 and skipped == 0),
+            errors=errors,
+            results=results,
+            total=total,
+            skipped=skipped,
+            skipped_files=skipped_files,
         )
 
 

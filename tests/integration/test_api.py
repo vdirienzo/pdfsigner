@@ -1296,3 +1296,210 @@ async def test_signing_service_reuses_result_verification_without_rerun(
     assert job.pades_level == "B-T"
     assert job.warnings == []
     assert job.output_path == output_path and output_path.exists()
+
+
+# --- Auto field resolution tests ---
+
+
+def _field_pdf_bytes(tmp_path: Path, name: str, fields: list[dict]) -> bytes:
+    from tests.fixtures.form_pdf import create_pdf_with_fields
+
+    path = create_pdf_with_fields(tmp_path / name, fields)
+    return path.read_bytes()
+
+
+async def test_sign_auto_field_unambiguous_resolves_before_job_creation(
+    client, auth_headers, tmp_path, monkeypatch
+):
+    from pdfsigner.api.services.signing_service import SigningService, get_signing_service
+
+    pdf_bytes = _field_pdf_bytes(
+        tmp_path,
+        "auto_single.pdf",
+        [{"name": "SigAuto", "page": 0, "rect": (50, 50, 200, 100)}],
+    )
+    captured: dict[str, object] = {}
+
+    async def fake_background(self, job_id, request):
+        captured["job_id"] = job_id
+        captured["field_name"] = request.field_name
+
+    monkeypatch.setattr(SigningService, "sign_pdf_background", fake_background)
+    response = await client.post(
+        "/api/v1/sign/",
+        files={"file": ("auto_single.pdf", pdf_bytes, "application/pdf")},
+        data={"field_name": "auto"},
+        headers=auth_headers,
+    )
+    assert response.status_code == status.HTTP_200_OK
+    assert response.json()["status"] == "pending"
+    assert captured["field_name"] == "SigAuto"
+    service = get_signing_service()
+    job_id = response.json()["job_id"]
+    try:
+        assert service.get_job(job_id) is not None
+    finally:
+        service.cleanup_job_files(job_id)
+        service._jobs.pop(job_id, None)
+
+
+async def test_sign_auto_field_multiple_usable_returns_422_with_names_and_reasons(
+    client, auth_headers, tmp_path
+):
+    from pdfsigner.api.services.signing_service import get_signing_service
+
+    pdf_bytes = _field_pdf_bytes(
+        tmp_path,
+        "auto_ambiguous.pdf",
+        [
+            {"name": "S1", "page": 0, "rect": (50, 50, 200, 100)},
+            {"name": "S2", "page": 0, "rect": (50, 200, 200, 250)},
+        ],
+    )
+    service = get_signing_service()
+    jobs_before = set(service._jobs)
+
+    response = await client.post(
+        "/api/v1/sign/",
+        files={"file": ("auto_ambiguous.pdf", pdf_bytes, "application/pdf")},
+        data={"field_name": "auto"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    detail = response.json()["detail"]
+    assert detail["error_code"] == "ambiguous_field"
+    assert detail["available_fields"] == ["S1", "S2"]
+    assert detail["reasons"]
+    assert any("S1" in reason and "S2" in reason for reason in detail["reasons"])
+    assert set(service._jobs) == jobs_before
+
+
+async def test_sign_auto_field_no_fields_returns_422_before_job_creation(
+    client, auth_headers, tmp_path
+):
+    import fitz
+
+    from pdfsigner.api.services.signing_service import get_signing_service
+
+    doc = fitz.open()
+    try:
+        doc.new_page(width=300, height=400)
+        pdf_bytes = doc.tobytes()
+    finally:
+        doc.close()
+    service = get_signing_service()
+    jobs_before = set(service._jobs)
+
+    response = await client.post(
+        "/api/v1/sign/",
+        files={"file": ("auto_empty.pdf", pdf_bytes, "application/pdf")},
+        data={"field_name": "auto"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    detail = response.json()["detail"]
+    assert detail["error_code"] == "no_usable_field"
+    assert detail["available_fields"] == []
+    assert detail["reasons"]
+    assert set(service._jobs) == jobs_before
+
+
+async def test_sign_auto_field_blocked_returns_422_with_reasons(client, auth_headers, tmp_path):
+    from pdfsigner.api.services.signing_service import get_signing_service
+
+    pdf_bytes = _field_pdf_bytes(
+        tmp_path,
+        "auto_blocked.pdf",
+        [{"name": "AlreadyUsed", "page": 0, "rect": (50, 50, 200, 100), "signed": True}],
+    )
+    service = get_signing_service()
+    jobs_before = set(service._jobs)
+
+    response = await client.post(
+        "/api/v1/sign/",
+        files={"file": ("auto_blocked.pdf", pdf_bytes, "application/pdf")},
+        data={"field_name": "auto"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    detail = response.json()["detail"]
+    assert detail["error_code"] == "blocked_field"
+    assert detail["available_fields"] == []
+    assert detail["reasons"]
+    assert "AlreadyUsed" in " ".join(detail["reasons"])
+    assert set(service._jobs) == jobs_before
+
+
+async def test_sign_explicit_field_keeps_existing_behavior_with_multiple_fields(
+    client, auth_headers, tmp_path, monkeypatch
+):
+    from pdfsigner.api.services.signing_service import SigningService, get_signing_service
+
+    pdf_bytes = _field_pdf_bytes(
+        tmp_path,
+        "explicit.pdf",
+        [
+            {"name": "S1", "page": 0, "rect": (50, 50, 200, 100)},
+            {"name": "S2", "page": 0, "rect": (50, 200, 200, 250)},
+        ],
+    )
+    captured: dict[str, object] = {}
+
+    async def fake_background(self, job_id, request):
+        captured["field_name"] = request.field_name
+
+    monkeypatch.setattr(SigningService, "sign_pdf_background", fake_background)
+    response = await client.post(
+        "/api/v1/sign/",
+        files={"file": ("explicit.pdf", pdf_bytes, "application/pdf")},
+        data={"field_name": "S2"},
+        headers=auth_headers,
+    )
+    assert response.status_code == status.HTTP_200_OK
+    assert captured["field_name"] == "S2"
+    service = get_signing_service()
+    job_id = response.json()["job_id"]
+    try:
+        assert service.get_job(job_id) is not None
+    finally:
+        service.cleanup_job_files(job_id)
+        service._jobs.pop(job_id, None)
+
+
+async def test_sign_auto_field_encrypted_with_password_resolves(
+    client, auth_headers, tmp_path, monkeypatch
+):
+    from pdfsigner.api.services.signing_service import SigningService, get_signing_service
+    from tests.fixtures.form_pdf import create_pdf_with_fields
+
+    path = create_pdf_with_fields(
+        tmp_path / "auto_encrypted.pdf",
+        [{"name": "EncSig", "page": 0, "rect": (50, 50, 200, 100)}],
+        user_password="pdf-secret",  # noqa: S106
+        owner_password="owner-secret",  # noqa: S106
+    )
+    captured: dict[str, object] = {}
+
+    async def fake_background(self, job_id, request):
+        captured["field_name"] = request.field_name
+
+    monkeypatch.setattr(SigningService, "sign_pdf_background", fake_background)
+    response = await client.post(
+        "/api/v1/sign/",
+        files={"file": ("auto_encrypted.pdf", path.read_bytes(), "application/pdf")},
+        data={"field_name": "auto", "pdf_password": "pdf-secret"},
+        headers=auth_headers,
+    )
+    assert response.status_code == status.HTTP_200_OK
+    assert captured["field_name"] == "EncSig"
+    assert "pdf-secret" not in response.text
+    service = get_signing_service()
+    job_id = response.json()["job_id"]
+    try:
+        assert service.get_job(job_id) is not None
+    finally:
+        service.cleanup_job_files(job_id)
+        service._jobs.pop(job_id, None)

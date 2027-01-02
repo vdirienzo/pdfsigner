@@ -1509,3 +1509,162 @@ msgstr "ungültige PDF-Struktur"
 
 msgid "unsupported security handler"
 msgstr "nicht unterstützter Sicherheitshandler"
+
+msgid "Blocked: {reason}"
+msgstr "Blockiert: {reason}"
+
+msgid "Choose a field or skip each file that needs a choice."
+msgstr "Wählen Sie ein Feld oder überspringen Sie jede Datei, die eine Auswahl erfordert."
+
+msgid "Choose a field…"
+msgstr "Feld auswählen…"
+
+msgid "Choose an existing signature field or create a new signature field"
+msgstr "Wählen Sie ein vorhandenes Signaturfeld oder erstellen Sie ein neues Signaturfeld"
+
+msgid "Continue"
+msgstr "Weiter"
+
+msgid "Continue with signing"
+msgstr "Mit dem Signieren fortfahren"
+
+msgid "Could not build the signing plan"
+msgstr "Der Signierplan konnte nicht erstellt werden"
+
+msgid "Could not prepare signing options"
+msgstr "Die Signieroptionen konnten nicht vorbereitet werden"
+
+msgid "Exclude this file from batch signing."
+msgstr "Diese Datei vom Stapelsignieren ausschließen."
+
+msgid "Existing field"
+msgstr "Vorhandenes Feld"
+
+msgid "Field"
+msgstr "Feld"
+
+msgid "Field '{name}'"
+msgstr "Feld '{name}'"
+
+msgid "File"
+msgstr "Datei"
+
+msgid "Free space"
+msgstr "Freier Platz"
+
+msgid "Keep this file's target and placement when shared options change."
+msgstr "Ziel und Platzierung dieser Datei beibehalten, wenn sich gemeinsame Optionen ändern."
+
+msgid "Needs a choice"
+msgstr "Auswahl erforderlich"
+
+msgid "New signature field"
+msgstr "Neues Signaturfeld"
+
+msgid "Next to label"
+msgstr "Neben der Beschriftung"
+
+msgid "No placement"
+msgstr "Keine Platzierung"
+
+msgid "Output conflicts: none"
+msgstr "Ausgabekonflikte: keine"
+
+msgid "Output conflicts: {paths}"
+msgstr "Ausgabekonflikte: {paths}"
+
+msgid "Page {page} · field '{name}'"
+msgstr "Seite {page} · Feld '{name}'"
+
+msgid "Page {page} · {source}"
+msgstr "Seite {page} · {source}"
+
+msgid "Per-file signing plan"
+msgstr "Signierplan pro Datei"
+
+msgid "Pin this file's choices"
+msgstr "Auswahl dieser Datei fixieren"
+
+msgid "Placement"
+msgstr "Platzierung"
+
+msgid "Predicted output conflicts"
+msgstr "Vorhergesehene Ausgabekonflikte"
+
+msgid "Predicted output: {output}"
+msgstr "Vorhergesehene Ausgabe: {output}"
+
+msgid "Predicted outputs"
+msgstr "Vorhergesehene Ausgaben"
+
+msgid "Predicted outputs: none"
+msgstr "Vorhergesehene Ausgaben: keine"
+
+msgid "Predicted outputs: {outputs}"
+msgstr "Vorhergesehene Ausgaben: {outputs}"
+
+msgid "Ready"
+msgstr "Bereit"
+
+msgid "Review and adjust the signing target, placement and status for each file."
+msgstr "Prüfen und passen Sie Ziel, Platzierung und Status jeder Datei an."
+
+msgid "Reviewed placement"
+msgstr "Geprüfte Platzierung"
+
+msgid "Seed value constraints require explicit handling"
+msgstr "Seed-Wert-Einschränkungen erfordern eine explizite Behandlung"
+
+msgid "Signed {} of {} file(s); {} skipped"
+msgstr "{} von {} Datei(en) signiert; {} übersprungen"
+
+msgid "Signing aborted: resolve the blocked/ambiguous files or use --skip-blocked."
+msgstr "Signieren abgebrochen: Beheben Sie blockierte/mehrdeutige Dateien oder verwenden Sie --skip-blocked."
+
+msgid "Signing plan"
+msgstr "Signierplan"
+
+msgid "Signing plan:"
+msgstr "Signierplan:"
+
+msgid "Skip this file"
+msgstr "Diese Datei überspringen"
+
+msgid "Skipped {name}: {reason}"
+msgstr "Übersprungen {name}: {reason}"
+
+msgid "Skipped: {reason}"
+msgstr "Übersprungen: {reason}"
+
+msgid "Status"
+msgstr "Status"
+
+msgid "Target"
+msgstr "Ziel"
+
+msgid "Target for {file}"
+msgstr "Ziel für {file}"
+
+msgid "blocked"
+msgstr "blockiert"
+
+msgid "field '{name}'"
+msgstr "Feld '{name}'"
+
+msgid "invisible"
+msgstr "unsichtbar"
+
+msgid "needs choice"
+msgstr "Auswahl erforderlich"
+
+msgid "new signature field"
+msgstr "neues Signaturfeld"
+
+msgid "page {page}"
+msgstr "Seite {page}"
+
+msgid "skipped"
+msgstr "übersprungen"
+
+msgid "{} file(s) skipped"
+msgstr "{} Datei(en) übersprungen"

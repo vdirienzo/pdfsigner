@@ -527,6 +527,7 @@ class SignaturePreviewPanel(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         self._files: list[Path] = []
+        self._active_path: Path | None = None
         self._pdf_passwords: dict[Path, str] = normalize_pdf_passwords(pdf_passwords)
         self._template = ""
         self._page_spec = "last"
@@ -613,6 +614,13 @@ class SignaturePreviewPanel(QWidget):
         return list(self._files)
 
     @property
+    def active_path(self) -> Path | None:
+        """Selected file currently used for preview rendering, if any."""
+        if self._active_path in self._files:
+            return self._active_path
+        return self._files[0] if self._files else None
+
+    @property
     def pdf_passwords(self) -> dict[Path, str]:
         """Copy of the in-memory PDF passwords used for preview rendering."""
         return normalize_pdf_passwords(self._pdf_passwords)
@@ -673,12 +681,41 @@ class SignaturePreviewPanel(QWidget):
         self._pdf_passwords.update(normalize_pdf_passwords(mapping))
         self._generation += 1
         self._files = normalized
+        if self._active_path not in self._files:
+            self._active_path = self._files[0] if self._files else None
         self.page_index = None
         self.total_pages = 0
         if not self._files:
             self._refresh_timer.stop()
             self._set_empty_state()
             return
+        self._schedule_refresh()
+
+    def set_active_file(self, path: Path | None) -> None:
+        """Select which file in ``files`` backs the preview."""
+        candidate: Path | None
+        try:
+            candidate = Path(path) if path is not None else None
+        except (TypeError, ValueError):
+            candidate = None
+        if candidate is not None and candidate not in self._files:
+            matches = [
+                item
+                for item in self._files
+                if str(item) == str(candidate) or item.resolve() == candidate.resolve()
+            ]
+            candidate = matches[0] if matches else self._files[0] if self._files else None
+        if candidate is None and self._files:
+            candidate = self._files[0]
+        if candidate == self._active_path:
+            return
+        self._active_path = candidate
+        self._generation += 1
+        if not self._files:
+            self._set_empty_state()
+            return
+        self.page_index = None
+        self.total_pages = 0
         self._schedule_refresh()
 
     def set_preview(
@@ -780,7 +817,9 @@ class SignaturePreviewPanel(QWidget):
         if not self._files:
             return None
         width_mm, height_mm, preference, custom = self._resolve_overlay_options()
-        path = self._files[0]
+        path = self.active_path
+        if path is None:
+            return None
         password = self._pdf_passwords.get(normalize_pdf_path(path))
         field_replace = bool(getattr(self._appearance, "replace_field_appearance", False))
         qr_enabled = bool(getattr(self._appearance, "qr_enabled", False))
@@ -891,6 +930,7 @@ class SignaturePreviewPanel(QWidget):
     def _set_empty_state(self) -> None:
         self.page_index = None
         self.total_pages = 0
+        self._active_path = None
         self.last_template = ""
         self.last_visible = False
         self.last_image = None

@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import inspect
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,7 @@ from PySide6.QtWidgets import (
 
 from pdfsigner.config.settings import Settings, get_settings
 from pdfsigner.core.signer.appearance_defaults import appearance_from_settings
+from pdfsigner.core.signer.signing_plan import SigningDefaults, SigningPlan
 from pdfsigner.core.token.pin_cache import clear_global_cache, get_pin_cache
 from pdfsigner.core.validator.pades_expectation import predict_pades_level
 from pdfsigner.core.validator.pdf_validator import (
@@ -77,6 +79,8 @@ from pdfsigner.gui.signature_options import (
     SignatureOptionsResult,
     format_pades_expectation,
     pades_expectation_headline,
+    plan_defaults_from_settings,
+    plan_output_conflicts,
 )
 from pdfsigner.gui.widgets.cert_selector import CertificateSelectorWidget
 from pdfsigner.gui.widgets.file_list import FileListWidget
@@ -85,6 +89,7 @@ from pdfsigner.gui.widgets.ui_kit import Toast, apply_shadow, brand_pixmap
 from pdfsigner.gui.workers import (
     ListCertificatesWorker,
     PdfInspectWorker,
+    SigningPlanWorker,
     SignWorker,
     ValidateWorker,
     start_worker,
@@ -128,6 +133,10 @@ class MainWindow(QMainWindow):
         self._preflight_mode = "initial"
         self._pending_options: SignatureOptionsResult | None = None
         self._pdf_inspections: dict[Path, PdfInspection] = {}
+        self._plan_loading = False
+        self._plan_worker: SigningPlanWorker | None = None
+        self._plan_defaults: SigningDefaults | None = None
+        self._plan_owner_prompted: set[Path] = set()
 
         self._validation_active = False
         self._validation_user_initiated = False
@@ -626,6 +635,8 @@ class MainWindow(QMainWindow):
         self._clear_pdf_password_state()
         self._preflight_active = False
         self._preflight_worker = None
+        self._plan_loading = False
+        self._plan_worker = None
         self.file_list.clear()
         self._validation_cache.clear()
         self._scan_queue.clear()
@@ -966,6 +977,8 @@ class MainWindow(QMainWindow):
         self._preflight_mode = "initial"
         self._pending_options = None
         self._pdf_inspections.clear()
+        self._plan_owner_prompted.clear()
+        self._plan_defaults = None
 
     def _clear_pending_sign(self) -> None:
         self._pending_sign = None
@@ -989,7 +1002,7 @@ class MainWindow(QMainWindow):
     # -------------------------------------------------------------- sign
 
     def sign_files(self) -> None:
-        if self._signing_active or self._preflight_active:
+        if self._signing_active or self._preflight_active or self._plan_loading:
             return
         if self._cert_loading:
             self.statusBar().showMessage(_("Certificates are still loading…"), 3000)
@@ -1181,6 +1194,96 @@ class MainWindow(QMainWindow):
             self._clear_pending_sign()
             self._update_action_states()
             return
+        appearance = appearance_from_settings(self.settings)
+        initial_template = (
+            str(getattr(appearance, "template", "") or "") if appearance.visible else ""
+        )
+        defaults = plan_defaults_from_settings(
+            self.settings,
+            appearance=appearance,
+            template=initial_template,
+            metadata={
+                "reason": getattr(self.settings, "default_signature_reason", "") or "",
+                "location": getattr(self.settings, "default_signature_location", "") or "",
+                "contact_info": getattr(self.settings, "default_signature_contact", "") or "",
+            },
+        )
+        self._plan_defaults = defaults
+        self._plan_owner_prompted.clear()
+        self._start_signing_plan_worker(files, defaults)
+
+    def _start_signing_plan_worker(
+        self,
+        files: list[Path],
+        defaults: SigningDefaults,
+    ) -> None:
+        self._plan_loading = True
+        worker = SigningPlanWorker(
+            files,
+            dict(self._pdf_passwords),
+            defaults,
+        )
+        self._plan_worker = worker
+        worker.finished.connect(self._on_signing_plan_ready)
+        worker.failed.connect(self._on_signing_plan_failed)
+        self._update_action_states()
+        start_worker(worker, self, self._threads)
+
+    def _on_signing_plan_ready(self, plan: object) -> None:
+        self._plan_loading = False
+        self._plan_worker = None
+        if not isinstance(plan, SigningPlan):
+            self._on_signing_plan_failed(_("Could not build the signing plan"))
+            return
+        files = self.file_list.get_files()
+        if not files or self._signing_active:
+            self._clear_pending_sign()
+            self._update_action_states()
+            return
+        if not self.settings.dry_run and self._plan_defaults is not None:
+            for entry in plan.entries:
+                if entry.status != "blocked":
+                    continue
+                if not any(
+                    "permissions do not allow" in blocker and "owner password" in blocker
+                    for blocker in entry.blockers
+                ):
+                    continue
+                canonical = normalize_pdf_path(entry.input_path)
+                if canonical in self._plan_owner_prompted:
+                    continue
+                owner_password = self._prompt_pdf_password(
+                    entry.input_path,
+                    owner=True,
+                    had_password=canonical in self._pdf_passwords,
+                )
+                if owner_password is not None:
+                    self._pdf_passwords[canonical] = owner_password
+                    self._plan_owner_prompted.add(canonical)
+                    self._start_signing_plan_worker(files, self._plan_defaults)
+                    return
+        self._show_signature_options_dialog(plan)
+
+    def _on_signing_plan_failed(self, message: str) -> None:
+        self._plan_loading = False
+        self._plan_worker = None
+        self._clear_pending_sign()
+        self._update_action_states()
+        if self.settings.dry_run:
+            self.statusBar().showMessage(_("Could not prepare signing options"), 4000)
+            self.show_toast(_("Could not prepare signing options"), tone="error")
+            logger.warning(f"Signing plan failed: {message}")
+            return
+        self.statusBar().showMessage(_("Could not prepare signing options"), 4000)
+        self.show_toast(_("Could not prepare signing options"), tone="error")
+        self._show_error(_("Signing error"), message)
+
+    def _show_signature_options_dialog(self, plan: SigningPlan | None = None) -> None:
+        files = self.file_list.get_files()
+        if not files:
+            self._clear_pending_sign()
+            self._update_action_states()
+            return
 
         dialog = SignatureOptionsDialog(
             self,
@@ -1189,6 +1292,7 @@ class MainWindow(QMainWindow):
             settings=self.settings,
             pdf_passwords=dict(self._pdf_passwords),
             certificate=self.cert_selector.selected_certificate(),
+            plan=plan,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             self._clear_pending_sign()
@@ -1200,7 +1304,7 @@ class MainWindow(QMainWindow):
             self._update_action_states()
             return
 
-        if options.field_name is None and not self.settings.dry_run:
+        if options.plan is None and options.field_name is None and not self.settings.dry_run:
             needing_owner = self._files_requiring_new_field_owner()
             if needing_owner:
                 self._pending_options = options
@@ -1310,27 +1414,46 @@ class MainWindow(QMainWindow):
         if not all_files:
             self._clear_pending_sign()
             return
+        plan = options.plan
         preflight_failed: dict[Path, str] = {}
-        signable_files: list[Path] = []
-        for path in all_files:
-            canonical = normalize_pdf_path(path)
-            if canonical in self._preflight_failed:
-                preflight_failed[path] = self._preflight_failed[canonical]
-            else:
-                signable_files.append(path)
-        if not signable_files:
-            self._active_sign_files = list(all_files)
-            self._active_preflight_failed = dict(preflight_failed)
-            self._on_sign_finished(
-                SignOutcome(
-                    total=len(all_files),
-                    successful=0,
-                    failed=0,
-                    results=[],
-                    dry_run=bool(self.settings.dry_run),
+        if plan is not None:
+            plan_files = [Path(entry.input_path) for entry in plan.entries]
+            if not plan_files:
+                self._active_sign_files = list(all_files)
+                self._active_preflight_failed = {}
+                self._on_sign_finished(
+                    SignOutcome(
+                        total=len(all_files),
+                        successful=0,
+                        failed=0,
+                        results=[],
+                        dry_run=bool(self.settings.dry_run),
+                        skipped=0,
+                    )
                 )
-            )
-            return
+                return
+            signable_files = plan_files
+        else:
+            signable_files = []
+            for path in all_files:
+                canonical = normalize_pdf_path(path)
+                if canonical in self._preflight_failed:
+                    preflight_failed[path] = self._preflight_failed[canonical]
+                else:
+                    signable_files.append(path)
+            if not signable_files:
+                self._active_sign_files = list(all_files)
+                self._active_preflight_failed = dict(preflight_failed)
+                self._on_sign_finished(
+                    SignOutcome(
+                        total=len(all_files),
+                        successful=0,
+                        failed=0,
+                        results=[],
+                        dry_run=bool(self.settings.dry_run),
+                    )
+                )
+                return
         is_p12 = cert.source == "pkcs12"
         if resolved_overwrite is not None:
             overwrite = bool(resolved_overwrite)
@@ -1340,7 +1463,10 @@ class MainWindow(QMainWindow):
                 suffix = getattr(self.settings, "output_suffix", "_signed")
                 if not isinstance(suffix, str) or not suffix:
                     suffix = "_signed"
-                conflicts = find_output_conflicts(signable_files, suffix=suffix)
+                if plan is not None:
+                    conflicts = plan_output_conflicts(plan)
+                else:
+                    conflicts = find_output_conflicts(signable_files, suffix=suffix)
                 if conflicts:
                     # The signer takes a single batch-wide overwrite flag, so the
                     # dialog informs the user that its choice covers every conflict.
@@ -1351,6 +1477,15 @@ class MainWindow(QMainWindow):
                         self.show_toast(_("Signing cancelled"), tone="warning")
                         return
                     overwrite = choice is ConflictChoice.REPLACE
+        if plan is not None:
+            plan = replace(
+                plan,
+                defaults=replace(
+                    plan.defaults,
+                    overwrite=overwrite,
+                    cert_id=cert.pkcs11_id or plan.defaults.cert_id,
+                ),
+            )
         metadata = options.metadata
         request = SignRequest(
             files=signable_files,
@@ -1372,6 +1507,7 @@ class MainWindow(QMainWindow):
                 getattr(options.appearance, "replace_field_appearance", False)
             ),
             pdf_passwords=dict(self._pdf_passwords),
+            plan=plan,
         )
         self._signing_active = True
         self._active_sign_files = list(all_files)
@@ -1565,6 +1701,8 @@ class MainWindow(QMainWindow):
                 results=merged_results,
                 dry_run=outcome.dry_run,
                 cancelled=outcome.cancelled,
+                skipped=outcome.skipped,
+                skipped_files=list(outcome.skipped_files),
             )
         source = self._sign_source
         self._signing_active = False
@@ -1628,6 +1766,21 @@ class MainWindow(QMainWindow):
                     get_recent_files_store().add_file(result.output_path)
                 except Exception as exc:  # pragma: no cover
                     logger.debug(f"Could not update recent files: {exc}")
+        for skipped_path, skipped_reason in outcome.skipped_files:
+            matched = self._match_file_path(skipped_path)
+            if matched is not None:
+                self.file_list.update_file_status(
+                    matched,
+                    "warning",
+                    _("Skipped: {reason}").format(reason=skipped_reason),
+                )
+            self._append_unique_warning(
+                warnings,
+                _("Skipped {name}: {reason}").format(
+                    name=Path(skipped_path).name,
+                    reason=skipped_reason,
+                ),
+            )
         if outcome.cancelled:
             for path in files:
                 if path not in result_paths:
@@ -1655,6 +1808,20 @@ class MainWindow(QMainWindow):
                 message,
                 folder=folder,
                 status="failed",
+                warnings=warnings,
+            )
+        elif outcome.skipped:
+            message = _("Signed {} of {} file(s); {} skipped").format(
+                outcome.successful,
+                outcome.total,
+                outcome.skipped,
+            )
+            toast_tone = "warning"
+            self.job_panel.finish(
+                "warning",
+                message,
+                folder=folder,
+                status="warning",
                 warnings=warnings,
             )
         elif successful_results and all(
@@ -2164,8 +2331,7 @@ class MainWindow(QMainWindow):
         except (TypeError, ValueError):
             parameters = {}
         accepts_password = "password" in parameters or any(
-            parameter.kind == inspect.Parameter.VAR_KEYWORD
-            for parameter in parameters.values()
+            parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
         )
         if accepts_password:
             return ValidationDialog(self, result=result, password=password)
@@ -2180,9 +2346,7 @@ class MainWindow(QMainWindow):
         dialog = self._create_validation_dialog(result, password)
         trust_signal = getattr(dialog, "trust_updated", None)
         if trust_signal is not None and hasattr(trust_signal, "connect"):
-            trust_signal.connect(
-                lambda _cert, path=result.file_path: self._on_trust_updated(path)
-            )
+            trust_signal.connect(lambda _cert, path=result.file_path: self._on_trust_updated(path))
         self._validation_dialog = dialog
         self._validation_dialog_path = result.file_path
         try:

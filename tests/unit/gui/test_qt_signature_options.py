@@ -1609,38 +1609,30 @@ class TestSignatureOptionsDialogFields:
         finally:
             dialog.deleteLater()
 
-    def test_batch_field_combo_uses_common_fields(self, qapp, tmp_path, monkeypatch):
-        first = tmp_path / "one.pdf"
-        second = tmp_path / "two.pdf"
-        first.write_bytes(b"%PDF-1.4")
-        second.write_bytes(b"%PDF-1.4")
-
-        def fake_list(path, password=None):
-            if Path(path).name == "one.pdf":
-                return [
-                    SignatureFieldInfo(name="Shared", page_index=0, rect=(0, 0, 10, 10)),
-                    SignatureFieldInfo(name="OnlyOne", page_index=0, rect=(0, 0, 10, 10)),
-                ]
-            return [
-                SignatureFieldInfo(
-                    name="Shared",
-                    page_index=1,
-                    rect=(5, 5, 20, 20),
-                    rejection_reason="Field is already signed",
-                ),
-                SignatureFieldInfo(name="OnlyTwo", page_index=1, rect=(0, 0, 10, 10)),
-            ]
-
-        monkeypatch.setattr(dialog_mod, "list_signature_fields", fake_list)
+    def test_batch_field_combo_uses_per_file_fields_not_intersection(self, qapp, tmp_path):
+        first = create_pdf_with_fields(
+            tmp_path / "one.pdf",
+            [
+                {"name": "Shared", "page": 0, "rect": (0, 0, 10, 10)},
+                {"name": "OnlyOne", "page": 0, "rect": (20, 20, 30, 30)},
+            ],
+        )
+        second = create_pdf_with_fields(
+            tmp_path / "two.pdf",
+            [
+                {"name": "Shared", "page": 0, "rect": (5, 5, 20, 20)},
+                {"name": "OnlyTwo", "page": 0, "rect": (0, 0, 10, 10)},
+            ],
+        )
         dialog = self._make_dialog(preview_files=[first, second])
         try:
-            assert dialog.field_combo.count() == 2
-            assert dialog.field_combo.findData("Shared") == 1
-            assert dialog.field_combo.findData("OnlyOne") == -1
+            assert dialog.plan_table.rowCount() == 2
+            assert dialog.field_combo.findData("Shared") > 0
+            assert dialog.field_combo.findData("OnlyOne") > 0
             assert dialog.field_combo.findData("OnlyTwo") == -1
-            assert "already signed" in dialog.field_combo.itemText(1)
-            assert "two.pdf" in dialog.field_combo.itemText(1)
-            assert dialog.field_combo.model().item(1).isEnabled() is False
+            dialog.plan_table.selectRow(1)
+            assert dialog.field_combo.findData("OnlyTwo") > 0
+            assert dialog.field_combo.findData("OnlyOne") == -1
         finally:
             dialog.deleteLater()
 

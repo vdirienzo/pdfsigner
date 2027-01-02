@@ -1508,3 +1508,162 @@ msgstr "invalid PDF structure"
 
 msgid "unsupported security handler"
 msgstr "unsupported security handler"
+
+msgid "Blocked: {reason}"
+msgstr "Blocked: {reason}"
+
+msgid "Choose a field or skip each file that needs a choice."
+msgstr "Choose a field or skip each file that needs a choice."
+
+msgid "Choose a field…"
+msgstr "Choose a field…"
+
+msgid "Choose an existing signature field or create a new signature field"
+msgstr "Choose an existing signature field or create a new signature field"
+
+msgid "Continue"
+msgstr "Continue"
+
+msgid "Continue with signing"
+msgstr "Continue with signing"
+
+msgid "Could not build the signing plan"
+msgstr "Could not build the signing plan"
+
+msgid "Could not prepare signing options"
+msgstr "Could not prepare signing options"
+
+msgid "Exclude this file from batch signing."
+msgstr "Exclude this file from batch signing."
+
+msgid "Existing field"
+msgstr "Existing field"
+
+msgid "Field"
+msgstr "Field"
+
+msgid "Field '{name}'"
+msgstr "Field '{name}'"
+
+msgid "File"
+msgstr "File"
+
+msgid "Free space"
+msgstr "Free space"
+
+msgid "Keep this file's target and placement when shared options change."
+msgstr "Keep this file's target and placement when shared options change."
+
+msgid "Needs a choice"
+msgstr "Needs a choice"
+
+msgid "New signature field"
+msgstr "New signature field"
+
+msgid "Next to label"
+msgstr "Next to label"
+
+msgid "No placement"
+msgstr "No placement"
+
+msgid "Output conflicts: none"
+msgstr "Output conflicts: none"
+
+msgid "Output conflicts: {paths}"
+msgstr "Output conflicts: {paths}"
+
+msgid "Page {page} · field '{name}'"
+msgstr "Page {page} · field '{name}'"
+
+msgid "Page {page} · {source}"
+msgstr "Page {page} · {source}"
+
+msgid "Per-file signing plan"
+msgstr "Per-file signing plan"
+
+msgid "Pin this file's choices"
+msgstr "Pin this file's choices"
+
+msgid "Placement"
+msgstr "Placement"
+
+msgid "Predicted output conflicts"
+msgstr "Predicted output conflicts"
+
+msgid "Predicted output: {output}"
+msgstr "Predicted output: {output}"
+
+msgid "Predicted outputs"
+msgstr "Predicted outputs"
+
+msgid "Predicted outputs: none"
+msgstr "Predicted outputs: none"
+
+msgid "Predicted outputs: {outputs}"
+msgstr "Predicted outputs: {outputs}"
+
+msgid "Ready"
+msgstr "Ready"
+
+msgid "Review and adjust the signing target, placement and status for each file."
+msgstr "Review and adjust the signing target, placement and status for each file."
+
+msgid "Reviewed placement"
+msgstr "Reviewed placement"
+
+msgid "Seed value constraints require explicit handling"
+msgstr "Seed value constraints require explicit handling"
+
+msgid "Signed {} of {} file(s); {} skipped"
+msgstr "Signed {} of {} file(s); {} skipped"
+
+msgid "Signing aborted: resolve the blocked/ambiguous files or use --skip-blocked."
+msgstr "Signing aborted: resolve the blocked/ambiguous files or use --skip-blocked."
+
+msgid "Signing plan"
+msgstr "Signing plan"
+
+msgid "Signing plan:"
+msgstr "Signing plan:"
+
+msgid "Skip this file"
+msgstr "Skip this file"
+
+msgid "Skipped {name}: {reason}"
+msgstr "Skipped {name}: {reason}"
+
+msgid "Skipped: {reason}"
+msgstr "Skipped: {reason}"
+
+msgid "Status"
+msgstr "Status"
+
+msgid "Target"
+msgstr "Target"
+
+msgid "Target for {file}"
+msgstr "Target for {file}"
+
+msgid "blocked"
+msgstr "blocked"
+
+msgid "field '{name}'"
+msgstr "field '{name}'"
+
+msgid "invisible"
+msgstr "invisible"
+
+msgid "needs choice"
+msgstr "needs choice"
+
+msgid "new signature field"
+msgstr "new signature field"
+
+msgid "page {page}"
+msgstr "page {page}"
+
+msgid "skipped"
+msgstr "skipped"
+
+msgid "{} file(s) skipped"
+msgstr "{} file(s) skipped"

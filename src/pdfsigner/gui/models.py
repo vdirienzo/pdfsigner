@@ -6,9 +6,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pdfsigner.core.signer.pdf_signer import SignatureAppearance
+
+if TYPE_CHECKING:
+    from pdfsigner.core.signer.signing_plan import SigningPlan
 
 
 class PdfPasswordMap(dict):
@@ -133,6 +136,7 @@ class SignRequest:
     field_name: str | None = None
     pdf_passwords: dict[Path, str] = field(default_factory=dict, repr=False)
     replace_field_appearance: bool = False
+    plan: SigningPlan | None = None
 
     def __post_init__(self) -> None:
         self.pdf_passwords = normalize_pdf_passwords(self.pdf_passwords)
@@ -153,6 +157,7 @@ class SignFileResult:
     verification_message: str | None = None
     trusted: bool | None = None
     verification_skipped_reason: str | None = None
+    field_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -165,11 +170,18 @@ class SignOutcome:
     results: list[SignFileResult] = field(default_factory=list)
     dry_run: bool = False
     cancelled: bool = False
+    skipped: int = 0
+    skipped_files: list[tuple[Path, str]] = field(default_factory=list)
 
     @property
     def all_successful(self) -> bool:
         """True when every file was signed and the batch was not cancelled."""
-        return self.failed == 0 and self.successful == self.total and not self.cancelled
+        return (
+            self.failed == 0
+            and self.skipped == 0
+            and self.successful == self.total
+            and not self.cancelled
+        )
 
     @property
     def failed_files(self) -> list[SignFileResult]:

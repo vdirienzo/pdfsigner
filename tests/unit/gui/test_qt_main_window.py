@@ -2323,3 +2323,229 @@ class TestMainWindowSignatureFieldOptions:
         )
         assert dialog_kwargs["pdf_passwords"] == {pdf.resolve(): "pdf-secret"}
         assert window._pdf_passwords == {}
+
+
+class TestMainWindowBatchSigningPlan:
+    def test_plan_built_in_worker_drives_dialog_and_sign_request(
+        self, make_window, gui_env, tmp_path, monkeypatch
+    ):
+        _settings, _store, qapp = gui_env
+        window = make_window()
+        first = _make_pdf(tmp_path / "first.pdf")
+        second = _make_pdf(tmp_path / "second.pdf")
+        window.add_files([str(first), str(second)])
+        dialog_kwargs: dict[str, object] = {}
+        captured: dict[str, object] = {}
+
+        class FakeOptionsDialog:
+            def __init__(self, *args, **kwargs):
+                dialog_kwargs.update(kwargs)
+
+            def exec(self):
+                return QDialog.DialogCode.Accepted
+
+            def get_result(self):
+                plan = dialog_kwargs.get("plan")
+                return SignatureOptionsResult(
+                    appearance=SignatureAppearance(visible=False),
+                    template="",
+                    metadata={"reason": "", "location": "", "contact_info": ""},
+                    plan=plan,
+                )
+
+        def fake_sign(request, *, progress_callback=None, cancel_event=None):
+            import copy
+
+            from pdfsigner.gui.models import SignFileResult, SignOutcome
+
+            snapshot = copy.copy(request)
+            snapshot.pdf_passwords = dict(request.pdf_passwords)
+            captured["request"] = snapshot
+            results = []
+            for path in request.files:
+                output = path.with_name(f"{path.stem}_signed.pdf")
+                output.write_bytes(b"%PDF-1.4 signed")
+                results.append(
+                    SignFileResult(
+                        success=True,
+                        input_path=path,
+                        output_path=output,
+                        verified=True,
+                        trusted=True,
+                        pades_level="B-B",
+                    )
+                )
+            return SignOutcome(
+                total=len(results),
+                successful=len(results),
+                failed=0,
+                results=results,
+                dry_run=True,
+            )
+
+        monkeypatch.setattr("pdfsigner.gui.main_window.SignatureOptionsDialog", FakeOptionsDialog)
+        monkeypatch.setattr("pdfsigner.gui.workers.sign_files", fake_sign)
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", lambda *a, **k: "1234")
+        window.sign_files()
+        assert _wait_until(
+            qapp,
+            lambda: "request" in captured
+            and not window._signing_active
+            and not window._preflight_active
+            and not window._plan_loading
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=8.0,
+        )
+        plan = dialog_kwargs["plan"]
+        assert plan is not None
+        assert len(plan.entries) == 2
+        assert [entry.status for entry in plan.entries] == ["ready", "ready"]
+        assert "pdf-secret" not in repr(plan)
+        request = captured["request"]
+        assert request.plan is not None
+        assert [entry.input_path for entry in request.plan.entries] == [first, second]
+        assert window.file_list.get_status(first) == "signed"
+        assert window.file_list.get_status(first.with_name("first_signed.pdf")) == "signed"
+        assert first.with_name("first_signed.pdf") in window._validation_cache
+        assert window.job_panel.status == "done"
+
+    def test_encrypted_preflight_password_is_used_for_plan_without_prompting_again(
+        self, make_window, gui_env, tmp_path, monkeypatch
+    ):
+        from tests.fixtures.form_pdf import create_pdf_with_fields
+
+        _settings, _store, qapp = gui_env
+        window = make_window()
+        _settings.dry_run = False
+        pdf = create_pdf_with_fields(
+            tmp_path / "encrypted_fields.pdf",
+            [{"name": "EncryptedSig", "page": 0, "rect": (50, 50, 200, 100)}],
+            user_password="pdf-secret",  # noqa: S106
+            owner_password="owner-secret",  # noqa: S106
+        )
+        window.add_files([str(pdf)])
+        dialog_kwargs: dict[str, object] = {}
+        prompts: list[str] = []
+
+        def fake_ask_password(parent, *, title, message, placeholder="", error=None):
+            prompts.append(title)
+            return "pdf-secret"
+
+        monkeypatch.setattr(PasswordDialog, "ask_password", staticmethod(fake_ask_password))
+
+        class FakeOptionsDialog:
+            def __init__(self, *args, **kwargs):
+                dialog_kwargs.update(kwargs)
+
+            def exec(self):
+                return QDialog.DialogCode.Rejected
+
+            def get_result(self):
+                return None
+
+        monkeypatch.setattr("pdfsigner.gui.main_window.SignatureOptionsDialog", FakeOptionsDialog)
+        window.sign_files()
+        assert _wait_until(
+            qapp,
+            lambda: dialog_kwargs
+            and not window._preflight_active
+            and not window._plan_loading
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=8.0,
+        )
+        assert prompts == ["PDF Password Required"]
+        plan = dialog_kwargs["plan"]
+        assert plan.entries[0].status == "ready"
+        assert plan.entries[0].target == "field"
+        assert plan.entries[0].field_name == "EncryptedSig"
+        assert "pdf-secret" not in repr(plan)
+        assert window._pdf_passwords == {}
+
+    def test_plan_output_conflicts_use_batch_wide_conflict_dialog(
+        self, make_window, gui_env, tmp_path, monkeypatch
+    ):
+        from pdfsigner.core.signer.signing_plan import build_signing_plan
+        from pdfsigner.gui.signature_options import plan_defaults_from_settings
+
+        _settings, _store, qapp = gui_env
+        window = make_window()
+        pdf = _make_pdf(tmp_path / "plan-conflict.pdf")
+        existing = tmp_path / "plan-conflict_signed.pdf"
+        existing.write_bytes(b"old signed output")
+        window.add_files([str(pdf)])
+        appearance = SignatureAppearance(visible=False)
+        defaults = plan_defaults_from_settings(
+            window.settings,
+            appearance=appearance,
+            template="",
+            metadata={},
+            overwrite=False,
+        )
+        plan = build_signing_plan([pdf], {}, defaults)
+        options = SignatureOptionsResult(
+            appearance=appearance,
+            template="",
+            metadata={"reason": "", "location": "", "contact_info": ""},
+            plan=plan,
+        )
+        cert = _fake_certificates()[0]
+        asked: list[list[Path]] = []
+
+        def fake_ask(parent, paths):
+            asked.append(list(paths))
+            return ConflictChoice.CANCEL, False
+
+        monkeypatch.setattr("pdfsigner.gui.main_window.ConflictDialog.ask", fake_ask)
+        sign_calls: list[object] = []
+        monkeypatch.setattr(
+            "pdfsigner.gui.workers.sign_files",
+            lambda *args, **kwargs: sign_calls.append(args),
+        )
+        window._start_signing(options, cert, "1234")
+
+        assert asked == [[existing]]
+        assert sign_calls == []
+        assert window._signing_active is False
+        assert existing.read_bytes() == b"old signed output"
+        assert "Signing cancelled" in window.statusBar().currentMessage()
+
+    def test_skipped_plan_rows_are_reported_as_warnings_not_failures(
+        self, make_window, gui_env, tmp_path
+    ):
+        from pdfsigner.gui.models import SignFileResult, SignOutcome
+
+        _settings, _store, qapp = gui_env
+        window = make_window()
+        signed_pdf = _make_pdf(tmp_path / "ready.pdf")
+        skipped_pdf = _make_pdf(tmp_path / "skipped.pdf")
+        window.add_files([str(signed_pdf), str(skipped_pdf)])
+        output = tmp_path / "ready_signed.pdf"
+        output.write_bytes(b"%PDF-1.4 signed")
+        window._active_sign_files = [signed_pdf, skipped_pdf]
+        window._active_preflight_failed = {}
+        window._on_sign_finished(
+            SignOutcome(
+                total=2,
+                successful=1,
+                failed=0,
+                skipped=1,
+                skipped_files=[(skipped_pdf, "File not found")],
+                results=[
+                    SignFileResult(
+                        success=True,
+                        input_path=signed_pdf,
+                        output_path=output,
+                        verified=True,
+                        trusted=True,
+                        pades_level="B-B",
+                    )
+                ],
+                dry_run=True,
+            )
+        )
+        assert window.file_list.get_status(skipped_pdf) == "warning"
+        assert "Skipped" in window.file_list.get_message(skipped_pdf)
+        assert window.job_panel.status == "warning"
+        assert "1 skipped" in window.job_panel.message_label.text()
+        assert "File not found" in window.job_panel.warnings_label.toolTip()
+        assert window.toast.property("tone") == "warning"

@@ -28,6 +28,12 @@ from pdfsigner.core.signer.batch_manager import BatchManager
 from pdfsigner.core.signer.lta_handler import LTAHandler
 from pdfsigner.core.signer.output_paths import resolve_output_path
 from pdfsigner.core.signer.pdf_signer import SignatureAppearance
+from pdfsigner.core.signer.signing_plan import (
+    SigningDefaults,
+    SigningPlan,
+    SigningPlanOverride,
+    build_signing_plan,
+)
 from pdfsigner.core.token.cert_selector import CertificateSelector
 from pdfsigner.core.token.nss_handler import NSSHandler
 from pdfsigner.core.validator.pdf_validator import PDFValidator, ValidationResult
@@ -426,6 +432,7 @@ def _normalize_results(raw_results: list[Any]) -> list[SignFileResult]:
                 verification_message=verification_message,
                 trusted=trusted,
                 verification_skipped_reason=verification_skipped_reason,
+                field_name=getattr(raw, "field_name", None),
             )
         )
     return results
@@ -472,6 +479,29 @@ def inspect_pdfs(
             inspect_pdf(path, normalized.get(key), create_new_field=create_new_field)
         )
     return inspections
+
+
+def build_signing_plan_for_files(
+    files: list[Path],
+    passwords: Mapping[Path, str] | None,
+    defaults: SigningDefaults,
+    overrides: Mapping[Path, SigningPlanOverride] | None = None,
+) -> SigningPlan:
+    """Build a per-file signing plan off the GUI thread (worker-only).
+
+    Blocking PDF inspection happens here; temporary password copies are
+    discarded in ``finally`` and never stored in the returned plan.
+    """
+    normalized = normalize_pdf_passwords(passwords)
+    try:
+        return build_signing_plan(
+            [Path(path) for path in files],
+            normalized,
+            defaults,
+            overrides,
+        )
+    finally:
+        normalized.clear()
 
 
 def _effective_appearance(request: SignRequest) -> SignatureAppearance | None:
@@ -524,8 +554,11 @@ def sign_files(
 
     Blocking: always call from a worker thread.
     """
+    plan = request.plan
     try:
         files = [Path(path) for path in request.files]
+        if plan is not None and not files:
+            files = [Path(entry.input_path) for entry in plan.entries]
         if not files:
             return SignOutcome(total=0, successful=0, failed=0, dry_run=request.dry_run)
 
@@ -547,6 +580,18 @@ def sign_files(
         cancelled = False
         result: Any = None
 
+        def _run_batch(batch_manager: Any) -> Any:
+            if plan is not None:
+                return batch_manager.sign_plan(
+                    plan,
+                    normalize_pdf_passwords(request.pdf_passwords),
+                    _on_progress,
+                    overwrite=request.overwrite,
+                )
+            return batch_manager.sign_batch(
+                **_sign_batch_kwargs(request, files, _on_progress),
+            )
+
         if dry_run:
             delay = request.simulation_delay
             if delay is None:
@@ -554,20 +599,28 @@ def sign_files(
             mock_manager = MockBatchManager(delay=delay)
             active_manager[0] = mock_manager
             try:
-                result = mock_manager.sign_batch(
-                    files=files,
-                    pin=request.pin,
-                    appearance=_effective_appearance(request),
-                    cert_id=request.cert_id,
-                    progress_callback=_on_progress,
-                    template_override=request.template,
-                    reason=request.reason,
-                    location=request.location,
-                    contact_info=request.contact_info,
-                    field_name=request.field_name,
-                    passwords=normalize_pdf_passwords(request.pdf_passwords),
-                    overwrite=request.overwrite,
-                )
+                if plan is not None:
+                    result = mock_manager.sign_plan(
+                        plan,
+                        None,
+                        _on_progress,
+                        overwrite=request.overwrite,
+                    )
+                else:
+                    result = mock_manager.sign_batch(
+                        files=files,
+                        pin=request.pin,
+                        appearance=_effective_appearance(request),
+                        cert_id=request.cert_id,
+                        progress_callback=_on_progress,
+                        template_override=request.template,
+                        reason=request.reason,
+                        location=request.location,
+                        contact_info=request.contact_info,
+                        field_name=request.field_name,
+                        passwords=normalize_pdf_passwords(request.pdf_passwords),
+                        overwrite=request.overwrite,
+                    )
             except SigningCancelledError:
                 cancelled = True
         else:
@@ -581,9 +634,7 @@ def sign_files(
                 signer = create_pkcs12_signer(Path(request.p12_path), request.p12_password)
                 batch_manager = BatchManager(signer=signer, lta_handler=lta_handler)
                 active_manager[0] = batch_manager
-                result = batch_manager.sign_batch(
-                    **_sign_batch_kwargs(request, files, _on_progress),
-                )
+                result = _run_batch(batch_manager)
             else:
                 if not request.pin:
                     raise TokenAuthenticationError("A PIN is required to sign PDFs.")
@@ -597,9 +648,7 @@ def sign_files(
                     handler.authenticate(request.pin)
                     batch_manager = BatchManager(handler, lta_handler=lta_handler)
                     active_manager[0] = batch_manager
-                    result = batch_manager.sign_batch(
-                        **_sign_batch_kwargs(request, files, _on_progress),
-                    )
+                    result = _run_batch(batch_manager)
                 finally:
                     try:
                         handler.close()
@@ -628,22 +677,32 @@ def sign_files(
         )
         or 0
     )
+    skipped = int(getattr(result, "skipped", 0) or 0)
+    raw_skipped_files = getattr(result, "skipped_files", None)
+    skipped_files: list[tuple[Path, str]] = []
+    if isinstance(raw_skipped_files, (list, tuple)):
+        for item in raw_skipped_files:
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                skipped_files.append((Path(item[0]), str(item[1])))
+    total_count = len(plan.entries) if plan is not None else len(files)
     # A cancel requested after every file was processed is not a cancelled batch.
     cancelled = bool(
         cancel_event is not None
         and cancel_event.is_set()
-        and (result is None or len(normalized_results) < len(files))
+        and (result is None or len(normalized_results) + skipped < total_count)
     )
     if result is None and cancelled:
         successful = 0
         failed = 0
     return SignOutcome(
-        total=len(files),
+        total=total_count,
         successful=successful,
         failed=failed,
         results=normalized_results,
         dry_run=dry_run,
         cancelled=cancelled,
+        skipped=skipped,
+        skipped_files=skipped_files,
     )
 
 

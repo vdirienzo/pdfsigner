@@ -142,7 +142,16 @@ def main() -> int:
     sign_parser.add_argument(
         "--field",
         metavar="NAME",
-        help="Sign an existing signature field by name instead of creating a new field",
+        help=(
+            "Sign an existing signature field by name instead of creating a new field, "
+            "or 'auto' to resolve per file"
+        ),
+    )
+    sign_parser.add_argument(
+        "--skip-blocked",
+        action="store_true",
+        default=False,
+        help=argparse.SUPPRESS,
     )
     sign_parser.add_argument("--yes", "-y", action="store_true", help="Skip confirmation prompts")
 
