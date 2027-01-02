@@ -543,11 +543,19 @@ def test_render_stamp_image_raw_qr_content_and_cleans_stamp_temp_file(tmp_path: 
         show_date=False,
     )
 
+    from pdfsigner.core.stamp.qr_payload import encode_qr_payload
+
+    payload = encode_qr_payload(
+        field_name="Signature1",
+        cert_der=b"test-cert",
+        prefix=b"prefix",
+    )
     image = stamp_builder.render_stamp_image(
         appearance,
         input_path=_create_two_page_pdf(tmp_path / "qr_pages.pdf"),
         signer_name="Test Signer",
         organization="Test Org",
+        qr_payload=payload,
     )
 
     assert image is not None

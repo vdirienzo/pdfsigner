@@ -57,7 +57,9 @@ from pdfsigner.core.signer.stamp_builder import (
     build_stamp_style,
     render_stamp_image,
 )
+from pdfsigner.core.stamp.qr_payload import build_prefix_payload_from_file
 from pdfsigner.exceptions import PDFCorruptedError, SigningError
+from pdfsigner.i18n import _
 
 if TYPE_CHECKING:
     from pdfsigner.core.signer.pdf_signer import SignatureAppearance
@@ -83,6 +85,79 @@ def preprocess_pdf_with_stamps(
         "authenticated writer (including encrypted PDFs); PyMuPDF rewrite "
         "preprocessing was removed"
     )
+
+
+def _signer_certificate_der(signer: Any) -> bytes | None:
+    """Return DER bytes for the signer certificate when available."""
+    cert = getattr(signer, "signing_cert", None)
+    if cert is None:
+        return None
+    try:
+        der = _certificate_der(cert)
+    except Exception as exc:
+        logger.debug(f"Could not extract signer certificate for QR payload: {exc}")
+        return None
+    if isinstance(der, (bytes, bytearray)) and der:
+        return bytes(der)
+    return None
+
+
+def _qr_requested_for_signing(
+    appearance: "SignatureAppearance",
+    template_override: str | None,
+) -> bool:
+    if not getattr(appearance, "visible", False):
+        return False
+    if getattr(appearance, "qr_enabled", False):
+        return True
+    template_name = (
+        template_override if template_override is not None else getattr(appearance, "template", "")
+    )
+    if not isinstance(template_name, str) or not template_name:
+        return False
+    try:
+        from pdfsigner.core.signature import load_template
+
+        template = load_template(template_name)
+    except Exception:
+        return False
+    return template is not None and any(
+        getattr(layer, "type", None) == "qr" for layer in (getattr(template, "layers", []) or [])
+    )
+
+
+def _append_qr_warning(warnings: list[str] | None, message: str) -> None:
+    if warnings is not None and message not in warnings:
+        warnings.append(message)
+
+
+def _build_qr_payload(
+    pdf_path: Path,
+    field_name: str | None,
+    signer: Any,
+    *,
+    warnings: list[str] | None = None,
+    warn_if_missing: bool = False,
+) -> str | None:
+    """Build the single prefix QR payload for a signing operation."""
+    if not field_name:
+        return None
+    cert_der = _signer_certificate_der(signer)
+    if cert_der is None:
+        logger.warning("Signer certificate unavailable; QR payload not generated")
+        if warn_if_missing:
+            _append_qr_warning(
+                warnings,
+                _("QR code omitted: signer certificate could not be extracted"),
+            )
+        return None
+    try:
+        return build_prefix_payload_from_file(field_name, cert_der, pdf_path)
+    except Exception as exc:
+        logger.warning(f"Could not generate QR payload: {exc}")
+        if warn_if_missing:
+            _append_qr_warning(warnings, _("QR code omitted: {}").format(exc))
+        return None
 
 
 def _get_target_page_rotation(
@@ -149,15 +224,26 @@ def _normalize_seed_spec_digests(sv_spec):
 
 
 class SigningExecutionResult(str):
-    """Resolved signed field name carrying incremental visual-stamp count."""
+    """Resolved signed field name with stamp count, QR payload and warnings."""
 
     field_name: str
     visual_stamp_count: int
+    qr_payload: str | None
+    warnings: list[str]
 
-    def __new__(cls, field_name: str, visual_stamp_count: int = 0):
+    def __new__(
+        cls,
+        field_name: str,
+        visual_stamp_count: int = 0,
+        *,
+        qr_payload: str | None = None,
+        warnings: list[str] | None = None,
+    ):
         instance = super().__new__(cls, field_name)
         instance.field_name = field_name
         instance.visual_stamp_count = int(visual_stamp_count)
+        instance.qr_payload = qr_payload
+        instance.warnings = list(warnings or [])
         return instance
 
 
@@ -402,6 +488,8 @@ def _apply_incremental_visual_stamps(
     template_override: str | None,
     *,
     excluded_pages: set[int] | None = None,
+    qr_payload: str | None = None,
+    warnings: list[str] | None = None,
 ) -> int:
     """Render visual copies once and apply them incrementally to the writer."""
     if not visual_stamps or not getattr(appearance, "visible", False):
@@ -413,6 +501,8 @@ def _apply_incremental_visual_stamps(
         signer_name=signer_name,
         organization=organization,
         template_override=template_override,
+        qr_payload=qr_payload,
+        warnings=warnings,
     )
     if image is None:
         logger.warning(
@@ -586,7 +676,7 @@ def execute_signing(
                 rect is not None and abs(rect[2] - rect[0]) > 0 and abs(rect[3] - rect[1]) > 0
             )
             replace_appearance = bool(getattr(appearance, "replace_field_appearance", False))
-            if replace_appearance and widget_visible:
+            if replace_appearance and widget_visible and rect is not None:
                 import copy
 
                 style_appearance = copy.copy(appearance)
@@ -595,6 +685,14 @@ def execute_signing(
                 height_pt = abs(rect[3] - rect[1])
                 style_appearance.width_mm = width_pt * 25.4 / 72.0
                 style_appearance.height_mm = height_pt * 25.4 / 72.0
+                existing_stamp_warnings: list[str] = []
+                qr_payload = _build_qr_payload(
+                    pdf_to_sign,
+                    field_name,
+                    signer,
+                    warnings=existing_stamp_warnings,
+                    warn_if_missing=_qr_requested_for_signing(appearance, template_override),
+                )
                 stamp_style = build_stamp_style(
                     style_appearance,
                     input_path=input_path,
@@ -603,6 +701,8 @@ def execute_signing(
                     template_override=template_override,
                     page_rotation=page_rotation,
                     stretch_to_rect=True,
+                    qr_payload=qr_payload,
+                    warnings=existing_stamp_warnings,
                 )
                 pdf_signer = _ExistingFieldPdfSigner(
                     sig_metadata,
@@ -624,7 +724,12 @@ def execute_signing(
                         existing_fields_only=True,
                         output=out,
                     )
-                return field_name
+                return SigningExecutionResult(
+                    field_name,
+                    0,
+                    qr_payload=qr_payload,
+                    warnings=existing_stamp_warnings,
+                )
 
             # Preserve an existing /AP (or leave an invisible field without
             # one): embed the CMS without touching the widget appearance.
@@ -663,6 +768,19 @@ def execute_signing(
         else:
             sig_field_name = next_field_name
 
+        stamp_warnings: list[str] = []
+        qr_payload = (
+            _build_qr_payload(
+                pdf_to_sign,
+                sig_field_name,
+                signer,
+                warnings=stamp_warnings,
+                warn_if_missing=_qr_requested_for_signing(appearance, template_override),
+            )
+            if getattr(appearance, "visible", False)
+            else None
+        )
+
         raw_visual_stamps = getattr(field_result, "visual_stamps", None)
         visual_stamps = (
             list(raw_visual_stamps) if isinstance(raw_visual_stamps, (list, tuple)) else []
@@ -683,6 +801,8 @@ def execute_signing(
                 organization,
                 template_override,
                 excluded_pages=excluded_pages,
+                qr_payload=qr_payload,
+                warnings=stamp_warnings,
             )
 
         stamp_style = build_stamp_style(
@@ -692,6 +812,8 @@ def execute_signing(
             organization=organization,
             template_override=template_override,
             page_rotation=page_rotation,
+            qr_payload=qr_payload,
+            warnings=stamp_warnings,
         )
 
         sig_metadata = signers.PdfSignatureMetadata(
@@ -712,7 +834,12 @@ def execute_signing(
 
         with open(output_path, "wb") as out:
             pdf_signer.sign_pdf(writer, output=out)
-        return SigningExecutionResult(sig_field_name, applied_visual_stamps)
+        return SigningExecutionResult(
+            sig_field_name,
+            applied_visual_stamps,
+            qr_payload=qr_payload,
+            warnings=stamp_warnings,
+        )
 
 
 def _certificate_der(cert_ref) -> bytes:

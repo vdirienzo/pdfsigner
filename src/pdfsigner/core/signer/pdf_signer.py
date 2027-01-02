@@ -785,6 +785,8 @@ class PDFSigner:
                 except Exception as exc:
                     self._record_signature_timestamp_failure(exc, timestamp_monitor, warnings)
                     raise
+                for warning in getattr(signed_field, "warnings", ()) or ():
+                    _append_warning(warnings, warning)
                 if isinstance(signed_field, str) and signed_field:
                     resolved_field_name = signed_field
                 else:
@@ -835,6 +837,8 @@ class PDFSigner:
                 except Exception as exc:
                     self._record_signature_timestamp_failure(exc, timestamp_monitor, warnings)
                     raise
+                for warning in getattr(signed_field, "warnings", ()) or ():
+                    _append_warning(warnings, warning)
                 applied_visual_stamps = int(getattr(signed_field, "visual_stamp_count", 0) or 0)
                 if isinstance(signed_field, str) and signed_field:
                     resolved_field_name = signed_field

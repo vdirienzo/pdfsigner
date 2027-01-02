@@ -952,3 +952,192 @@ msgstr "Es wird eine einzige digitale Signatur angewendet; die Stempel auf den a
 
 msgid "Multi-page signing notice"
 msgstr "Hinweis zur mehrseitigen Signatur"
+
+msgid "QR code size is invalid; use a positive pixel size."
+msgstr "Die QR-Code-Größe ist ungültig; verwenden Sie eine positive Pixelgröße."
+
+msgid "QR code is too small or dense to scan reliably ({modules} modules in {size} px; minimum {minimum:g} px per module)."
+msgstr "Der QR-Code ist zu klein oder zu dicht, um zuverlässig gescannt zu werden ({modules} Module in {size} px; mindestens {minimum:g} px pro Modul)."
+
+msgid "QR image decoding is unavailable: install the optional 'qr' extra (zxing-cpp) to decode --qr-image."
+msgstr "Die QR-Bilddekodierung ist nicht verfügbar: Installieren Sie das optionale Extra 'qr' (zxing-cpp), um --qr-image zu dekodieren."
+
+msgid "Could not open QR image: {}"
+msgstr "QR-Bild konnte nicht geöffnet werden: {}"
+
+msgid "Could not decode QR image: {}"
+msgstr "QR-Bild konnte nicht dekodiert werden: {}"
+
+msgid "No QR code was found in the image."
+msgstr "Im Bild wurde kein QR-Code gefunden."
+
+msgid "✗ {}: legacy QR payload is unverifiable"
+msgstr "✗ {}: Legacy-QR-Nutzlast ist nicht verifizierbar"
+
+msgid "✗ {}: invalid QR payload"
+msgstr "✗ {}: ungültige QR-Nutzlast"
+
+msgid "File: {}"
+msgstr "Datei: {}"
+
+msgid "QR field: {}"
+msgstr "QR-Feld: {}"
+
+msgid "QR payload scope: {}"
+msgstr "Geltungsbereich der QR-Nutzlast: {}"
+
+msgid "yes"
+msgstr "ja"
+
+msgid "no"
+msgstr "nein"
+
+msgid "QR matches signature: {}"
+msgstr "QR stimmt mit Signatur überein: {}"
+
+msgid "Signature valid: {}"
+msgstr "Signatur gültig: {}"
+
+msgid "Signature trusted: {}"
+msgstr "Signatur vertrauenswürdig: {}"
+
+msgid "✓ PDF matches the QR payload and its signature is valid"
+msgstr "✓ Das PDF stimmt mit der QR-Nutzlast überein und seine Signatur ist gültig"
+
+msgid "✗ PDF verification failed"
+msgstr "✗ PDF-Verifizierung fehlgeschlagen"
+
+msgid "Note: A QR payload only locates a signature; verification relies on the embedded signature."
+msgstr "Hinweis: Eine QR-Nutzlast lokalisiert nur eine Signatur; die Verifizierung stützt sich auf die eingebettete Signatur."
+
+msgid "Provide either --payload or --qr-image, not both"
+msgstr "Geben Sie entweder --payload oder --qr-image an, nicht beides"
+
+msgid "✗ {}"
+msgstr "✗ {}"
+
+msgid "Provide a QR payload with --payload or --qr-image"
+msgstr "Geben Sie eine QR-Nutzlast mit --payload oder --qr-image an"
+
+msgid "Signature certificate is revoked"
+msgstr "Das Signaturzertifikat ist widerrufen"
+
+msgid "Signer certificate is expired or not yet valid"
+msgstr "Das Signer-Zertifikat ist abgelaufen oder noch nicht gültig"
+
+msgid "Signature is intact but signer certificate is not trusted"
+msgstr "Die Signatur ist intakt, aber das Signer-Zertifikat ist nicht vertrauenswürdig"
+
+msgid "Signature is invalid or document was modified"
+msgstr "Die Signatur ist ungültig oder das Dokument wurde geändert"
+
+msgid "Signature status could not be determined"
+msgstr "Der Signaturstatus konnte nicht ermittelt werden"
+
+msgid "Signature validity is unknown"
+msgstr "Die Gültigkeit der Signatur ist unbekannt"
+
+msgid "Embedded signature is not valid"
+msgstr "Die eingebettete Signatur ist ungültig"
+
+msgid "Invalid QR payload: {}"
+msgstr "Ungültige QR-Nutzlast: {}"
+
+msgid "Prefix-scoped QR payload is missing the prefix length"
+msgstr "Der QR-Nutzlast mit Präfixbereich fehlt die Präfixlänge"
+
+msgid "File length {} is shorter than the QR prefix length {}"
+msgstr "Die Dateilänge {} ist kürzer als die QR-Präfixlänge {}"
+
+msgid "File prefix SHA-256 does not match the QR payload"
+msgstr "Der SHA-256-Präfix der Datei stimmt nicht mit der QR-Nutzlast überein"
+
+msgid "File SHA-256 does not match the QR payload"
+msgstr "Der SHA-256 der Datei stimmt nicht mit der QR-Nutzlast überein"
+
+msgid "File hash could not be computed: {}"
+msgstr "Der Dateihash konnte nicht berechnet werden: {}"
+
+msgid "PDF file could not be read"
+msgstr "Die PDF-Datei konnte nicht gelesen werden"
+
+msgid "PDF password is incorrect"
+msgstr "Das PDF-Passwort ist falsch"
+
+msgid "PDF is encrypted and requires a password"
+msgstr "Das PDF ist verschlüsselt und erfordert ein Passwort"
+
+msgid "Unsupported PDF encryption"
+msgstr "Nicht unterstützte PDF-Verschlüsselung"
+
+msgid "Signature fields could not be inspected: {}"
+msgstr "Signaturfelder konnten nicht geprüft werden: {}"
+
+msgid "Signature field '{}' not found in PDF (available: {})"
+msgstr "Signaturfeld '{}' im PDF nicht gefunden (verfügbar: {})"
+
+msgid "Signature field '{}' is not signed"
+msgstr "Das Signaturfeld '{}' ist nicht signiert"
+
+msgid "Signature validation failed: {}"
+msgstr "Die Signaturvalidierung ist fehlgeschlagen: {}"
+
+msgid "Signed signature field '{}' could not be read from the PDF"
+msgstr "Das signierte Signaturfeld '{}' konnte nicht aus dem PDF gelesen werden"
+
+msgid "Signer certificate fingerprint does not match the QR payload"
+msgstr "Der Zertifikatsfingerabdruck des Signers stimmt nicht mit der QR-Nutzlast überein"
+
+msgid "Revocation details: {}"
+msgstr "Widerrufsdetails: {}"
+
+msgid "Signer certificate is not trusted"
+msgstr "Das Signer-Zertifikat ist nicht vertrauenswürdig"
+
+msgid "Legacy QR payload is truncated JSON"
+msgstr "Die Legacy-QR-Nutzlast ist abgeschnittenes JSON"
+
+msgid "Legacy QR payload"
+msgstr "Legacy-QR-Nutzlast"
+
+msgid "valid and trusted"
+msgstr "gültig und vertrauenswürdig"
+
+msgid "intact but not trusted"
+msgstr "intakt, aber nicht vertrauenswürdig"
+
+msgid "revoked"
+msgstr "widerrufen"
+
+msgid "expired or not yet valid"
+msgstr "abgelaufen oder noch nicht gültig"
+
+msgid "invalid"
+msgstr "ungültig"
+
+msgid "indeterminate"
+msgstr "unbestimmt"
+
+msgid "unknown"
+msgstr "unbekannt"
+
+msgid "Signature status: {}"
+msgstr "Signaturstatus: {}"
+
+msgid "Revocation: {}"
+msgstr "Widerruf: {}"
+
+msgid "QR code omitted: signer certificate could not be extracted"
+msgstr "QR-Code ausgelassen: Das Signer-Zertifikat konnte nicht extrahiert werden"
+
+msgid "QR code omitted: {}"
+msgstr "QR-Code ausgelassen: {}"
+
+msgid "valid"
+msgstr "gültig"
+
+msgid "error"
+msgstr "Fehler"
+
+msgid "{}; legacy QR codes are unverifiable offline. Re-sign the document to generate a version 1 payload."
+msgstr "{}; Legacy-QR-Codes sind offline nicht verifizierbar. Signieren Sie das Dokument erneut, um eine Nutzlast der Version 1 zu erzeugen."

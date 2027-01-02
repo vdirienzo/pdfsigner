@@ -24,7 +24,8 @@ from pdfsigner.core.pdf_analyzer.page_geometry import (
     pdf_box_to_fitz_rect,
     resolve_custom_display_rect,
 )
-from pdfsigner.core.stamp.qr_generator import QRData, generate_qr_image
+from pdfsigner.core.stamp.qr_generator import generate_qr_image
+from pdfsigner.core.stamp.qr_payload import encode_qr_payload
 
 # Demo signer data for realistic simulation
 DEMO_SIGNER_NAME = "John Smith (DEMO)"
@@ -37,6 +38,7 @@ STAMP_WIDTH_PX = 460
 STAMP_HEIGHT_PX = 170
 QR_SIZE_PX = 140
 PADDING_PX = 10
+DEMO_CERT_MARKER = b"PDFSigner dry-run demo certificate"
 
 
 def parse_page_spec(page_spec: str | int, total_pages: int) -> list[int]:
@@ -145,11 +147,27 @@ def _get_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     return ImageFont.load_default()
 
 
+def _demo_qr_payload(input_path: Path) -> str:
+    """Build a valid v1 demo payload from the input file prefix."""
+    from pdfsigner.core.stamp.qr_payload import build_prefix_payload_from_file
+
+    try:
+        return build_prefix_payload_from_file("Signature1", DEMO_CERT_MARKER, input_path)
+    except Exception:
+        return encode_qr_payload(
+            field_name="Signature1",
+            cert_der=DEMO_CERT_MARKER,
+            scope="prefix",
+            prefix=b"",
+        )
+
+
 def _create_demo_stamp_image(
     document_hash: str,
     timestamp: datetime,
     qr_enabled: bool = False,
     qr_position: str = "left",
+    qr_payload: str | None = None,
 ) -> bytes:
     """
     Creates a demo stamp image with realistic signature appearance at 150 DPI.
@@ -190,13 +208,15 @@ def _create_demo_stamp_image(
     gray_color = (80, 80, 80)
 
     if qr_enabled:
-        # Generate real QR code with demo data
-        qr_data = QRData(
-            document_hash=document_hash,
-            signer_name=DEMO_SIGNER_NAME,
-            timestamp=timestamp,
+        # Generate a real (new-format) v1 demo payload when none is supplied.
+        _ = document_hash
+        payload = qr_payload or encode_qr_payload(
+            field_name="Signature1",
+            cert_der=DEMO_CERT_MARKER,
+            scope="prefix",
+            prefix=b"",
         )
-        qr_img = generate_qr_image(qr_data, size_px=QR_SIZE_PX, border=1)
+        qr_img = generate_qr_image(payload, size_px=QR_SIZE_PX, border=1)
 
         # Position QR
         if qr_position == "left":
@@ -278,6 +298,10 @@ def _calculate_demo_hash(pdf_path: Path) -> str:
 def _render_template_stamp_for_dryrun(
     template_name: str,
     input_path: Path,
+    *,
+    qr_enabled: bool = False,
+    qr_position: str = "left",
+    qr_payload: str | None = None,
 ) -> tuple[bytes, int, int, float, float] | None:
     """Render a template with demo signer/org data for dry-run stamping.
 
@@ -298,8 +322,13 @@ def _render_template_stamp_for_dryrun(
             template_name,
             DEMO_SIGNER_NAME,
             input_path,
-            SignatureAppearance(visible=True),
+            SignatureAppearance(
+                visible=True,
+                qr_enabled=qr_enabled,
+                qr_position=qr_position,
+            ),
             organization=DEMO_ORGANIZATION,
+            qr_payload=qr_payload,
         )
         if image is None:
             return None
@@ -344,6 +373,7 @@ def add_stamp_to_pdf(
     stamp_width_pt: float | None = None,
     stamp_height_pt: float | None = None,
     template_name: str | None = None,
+    qr_position: str = "left",
 ) -> None:
     """
     Adds visual stamp to PDF in dry-run mode at 150 DPI quality.
@@ -406,9 +436,17 @@ def add_stamp_to_pdf(
             legacy_width_pt = 182
             legacy_height_pt = 63
 
+        demo_qr_payload = _demo_qr_payload(input_path) if (qr_enabled or template_name) else None
+
         template_result = None
         if template_name:
-            template_result = _render_template_stamp_for_dryrun(template_name, input_path)
+            template_result = _render_template_stamp_for_dryrun(
+                template_name,
+                input_path,
+                qr_enabled=qr_enabled,
+                qr_position=qr_position,
+                qr_payload=demo_qr_payload,
+            )
 
         if template_result is not None:
             (
@@ -424,7 +462,8 @@ def add_stamp_to_pdf(
                 document_hash=doc_hash,
                 timestamp=timestamp,
                 qr_enabled=qr_enabled,
-                qr_position="left",  # QR on left side
+                qr_position=qr_position,
+                qr_payload=demo_qr_payload,
             )
             image_width_px = STAMP_WIDTH_PX if qr_enabled else 380
             image_height_px = STAMP_HEIGHT_PX if qr_enabled else 130

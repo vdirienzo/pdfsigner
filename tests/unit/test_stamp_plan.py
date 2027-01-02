@@ -123,6 +123,16 @@ class TestBuildStampStyleWithTemplate:
 class TestTemplateQRCodeOverlay:
     """QR overlay behavior for template stamps."""
 
+    @staticmethod
+    def _payload() -> str:
+        from pdfsigner.core.stamp.qr_payload import encode_qr_payload
+
+        return encode_qr_payload(
+            field_name="Signature1",
+            cert_der=b"test-cert",
+            prefix=b"%PDF-1.4\n%%EOF\n",
+        )
+
     def _doc(self, tmp_path):
         from pathlib import Path
 
@@ -140,17 +150,20 @@ class TestTemplateQRCodeOverlay:
             None,
             SignatureAppearance(visible=True, qr_enabled=False),
         )
+        payload = self._payload()
         left = render_template_stamp_image(
             "minimal",
             "Test Signer",
             pdf,
             SignatureAppearance(visible=True, qr_enabled=True, qr_position="left"),
+            qr_payload=payload,
         )
         right = render_template_stamp_image(
             "minimal",
             "Test Signer",
             pdf,
             SignatureAppearance(visible=True, qr_enabled=True, qr_position="right"),
+            qr_payload=payload,
         )
 
         assert base is not None and left is not None and right is not None
@@ -175,17 +188,18 @@ class TestTemplateQRCodeOverlay:
             return Image.new("RGB", (size_px, size_px), "black")
 
         monkeypatch.setattr(qr_generator, "generate_qr_image", fake_qr)
-        monkeypatch.setattr(qr_generator, "calculate_document_hash", lambda path: "abc123")
+        payload = self._payload()
 
         image = render_template_stamp_image(
             "with_qr",
             "Test Signer",
             pdf,
             SignatureAppearance(visible=True, qr_enabled=True, qr_position="right"),
+            qr_payload=payload,
         )
 
         assert image is not None
-        assert len(calls) == 1
+        assert calls == [payload]
 
     def test_path_wrapper_applies_qr_overlay_to_template_without_qr(self, tmp_path):
         from PIL import Image, ImageChops
@@ -202,6 +216,7 @@ class TestTemplateQRCodeOverlay:
             "Test Signer",
             pdf,
             SignatureAppearance(visible=True, qr_enabled=True, qr_position="right"),
+            qr_payload=self._payload(),
         )
         assert plain is not None and with_qr is not None
         try:
@@ -215,9 +230,7 @@ class TestTemplateQRCodeOverlay:
             plain.unlink()
             with_qr.unlink()
 
-    def test_raw_qr_style_cleans_composer_temp_file_without_rotation(
-        self, tmp_path, monkeypatch
-    ):
+    def test_raw_qr_style_cleans_composer_temp_file_without_rotation(self, tmp_path, monkeypatch):
         from pdfsigner.core.signer.stamp_builder import build_stamp_style
         from pdfsigner.core.stamp import stamp_composer
 
@@ -241,15 +254,14 @@ class TestTemplateQRCodeOverlay:
             signer_name="Test Signer",
             template_override="",
             page_rotation=0,
+            qr_payload=self._payload(),
         )
 
         assert style is not None
         assert style.background is not None
         assert not temp_stamp.exists()
 
-    def test_raw_qr_style_cleans_composer_temp_file_when_loading_fails(
-        self, tmp_path, monkeypatch
-    ):
+    def test_raw_qr_style_cleans_composer_temp_file_when_loading_fails(self, tmp_path, monkeypatch):
         from pdfsigner.core.signer.stamp_builder import build_stamp_style
         from pdfsigner.core.stamp import stamp_composer
 
@@ -273,6 +285,7 @@ class TestTemplateQRCodeOverlay:
             signer_name="Test Signer",
             template_override="",
             page_rotation=0,
+            qr_payload=self._payload(),
         )
 
         assert style is not None

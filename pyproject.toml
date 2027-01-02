@@ -51,6 +51,9 @@ dev = [
     "ruff>=0.3.0",
     "mypy>=1.8.0",
 ]
+qr = [
+    "zxing-cpp>=2.2.0",
+]
 
 [project.scripts]
 pdfsigner = "pdfsigner.main:main"

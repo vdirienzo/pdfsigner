@@ -580,3 +580,89 @@ def test_add_stamp_to_pdf_custom_position_contains_demo_bitmap_bottom_left(
     x_off, y_off, width, height = fit_stamp_in_box(380, 130, fx1 - fx0, fy1 - fy0)
     expected = (fx0 + x_off, fy0 + y_off, fx0 + x_off + width, fy0 + y_off + height)
     assert (rect.x0, rect.y0, rect.x1, rect.y1) == pytest.approx(expected, abs=0.1)
+
+
+class TestDryRunQRPayloads:
+    @pytest.fixture
+    def sample_pdf(self, tmp_path):
+        doc = fitz.open()
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((72, 72), "Dry-run QR document")
+        path = tmp_path / "dry_qr.pdf"
+        doc.save(str(path))
+        doc.close()
+        return path
+
+    def test_dry_run_raw_qr_uses_verifiable_payload(self, sample_pdf, monkeypatch):
+        from pdfsigner.core.mock import stamp_simulator
+
+        calls: list[str] = []
+        original = stamp_simulator.generate_qr_image
+
+        def spy(data, *args, **kwargs):
+            calls.append(data.to_uri() if hasattr(data, "to_uri") else str(data))
+            return original(data, *args, **kwargs)
+
+        monkeypatch.setattr(stamp_simulator, "generate_qr_image", spy)
+        output = sample_pdf.parent / "dry_qr_out.pdf"
+        stamp_simulator.add_stamp_to_pdf(
+            input_path=sample_pdf,
+            output_path=output,
+            visible=True,
+            qr_enabled=True,
+            qr_position="right",
+        )
+        assert output.exists()
+        assert calls and calls[0].startswith("pdfsigner://verify/1?")
+        assert not calls[0].startswith("{")
+
+    def test_dry_run_template_without_qr_overlays_when_enabled(self, sample_pdf, monkeypatch):
+        from pdfsigner.core.mock import stamp_simulator
+        from pdfsigner.core.stamp import qr_generator
+
+        calls: list[str] = []
+        original = qr_generator.generate_qr_image
+
+        def spy(data, *args, **kwargs):
+            calls.append(data.to_uri() if hasattr(data, "to_uri") else str(data))
+            return original(data, *args, **kwargs)
+
+        monkeypatch.setattr(qr_generator, "generate_qr_image", spy)
+        output = sample_pdf.parent / "dry_template_qr_out.pdf"
+        stamp_simulator.add_stamp_to_pdf(
+            input_path=sample_pdf,
+            output_path=output,
+            visible=True,
+            template_name="minimal",
+            qr_enabled=True,
+            qr_position="right",
+        )
+        assert output.exists()
+        assert len(calls) == 1
+        assert calls[0].startswith("pdfsigner://verify/1?")
+
+    def test_dry_run_template_with_qr_layer_generates_payload_without_qr_flag(
+        self, sample_pdf, monkeypatch
+    ):
+        from pdfsigner.core.mock import stamp_simulator
+        from pdfsigner.core.stamp import qr_generator
+
+        calls: list[str] = []
+        original = qr_generator.generate_qr_image
+
+        def spy(data, *args, **kwargs):
+            calls.append(data.to_uri() if hasattr(data, "to_uri") else str(data))
+            return original(data, *args, **kwargs)
+
+        monkeypatch.setattr(qr_generator, "generate_qr_image", spy)
+        output = sample_pdf.parent / "dry_template_with_qr_out.pdf"
+        stamp_simulator.add_stamp_to_pdf(
+            input_path=sample_pdf,
+            output_path=output,
+            visible=True,
+            template_name="with_qr",
+            qr_enabled=False,
+        )
+        assert output.exists()
+        assert calls == [calls[0]]
+        assert calls[0].startswith("pdfsigner://verify/1?")

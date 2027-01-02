@@ -395,12 +395,19 @@ def test_build_stamp_style_rotated_qr_stamp_rotates_and_cleans_temp_file(
     )
     appearance = SignatureAppearance(visible=True, qr_enabled=True)
 
+    from pdfsigner.core.stamp.qr_payload import encode_qr_payload
+
     style = build_stamp_style(
         appearance,
         input_path=pdf_path,
         signer_name="Test Signer",
         template_override="",
         page_rotation=90,
+        qr_payload=encode_qr_payload(
+            field_name="Signature1",
+            cert_der=b"test-cert",
+            prefix=b"%PDF-1.4\n%%EOF",
+        ),
     )
 
     assert style is not None

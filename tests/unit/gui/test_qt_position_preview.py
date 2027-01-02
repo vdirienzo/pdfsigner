@@ -1060,3 +1060,49 @@ class TestPositionPreviewDialogAsync:
     def test_pdf_preview_module_render_error_type(self):
         assert issubclass(PdfPreviewError, Exception)
         assert pdf_preview.PdfPreviewError is PdfPreviewError
+
+
+def test_render_template_qimage_overlays_preview_qr_only_for_plain_templates(qapp):
+    base = render_template_qimage("minimal", width_px=240)
+    left = render_template_qimage("minimal", width_px=240, qr_enabled=True, qr_position="left")
+    right = render_template_qimage("minimal", width_px=240, qr_enabled=True, qr_position="right")
+    with_qr = render_template_qimage("with_qr", width_px=240, qr_enabled=True)
+    with_qr_off = render_template_qimage("with_qr", width_px=240, qr_enabled=False)
+
+    assert base is not None and left is not None and right is not None
+    assert with_qr is not None and with_qr_off is not None
+    assert bytes(left.constBits()) != bytes(base.constBits())
+    assert bytes(right.constBits()) != bytes(left.constBits())
+    assert bytes(with_qr.constBits()) == bytes(with_qr_off.constBits())
+
+
+def test_position_preview_dialog_passes_qr_options_to_template_preview(qapp, monkeypatch):
+    template_image = QImage(10, 5, QImage.Format.Format_RGB32)
+    captured: dict[str, object] = {}
+
+    def fake_render_template_qimage(name, width_px=240, **kwargs):
+        captured.update({"name": name, "width_px": width_px, **kwargs})
+        return template_image
+
+    monkeypatch.setattr(dialog_mod, "render_template_qimage", fake_render_template_qimage)
+    dialog = PositionPreviewDialog(
+        parent=None,
+        pdf_path=Path("sample.pdf"),
+        page_spec="last",
+        template_name="minimal",
+        width_mm=50.0,
+        height_mm=20.0,
+        qr_enabled=True,
+        qr_position="right",
+    )
+    try:
+        assert dialog._load_template_preview() is template_image
+        assert captured == {
+            "name": "minimal",
+            "width_px": 240,
+            "qr_enabled": True,
+            "qr_position": "right",
+        }
+    finally:
+        dialog.close()
+        qapp.processEvents()
