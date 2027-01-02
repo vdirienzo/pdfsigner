@@ -45,9 +45,7 @@ class TestAppearanceFromSettings:
         assert appearance.qr_position == "left"
         assert appearance.position_preference is PositionPreference.AUTO
 
-    def test_default_visible_true_applies_page_size_image_and_qr_settings(
-        self, tmp_path: Path
-    ):
+    def test_default_visible_true_applies_page_size_image_and_qr_settings(self, tmp_path: Path):
         image = tmp_path / "signature.png"
         image.write_bytes(b"png")
         appearance = appearance_from_settings(
@@ -325,6 +323,8 @@ class TestAPISigningAppearance:
         import asyncio
         from unittest.mock import Mock
 
+        from pydantic import SecretStr
+
         from pdfsigner.api.schemas.sign import SignRequest
         from pdfsigner.api.services.signing_service import SigningService
         from pdfsigner.core.signer.pdf_signer import SigningResult
@@ -339,10 +339,35 @@ class TestAPISigningAppearance:
             qr_enabled=True,
             qr_position="right",
             signature_template="corporate",
+            tsa_url="",
+            tsa_username=None,
+            tsa_password=None,
+            archive_ts_enabled=False,
+            archive_ts_auto=False,
+            archive_ts_tsa_urls=[],
+        )
+        p12 = tmp_path / "dummy.p12"
+        p12.write_bytes(b"dummy")
+        api_settings = SimpleNamespace(
+            signing_backend="pkcs12",
+            pkcs12_path=p12,
+            pkcs12_password=SecretStr("x"),
+            pkcs11_pin=None,
+            pkcs11_pin_file=None,
+            signing_max_concurrency=1,
+            allow_request_pin=False,
         )
         monkeypatch.setattr(
             "pdfsigner.api.services.signing_service.get_settings",
             lambda: settings,
+        )
+        monkeypatch.setattr(
+            "pdfsigner.api.services.signing_service.get_api_settings",
+            lambda: api_settings,
+        )
+        monkeypatch.setattr(
+            "pdfsigner.api.services.signing_service.create_pkcs12_signer",
+            lambda path, password: Mock(),
         )
         service = SigningService()
         captured: list[SignatureAppearance] = []
@@ -369,7 +394,7 @@ class TestAPISigningAppearance:
             input_path.write_bytes(b"%PDF-1.4")
             job_id = service.create_job(input_path.name, input_path, "user")
             try:
-                await service.sign_pdf_background(job_id, request, Mock())
+                await service.sign_pdf_background(job_id, request)
             finally:
                 service._jobs.pop(job_id, None)
 
@@ -394,6 +419,7 @@ class TestAPISigningAppearance:
         assert explicit.visible is False
         assert explicit.page == "2"
         assert explicit.template == "corporate"
+
 
 def test_preprocess_raw_text_stamp_renders_raw_appearance_without_default_template(
     tmp_path: Path, monkeypatch
@@ -462,7 +488,6 @@ def test_preprocess_raw_text_stamp_renders_raw_appearance_without_default_templa
         stamped_pdf.unlink(missing_ok=True)
 
 
-
 def _create_two_page_pdf(path: Path) -> Path:
     import fitz
 
@@ -491,9 +516,7 @@ def _field_visual_stamps(pdf: Path, width_mm: float, height_mm: float):
     ).visual_stamps
 
 
-def test_preprocess_raw_image_stamp_content_and_cleans_stamp_temp_file(
-    tmp_path: Path, monkeypatch
-):
+def test_preprocess_raw_image_stamp_content_and_cleans_stamp_temp_file(tmp_path: Path, monkeypatch):
     import fitz
     from PIL import Image
 
@@ -554,9 +577,7 @@ def test_preprocess_raw_image_stamp_content_and_cleans_stamp_temp_file(
         stamped_pdf.unlink(missing_ok=True)
 
 
-def test_preprocess_raw_qr_stamp_content_and_cleans_stamp_temp_file(
-    tmp_path: Path, monkeypatch
-):
+def test_preprocess_raw_qr_stamp_content_and_cleans_stamp_temp_file(tmp_path: Path, monkeypatch):
     import fitz
 
     from pdfsigner.core.signer import signing_pipeline
@@ -615,9 +636,7 @@ def test_preprocess_raw_qr_stamp_content_and_cleans_stamp_temp_file(
 
 
 @pytest.mark.parametrize("mode", ["raw", "template"])
-def test_preprocess_failure_cleans_stamp_png_and_temp_pdf(
-    tmp_path: Path, monkeypatch, mode: str
-):
+def test_preprocess_failure_cleans_stamp_png_and_temp_pdf(tmp_path: Path, monkeypatch, mode: str):
     import tempfile
 
     from PIL import Image

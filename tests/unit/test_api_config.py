@@ -4,11 +4,10 @@ test_api_config.py - Tests for API configuration security
 Tests JWT secret validation and other security-critical configuration.
 """
 
-
 import pytest
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 
-from pdfsigner.api.config import APISettings
+from pdfsigner.api.config import APISettings, signing_status
 
 
 class TestJwtSecretValidation:
@@ -44,8 +43,6 @@ class TestJwtSecretValidation:
         ]
 
         for weak_secret in weak_secrets:
-            # Pad to meet length requirement to test the weak value check specifically
-            padded = weak_secret.ljust(32, "x") if len(weak_secret) < 32 else weak_secret
             monkeypatch.setenv("PDFSIGNER_API_JWT_SECRET_KEY", weak_secret)
 
             with pytest.raises(ValidationError):
@@ -54,7 +51,7 @@ class TestJwtSecretValidation:
     def test_valid_jwt_secret_accepted(self, monkeypatch):
         """Valid JWT secret should be accepted."""
         # Generate a proper secret (43 chars from token_urlsafe(32))
-        valid_secret = "abcdefghijklmnopqrstuvwxyz123456789ABCDEF"  # 41 chars
+        valid_secret = "abcdefghijklmnopqrstuvwxyz123456789ABCDEF"  # 41 chars  # noqa: S105
         monkeypatch.setenv("PDFSIGNER_API_JWT_SECRET_KEY", valid_secret)
 
         settings = APISettings()
@@ -63,7 +60,7 @@ class TestJwtSecretValidation:
 
     def test_jwt_secret_from_env_variable(self, monkeypatch):
         """JWT secret should be read from environment variable."""
-        test_secret = "my-super-secure-jwt-secret-key-123456789"
+        test_secret = "my-super-secure-jwt-secret-key-123456789"  # noqa: S105
         monkeypatch.setenv("PDFSIGNER_API_JWT_SECRET_KEY", test_secret)
 
         settings = APISettings()
@@ -146,3 +143,66 @@ class TestUploadLimits:
         """Max batch size should have an upper limit."""
         settings = APISettings()
         assert settings.max_batch_size <= 1000  # Max 1000 files
+
+
+class TestSigningConfiguration:
+    """Server-side signing credential configuration and secret handling."""
+
+    @pytest.fixture(autouse=True)
+    def setup_valid_jwt(self, monkeypatch):
+        monkeypatch.setenv(
+            "PDFSIGNER_API_JWT_SECRET_KEY", "valid-test-secret-key-for-unit-tests-12345"
+        )
+
+    def test_signing_defaults(self):
+        settings = APISettings()
+        assert settings.signing_backend == "pkcs11"
+        assert settings.signing_max_concurrency == 1
+        assert settings.allow_request_pin is False
+        assert signing_status(settings) == {"backend": "pkcs11", "configured": False}
+
+    def test_pkcs12_secret_file_permissions_rejected_when_group_world_readable(self, tmp_path):
+        p12 = tmp_path / "signer.p12"
+        p12.write_bytes(b"dummy")
+        p12.chmod(0o644)
+        with pytest.raises(ValidationError) as exc_info:
+            APISettings(pkcs12_path=p12, pkcs12_password=SecretStr("super-secret-p12"))
+        assert "insecure permissions" in str(exc_info.value)
+        assert "super-secret-p12" not in str(exc_info.value)
+
+        p12.chmod(0o600)
+        settings = APISettings(
+            signing_backend="pkcs12",
+            pkcs12_path=p12,
+            pkcs12_password=SecretStr("super-secret-p12"),
+        )
+        assert signing_status(settings) == {"backend": "pkcs12", "configured": True}
+        assert "super-secret-p12" not in repr(settings)
+
+    def test_pkcs11_pin_file_permissions_and_config(self, tmp_path):
+        pin_file = tmp_path / "pin.txt"
+        pin_file.write_text("1234", encoding="utf-8")
+        pin_file.chmod(0o640)
+        with pytest.raises(ValidationError):
+            APISettings(pkcs11_pin_file=pin_file)
+
+        pin_file.chmod(0o600)
+        settings = APISettings(
+            pkcs11_pin_file=pin_file,
+            pkcs11_token_label="Token",  # noqa: S106
+        )
+        assert signing_status(settings)["configured"] is True
+
+    def test_request_pin_requires_loopback_or_tls(self):
+        with pytest.raises(ValidationError):
+            APISettings(
+                allow_request_pin=True,
+                host="0.0.0.0",  # noqa: S104
+                tls_enabled=False,
+            )
+        assert APISettings(allow_request_pin=True, host="127.0.0.1").allow_request_pin
+        assert APISettings(
+            allow_request_pin=True,
+            host="0.0.0.0",  # noqa: S104
+            tls_enabled=True,
+        ).allow_request_pin

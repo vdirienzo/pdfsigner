@@ -11,6 +11,7 @@ Manages the components necessary for PAdES-LTV signing:
 
 from __future__ import annotations
 
+import ipaddress
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -22,6 +23,65 @@ from pyhanko.sign.timestamps import HTTPTimeStamper
 
 from pdfsigner.config.settings import get_settings
 from pdfsigner.exceptions import TSAConnectionError
+
+_BLOCKED_TSA_HOSTNAMES = {"localhost", "localhost.localdomain", "ip6-localhost"}
+
+
+def validate_tsa_url(url: str) -> str:
+    """Validate a caller-supplied TSA URL against SSRF and credential leaks.
+
+    Only absolute ``http``/``https`` URLs with a host and without embedded
+    userinfo are accepted. Loopback, private, link-local, reserved, multicast
+    and unspecified literal IP hosts (and localhost names) are rejected so a
+    request override cannot make the server probe internal services.
+
+    Returns the stripped URL on success; raises ``ValueError`` otherwise.
+    """
+    if not isinstance(url, str):
+        raise ValueError("TSA URL must be a string")
+    value = url.strip()
+    if not value:
+        raise ValueError("TSA URL must not be empty")
+    if len(value) > 2048:
+        raise ValueError("TSA URL is too long")
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
+        raise ValueError("TSA URL contains control characters")
+
+    try:
+        parsed = urlparse(value)
+    except ValueError as exc:
+        raise ValueError("TSA URL is malformed") from exc
+
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ValueError("TSA URL must use http or https")
+    if not parsed.netloc or not parsed.hostname:
+        raise ValueError("TSA URL must include a host")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError("TSA URL must not include credentials")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("TSA URL has an invalid port") from exc
+    if port is not None and not (1 <= port <= 65535):
+        raise ValueError("TSA URL has an invalid port")
+
+    host = parsed.hostname.lower().rstrip(".")
+    if host in _BLOCKED_TSA_HOSTNAMES or host.endswith(".localhost"):
+        raise ValueError("TSA URL host is not allowed")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if address is not None and (
+        address.is_private
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_reserved
+        or address.is_multicast
+        or address.is_unspecified
+    ):
+        raise ValueError("TSA URL host is not allowed")
+    return value
 
 
 @dataclass
@@ -61,6 +121,7 @@ class LTAHandler:
         settings: Any,
         *,
         validate_connection: bool = False,
+        tsa_url_override: str | None = None,
     ) -> LTAHandler:
         """Build an LTAHandler from application settings.
 
@@ -69,9 +130,12 @@ class LTAHandler:
                 ``tsa_username`` and ``tsa_password``.
             validate_connection: When True, probe the configured TSA with an
                 HTTP HEAD request (existing CLI/API behavior). Defaults to
-                False so callers such as the GUI worker can construct the
-                handler without network I/O and defer the connection attempt to
-                signing time.
+                False so callers such as the GUI/API worker can construct the
+                handler without network I/O and defer the connection attempt
+                to signing time.
+            tsa_url_override: Optional validated per-request TSA URL. When it
+                differs from the configured ``tsa_url``, configured TSA
+                credentials are deliberately withheld.
 
         Returns:
             Configured LTAHandler
@@ -79,27 +143,50 @@ class LTAHandler:
         Raises:
             TSAConnectionError: If validation is requested and the TSA cannot
                 be reached.
+            ValueError: If an override URL is not an allowed public http(s)
+                URL.
         """
-        url = getattr(settings, "tsa_url", "") or ""
-        if not isinstance(url, str):
-            url = str(url)
-        url = url.strip()
+        configured_url = getattr(settings, "tsa_url", "") or ""
+        if not isinstance(configured_url, str):
+            configured_url = str(configured_url)
+        configured_url = configured_url.strip()
+
+        password_setting = getattr(settings, "tsa_password", None)
+        if password_setting is None:
+            configured_password: str | None = None
+        elif hasattr(password_setting, "get_secret_value"):
+            configured_password = password_setting.get_secret_value()
+        else:
+            configured_password = str(password_setting)
+        configured_username = getattr(settings, "tsa_username", None)
+
+        override = None
+        if tsa_url_override is not None:
+            raw_override = str(tsa_url_override).strip()
+            if raw_override:
+                override = validate_tsa_url(raw_override)
+
+        if override is not None:
+            url = override
+            if override == configured_url:
+                username = configured_username
+                password = configured_password
+            else:
+                # Never forward configured TSA credentials to a different host.
+                username = None
+                password = None
+        else:
+            url = configured_url
+            username = configured_username
+            password = configured_password
 
         if not url:
             logger.warning("TSA not configured, signatures will not include timestamp")
             return cls(TSAConfig(url=""))
 
-        password_setting = getattr(settings, "tsa_password", None)
-        if password_setting is None:
-            password: str | None = None
-        elif hasattr(password_setting, "get_secret_value"):
-            password = password_setting.get_secret_value()
-        else:
-            password = str(password_setting)
-
         config = TSAConfig(
             url=url,
-            username=getattr(settings, "tsa_username", None),
+            username=username,
             password=password,
         )
         handler = cls(config)

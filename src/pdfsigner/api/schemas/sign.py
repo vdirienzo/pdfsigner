@@ -8,7 +8,14 @@ This module contains request/response models for PDF signing operations:
 All visible signature parameters follow pyHanko conventions.
 """
 
-from pydantic import BaseModel, Field
+import re
+
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+
+from pdfsigner.core.signer.lta_handler import validate_tsa_url
+
+_PAGE_KEYWORDS = {"first", "last", "all"}
+_PAGE_NUMBER_RE = re.compile(r"^[1-9][0-9]{0,5}$")
 
 
 class SignRequest(BaseModel):
@@ -24,6 +31,9 @@ class SignRequest(BaseModel):
             - "last": Last page (default)
             - "all": All pages
             - "<number>": Specific page number (1-indexed)
+        field_name: Existing signature field to fill instead of creating a new one
+        width_mm: Explicit visible signature width override in millimetres
+        height_mm: Explicit visible signature height override in millimetres
         tsa_url: URL of Time Stamp Authority for timestamping
             If None, uses default TSA from configuration
         embed_ltv: Whether to embed Long-Term Validation data (DSS):
@@ -32,7 +42,11 @@ class SignRequest(BaseModel):
             - Required for B-LT level
         add_archive_ts: Whether to add archive timestamp for B-LTA level
             Requires embed_ltv=True
+        pdf_password: Optional user/owner password for an encrypted input PDF
+        pin: Optional per-request token PIN (only when allow_request_pin is enabled)
     """
+
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     reason: str | None = Field(None, max_length=255, description="Reason for signing")
     location: str | None = Field(None, max_length=255, description="Signing location")
@@ -48,11 +62,59 @@ class SignRequest(BaseModel):
             "Page for signature: first, last, all, or number (None uses configured default)"
         ),
     )
+    field_name: str | None = Field(
+        None, max_length=255, description="Existing signature field name to fill"
+    )
+    width_mm: float | None = Field(
+        None, gt=0, le=500, description="Visible signature width in millimetres"
+    )
+    height_mm: float | None = Field(
+        None, gt=0, le=500, description="Visible signature height in millimetres"
+    )
     tsa_url: str | None = Field(
         None, max_length=1024, description="Custom TSA URL (uses default if not set)"
     )
     embed_ltv: bool = Field(True, description="Embed LTV validation info (DSS)")
     add_archive_ts: bool = Field(False, description="Add archive timestamp (B-LTA)")
+    pdf_password: SecretStr | None = Field(
+        None, repr=False, description="Password for an encrypted input PDF (never stored/logged)"
+    )
+    pin: SecretStr | None = Field(
+        None,
+        repr=False,
+        description="Optional per-request token PIN when allow_request_pin is enabled",
+    )
+
+    @field_validator("tsa_url", mode="after")
+    @classmethod
+    def validate_tsa_url_field(cls, value: str | None) -> str | None:
+        """Accept only public http(s) TSA URLs without embedded credentials."""
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            return None
+        return validate_tsa_url(stripped)
+
+    @field_validator("signature_page", mode="after")
+    @classmethod
+    def validate_signature_page_field(cls, value: str | None) -> str | None:
+        """Validate page selector syntax (bounds are checked against the PDF)."""
+        if value is None:
+            return None
+        normalized = value.strip().lower()
+        if not normalized:
+            return None
+        if normalized in _PAGE_KEYWORDS or _PAGE_NUMBER_RE.match(normalized):
+            return normalized
+        raise ValueError("signature_page must be 'first', 'last', 'all', or a positive page number")
+
+    @model_validator(mode="after")
+    def validate_archive_requires_ltv(self) -> "SignRequest":
+        """Archive timestamps require DSS/LTV embedding in the same signature."""
+        if self.add_archive_ts and not self.embed_ltv:
+            raise ValueError("add_archive_ts requires embed_ltv=True")
+        return self
 
 
 class SignResponse(BaseModel):

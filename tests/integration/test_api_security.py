@@ -281,7 +281,7 @@ async def test_jwt_future_token_accepted(client, api_settings):
 async def test_jwt_wrong_secret_rejected(client, api_settings):
     """Test JWT signed with wrong secret is rejected."""
     # Arrange - Create token with different secret
-    wrong_secret = "wrong-secret-key-12345"
+    wrong_secret = "wrong-secret-key-12345"  # noqa: S105
     payload = {
         "sub": "attacker",
         "role": "admin",
@@ -471,7 +471,6 @@ async def test_api_key_enumeration_resistance(client, api_settings):
 async def test_api_key_case_sensitivity(client, api_settings):
     """Test API keys are case-sensitive."""
     # Arrange - Try key with different cases
-    valid_key = "test-api-key-123"
     wrong_case_keys = [
         "TEST-API-KEY-123",
         "Test-Api-Key-123",
@@ -638,20 +637,14 @@ async def test_path_traversal_in_filename_blocked(client, auth_headers):
     for payload in path_payloads:
         files = {"file": (payload, b"%PDF-1.4\nmalicious", "application/pdf")}
 
-        # Act - Mock handlers
-        with (
-            patch("pdfsigner.api.routes.sign.NSSHandler") as mock_nss,
-            patch("pdfsigner.api.routes.sign.LTAHandler") as mock_lta,
-        ):
-            mock_nss.return_value = Mock()
-            mock_lta.return_value = None
-
-            response = await client.post("/api/v1/sign/", files=files, headers=auth_headers)
+        # Act
+        response = await client.post("/api/v1/sign/", files=files, headers=auth_headers)
 
         # Assert - Should be blocked or sanitized
         assert response.status_code in [
             status.HTTP_200_OK,  # Filename sanitized
             status.HTTP_400_BAD_REQUEST,  # Validation rejected
+            status.HTTP_422_UNPROCESSABLE_ENTITY,  # Invalid PDF content
         ]
 
 
@@ -701,22 +694,16 @@ async def test_command_injection_in_parameters_blocked(client, auth_headers):
         params = {"reason": payload, "location": "test"}
         files = {"file": ("test.pdf", b"%PDF-1.4\ntest", "application/pdf")}
 
-        # Act - Mock handlers
-        with (
-            patch("pdfsigner.api.routes.sign.NSSHandler") as mock_nss,
-            patch("pdfsigner.api.routes.sign.LTAHandler") as mock_lta,
-        ):
-            mock_nss.return_value = Mock()
-            mock_lta.return_value = None
-
-            response = await client.post(
-                "/api/v1/sign/", files=files, params=params, headers=auth_headers
-            )
+        # Act
+        response = await client.post(
+            "/api/v1/sign/", files=files, data=params, headers=auth_headers
+        )
 
         # Assert - Should not execute command
         assert response.status_code in [
             status.HTTP_200_OK,  # Safely escaped
             status.HTTP_400_BAD_REQUEST,
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
         ]
 
 
@@ -802,20 +789,14 @@ async def test_invalid_content_type_rejected(client, auth_headers, sample_pdf):
     # Arrange - Send PDF with wrong content type
     files = {"file": ("test.pdf", sample_pdf, "text/plain")}
 
-    # Act - Mock handlers
-    with (
-        patch("pdfsigner.api.routes.sign.NSSHandler") as mock_nss,
-        patch("pdfsigner.api.routes.sign.LTAHandler") as mock_lta,
-    ):
-        mock_nss.return_value = Mock()
-        mock_lta.return_value = None
-
-        response = await client.post("/api/v1/sign/", files=files, headers=auth_headers)
+    # Act
+    response = await client.post("/api/v1/sign/", files=files, headers=auth_headers)
 
     # Assert - Should validate actual content, not just MIME type
     assert response.status_code in [
         status.HTTP_200_OK,  # Content validated
         status.HTTP_400_BAD_REQUEST,  # MIME type mismatch detected
+        status.HTTP_422_UNPROCESSABLE_ENTITY,  # Invalid PDF content
     ]
 
 
@@ -831,20 +812,14 @@ endobj
 """
     files = {"file": ("polyglot.pdf", polyglot_content, "application/pdf")}
 
-    # Act - Mock handlers
-    with (
-        patch("pdfsigner.api.routes.sign.NSSHandler") as mock_nss,
-        patch("pdfsigner.api.routes.sign.LTAHandler") as mock_lta,
-    ):
-        mock_nss.return_value = Mock()
-        mock_lta.return_value = None
-
-        response = await client.post("/api/v1/sign/", files=files, headers=auth_headers)
+    # Act
+    response = await client.post("/api/v1/sign/", files=files, headers=auth_headers)
 
     # Assert - Should validate PDF structure
     assert response.status_code in [
         status.HTTP_200_OK,  # Valid PDF structure
         status.HTTP_400_BAD_REQUEST,  # Detected malformed PDF
+        status.HTTP_422_UNPROCESSABLE_ENTITY,  # Invalid PDF content
     ]
 
 
@@ -1029,7 +1004,6 @@ async def test_security_headers_present(client):
     response = await client.get("/health")
 
     # Assert - Check for security headers (if implemented)
-    headers = response.headers
 
     # Document expected security headers
     # X-Content-Type-Options: nosniff
