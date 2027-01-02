@@ -47,6 +47,12 @@ from pdfsigner.core.platform.pkcs11_paths import (
     get_pkcs11_paths_for_vendor,
 )
 from pdfsigner.core.platform.tools import find_certutil, is_nss_certutil
+from pdfsigner.core.platform.trust_sources import (
+    load_linux_system_certificates,
+    load_macos_system_certificates,
+    load_platform_system_certificates,
+    load_windows_system_certificates,
+)
 
 __all__ = [
     # Platform detection
@@ -70,6 +76,10 @@ __all__ = [
     "get_pkcs11_extension",
     "get_reports_dir",
     "get_trust_store_paths",
+    "load_linux_system_certificates",
+    "load_macos_system_certificates",
+    "load_platform_system_certificates",
+    "load_windows_system_certificates",
     "resolve_nss_db_path",
     # Permissions and tools
     "set_secure_permissions",

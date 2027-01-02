@@ -798,3 +798,99 @@ class TestCorruptDSSHandling:
         assert sig.trust_problem == "DSS_PARSE_ERROR"
         assert sig.trusted is False
         assert "DSS" in sig.status_message
+
+
+class TestTrustIssuerIntegration:
+    def test_self_signed_trust_issuer_becomes_valid_and_persists(self, tmp_path: Path):
+        from pdfsigner.core.certificate.trust_actions import (
+            issuer_candidate_for_signature,
+            trust_issuer,
+        )
+
+        cert, key = _make_cert("Self Signed Trust Issuer", ca=False)
+        pdf = _sign_pdf(tmp_path, cert=cert, key=key, chain=[])
+        cas_dir = tmp_path / "trusted_cas"
+        store = TrustStore(custom_ca_dir=cas_dir)
+        store._system_ca_paths = [tmp_path / "missing.pem"]
+        validator = PDFValidator(
+            trust_store=store,
+            policy=ValidationPolicy(use_system_roots=False, allow_network=False),
+        )
+        before = validator.validate(pdf)
+        assert before.signatures[0].status == SignatureStatus.INTACT_UNTRUSTED
+        assert before.all_trusted is False
+
+        candidate = issuer_candidate_for_signature(
+            before.signatures[0], pdf_path=pdf
+        )
+        assert candidate is not None
+        assert candidate.serial_number == cert.serial_number
+        stored = trust_issuer(candidate, store)
+        assert stored.serial_number == cert.serial_number
+        assert store.custom_count == 1
+
+        after = validator.validate(pdf)
+        assert after.signatures[0].status == SignatureStatus.VALID
+        assert after.signatures[0].trusted is True
+        assert after.all_valid is True
+        assert after.all_trusted is True
+
+        reloaded = TrustStore(custom_ca_dir=cas_dir)
+        reloaded._system_ca_paths = [tmp_path / "missing.pem"]
+        reloaded_result = PDFValidator(
+            trust_store=reloaded,
+            policy=ValidationPolicy(use_system_roots=False, allow_network=False),
+        ).validate(pdf)
+        assert reloaded_result.all_trusted is True
+
+    def test_ca_issued_chain_trust_issuer_trusts_root_anchor(self, pki: PKI):
+        from pdfsigner.core.certificate.trust_actions import (
+            issuer_candidate_for_signature,
+            trust_issuer,
+        )
+
+        pdf = _sign_pdf(
+            pki.tmp_path,
+            cert=pki.leaf_cert,
+            key=pki.leaf_key,
+            chain=pki.chain,
+        )
+        store = pki.trust_store()
+        validator = PDFValidator(trust_store=store, policy=pki.offline_policy())
+        before = validator.validate(pdf)
+        assert before.signatures[0].status == SignatureStatus.INTACT_UNTRUSTED
+        assert before.signatures[0].trusted is False
+
+        candidate = issuer_candidate_for_signature(
+            before.signatures[0], pdf_path=pdf
+        )
+        assert candidate is not None
+        assert candidate.serial_number == pki.root_cert.serial_number
+        assert candidate.serial_number != pki.leaf_cert.serial_number
+        trust_issuer(candidate, store)
+        assert store.custom_count == 1
+
+        after = validator.validate(pdf)
+        assert after.signatures[0].status == SignatureStatus.VALID
+        assert after.signatures[0].trusted is True
+        assert after.signatures[0].trust_anchor is not None
+        assert "Test Root CA" in after.signatures[0].trust_anchor
+        assert after.all_trusted is True
+
+    def test_validation_result_candidate_uses_embedded_pdf_chain(self, pki: PKI):
+        from pdfsigner.core.certificate.trust_actions import (
+            issuer_candidate_for_signature,
+        )
+
+        pdf = _sign_pdf(
+            pki.tmp_path,
+            cert=pki.leaf_cert,
+            key=pki.leaf_key,
+            chain=pki.chain,
+        )
+        result = PDFValidator(
+            trust_store=pki.trust_store(), policy=pki.offline_policy()
+        ).validate(pdf)
+        candidate = issuer_candidate_for_signature(result, pdf_path=pdf)
+        assert candidate is not None
+        assert candidate.serial_number == pki.root_cert.serial_number

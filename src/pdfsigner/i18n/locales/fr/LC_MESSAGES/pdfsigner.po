@@ -1141,3 +1141,76 @@ msgstr "erreur"
 
 msgid "{}; legacy QR codes are unverifiable offline. Re-sign the document to generate a version 1 payload."
 msgstr "{} ; les codes QR hérités ne sont pas vérifiables hors ligne. Re-signez le document pour générer une charge utile de version 1."
+
+# Native trust store and Trust Issuer dialog
+msgid "Add this certificate as a trust anchor in PDFSigner"
+msgstr "Ajouter ce certificat comme ancre de confiance dans PDFSigner"
+
+msgid "Certificate issuer"
+msgstr "Émetteur du certificat"
+
+msgid "Certificate trusted — validation refreshed"
+msgstr "Certificat approuvé — validation actualisée"
+
+msgid "Confirm that the SHA-256 fingerprint matches the one provided by the issuer"
+msgstr "Confirmez que l'empreinte SHA-256 correspond à celle fournie par l'émetteur"
+
+msgid "Confirm that you verified the fingerprint before trusting this certificate."
+msgstr "Confirmez que vous avez vérifié l'empreinte avant de faire confiance à ce certificat."
+
+msgid "Could not trust certificate: {}"
+msgstr "Impossible de faire confiance au certificat : {}"
+
+msgid "I verified this fingerprint"
+msgstr "J'ai vérifié cette empreinte"
+
+msgid "Issuer: {}"
+msgstr "Émetteur : {}"
+
+msgid "Review the certificate before adding it as a trust anchor"
+msgstr "Vérifiez le certificat avant de l'ajouter comme ancre de confiance"
+
+msgid "Review the certificate fingerprint before adding it as a trust anchor"
+msgstr "Vérifiez l'empreinte du certificat avant de l'ajouter comme ancre de confiance"
+
+msgid "Review the issuer certificate fingerprint before trusting it"
+msgstr "Vérifiez l'empreinte du certificat de l'émetteur avant de lui faire confiance"
+
+msgid "SHA-256 fingerprint: {}"
+msgstr "Empreinte SHA-256 : {}"
+
+msgid "Subject: {}"
+msgstr "Sujet : {}"
+
+msgid "Trust Issuer"
+msgstr "Faire confiance à l'émetteur"
+
+msgid "Trust Issuer…"
+msgstr "Faire confiance à l'émetteur…"
+
+msgid "Trust certificate"
+msgstr "Approuver le certificat"
+
+msgid "Trust error"
+msgstr "Erreur de confiance"
+
+msgid "Trust issuer"
+msgstr "Émetteur de confiance"
+
+msgid "Trust issuer certificate for {}"
+msgstr "Faire confiance au certificat de l'émetteur de {}"
+
+msgid "Trust warning"
+msgstr "Avertissement de confiance"
+
+msgid "Valid from {} to {}"
+msgstr "Valide du {} au {}"
+
+msgid "This adds the certificate to the PDFSigner trust store, not to the operating system keychain. Every certificate issued by this issuer will be trusted."
+msgstr "Cela ajoute le certificat au magasin de confiance de PDFSigner, et non au trousseau du système d'exploitation. Tous les certificats émis par cet émetteur seront approuvés."
+
+msgid "Certificate trusted — validation failed: {}"
+msgstr "Certificat approuvé — échec de la validation : {}"
+
+msgid "Certificate trusted — signature is still not valid and trusted"
+msgstr "Certificat approuvé — la signature n'est toujours pas valide et approuvée"

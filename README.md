@@ -402,6 +402,9 @@ archive_ts_enabled = false
 archive_ts_auto = false
 
 # Validation trust (offline DSS by default; network opt-in)
+# Native OS roots are loaded from Windows certificate stores, macOS keychains
+# and Linux bundles/p11-kit with a 5-minute cache. "Trust Issuer…" in the
+# validation dialog only adds the confirmed issuer to PDFSigner's own store.
 validation_use_system_trust_store = true
 validation_allow_network = false
 validation_revocation_mode = "soft-fail"  # soft-fail | hard-fail | require
@@ -429,8 +432,10 @@ and [`docs/argentina/NORMATIVA-ARG.md`](docs/argentina/NORMATIVA-ARG.md).
 
 - **PAdES**: B-B, B-T, B-LT (DSS) and B-LTA (archive timestamp), with offline
   validation, historical point-in-time validation and DocTimeStamps.
-- **Trust management**: system/custom roots, trusted self-signed certificates,
-  OCSP/CRL/DSS revocation checking (`soft-fail`/`hard-fail`/`require`).
+- **Trust management**: native OS trust stores (Windows/macOS/Linux), custom
+  roots, trusted self-signed certificates, explicit fingerprint-confirmed
+  "Trust Issuer…" action, OCSP/CRL/DSS revocation checking
+  (`soft-fail`/`hard-fail`/`require`).
 - **Credentials**: PKCS#11/NSS hardware tokens and PKCS#12 `.p12`/`.pfx`
   software certificates.
 - **PDFs**: encrypted/password-protected PDFs (permissions respected, encryption

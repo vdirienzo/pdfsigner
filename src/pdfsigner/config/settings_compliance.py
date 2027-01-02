@@ -21,7 +21,10 @@ class ComplianceFieldsMixin:
     # --- Validation trust & offline revocation ---
     validation_use_system_trust_store: bool = Field(
         default=True,
-        description="Use the operating system trust store roots during validation",
+        description=(
+            "Use native OS trust store roots during validation "
+            "(Windows certificate stores, macOS keychains, Linux bundles/p11-kit)"
+        ),
     )
     validation_allow_network: bool = Field(
         default=False,
@@ -39,7 +42,10 @@ class ComplianceFieldsMixin:
     )
     validation_custom_ca_dir: str = Field(
         default="",
-        description="Directory with persisted custom trust roots (empty = app config default)",
+        description=(
+            "Directory with persisted custom trust roots and Trust Issuer anchors "
+            "(empty = app config default)"
+        ),
     )
 
     # --- Revocation Checking ---

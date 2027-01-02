@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable
+import inspect
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -138,6 +139,8 @@ class MainWindow(QMainWindow):
         self._validation_retry_pending: list[Path] = []
         self._validation_retry_current: Path | None = None
         self._validation_retry_result: ValidationResult | None = None
+        self._validation_dialog: ValidationDialog | None = None
+        self._validation_dialog_path: Path | None = None
         self._file_details_target: Path | None = None
         self._scan_queue: list[Path] = []
         self._scan_running = False
@@ -2151,9 +2154,105 @@ class MainWindow(QMainWindow):
     def _show_validation_results_from_worker(self, path: Path, results: object) -> None:
         self._on_file_details_finished(path, results)
 
-    def _show_validation_dialog(self, result: ValidationResult) -> None:
+    def _create_validation_dialog(
+        self, result: ValidationResult, password: str | None
+    ) -> ValidationDialog:
+        """Create the dialog passing cached PDF password during construction."""
+        parameters: Mapping[str, inspect.Parameter]
+        try:
+            parameters = inspect.signature(ValidationDialog).parameters
+        except (TypeError, ValueError):
+            parameters = {}
+        accepts_password = "password" in parameters or any(
+            parameter.kind == inspect.Parameter.VAR_KEYWORD
+            for parameter in parameters.values()
+        )
+        if accepts_password:
+            return ValidationDialog(self, result=result, password=password)
         dialog = ValidationDialog(self, result=result)
-        dialog.exec()
+        setter = getattr(dialog, "set_validation_password", None)
+        if callable(setter):
+            setter(password)
+        return dialog
+
+    def _show_validation_dialog(self, result: ValidationResult) -> None:
+        password = self._pdf_passwords.get(normalize_pdf_path(result.file_path))
+        dialog = self._create_validation_dialog(result, password)
+        trust_signal = getattr(dialog, "trust_updated", None)
+        if trust_signal is not None and hasattr(trust_signal, "connect"):
+            trust_signal.connect(
+                lambda _cert, path=result.file_path: self._on_trust_updated(path)
+            )
+        self._validation_dialog = dialog
+        self._validation_dialog_path = result.file_path
+        try:
+            dialog.exec()
+        finally:
+            if self._validation_dialog is dialog:
+                self._validation_dialog = None
+                self._validation_dialog_path = None
+
+    def _on_trust_updated(self, path: Path) -> None:
+        """Revalidate a PDF after the user trusted its issuer certificate."""
+        target = Path(path)
+        self._validation_cache.pop(target, None)
+        worker = ValidateWorker([target], passwords=dict(self._pdf_passwords))
+        worker.finished.connect(self._on_trust_revalidation_finished)
+        worker.failed.connect(self._on_validation_failed)
+        start_worker(worker, self, self._threads)
+
+    @staticmethod
+    def _is_valid_and_trusted_result(result: ValidationResult) -> bool:
+        if result.error or not result.is_signed or not result.signatures:
+            return False
+        return bool(
+            result.all_valid
+            and result.all_trusted
+            and all(
+                signature.status == SignatureStatus.VALID and signature.trusted
+                for signature in result.signatures
+            )
+        )
+
+    def _refresh_open_validation_dialog(self, result: ValidationResult) -> None:
+        dialog = self._validation_dialog
+        open_path = self._validation_dialog_path
+        if dialog is None or open_path is None:
+            return
+        if normalize_pdf_path(open_path) != normalize_pdf_path(result.file_path):
+            return
+        updater = getattr(dialog, "update_result", None)
+        if callable(updater):
+            updater(result)
+
+    def _on_trust_revalidation_finished(self, results: object) -> None:
+        validated = (
+            [item for item in results if isinstance(item, ValidationResult)]
+            if isinstance(results, (list, tuple))
+            else []
+        )
+        for result in validated:
+            self._apply_validation_result(result)
+            self._refresh_open_validation_dialog(result)
+        if not validated:
+            return
+        result = validated[-1]
+        if self._is_valid_and_trusted_result(result):
+            message = _("Certificate trusted — validation refreshed")
+            self.status_label.setText(message)
+            self.statusBar().showMessage(message, 4000)
+            self.show_toast(message, tone="success")
+            return
+        if result.error:
+            message = _("Certificate trusted — validation failed: {}").format(result.error)
+            self.status_label.setText(message)
+            self.statusBar().showMessage(message, 4000)
+            self.show_toast(message, tone="error")
+            return
+        message = _("Certificate trusted — signature is still not valid and trusted")
+        self.status_label.setText(message)
+        self.statusBar().showMessage(message, 4000)
+        self.show_toast(message, tone="warning")
 
     # ---------------------------------------------------- background scan
 
