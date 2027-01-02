@@ -1115,6 +1115,67 @@ def test_sign_plan_redacts_password_from_signer_exception(monkeypatch, tmp_path:
     assert "[REDACTED]" in error
 
 
+def test_build_signing_plan_clears_password_map_when_files_iteration_raises(
+    monkeypatch,
+) -> None:
+    from pdfsigner.core.signer import signing_plan as signing_plan_module
+
+    captured: dict[str, dict] = {}
+    original = signing_plan_module._normalize_password_map
+
+    def capture(passwords, target=None):
+        result = original(passwords, target)
+        captured["map"] = result
+        return result
+
+    monkeypatch.setattr(signing_plan_module, "_normalize_password_map", capture)
+
+    class BadFiles:
+        def __iter__(self):
+            raise RuntimeError("iteration failed")
+
+    secret = "plan-password-secret"  # noqa: S105
+    with pytest.raises(RuntimeError, match="iteration failed"):
+        build_signing_plan(
+            BadFiles(),
+            {Path("secret.pdf"): secret},
+            _defaults(),
+        )
+    assert captured["map"] == {}
+
+
+def test_build_signing_plan_clears_password_map_when_password_mapping_raises(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from pdfsigner.core.signer import signing_plan as signing_plan_module
+
+    captured: dict[str, dict] = {}
+    original = signing_plan_module._normalize_password_map
+
+    def capture(passwords, target=None):
+        if target is not None:
+            captured["map"] = target
+        result = original(passwords, target)
+        captured["map"] = result
+        return result
+
+    monkeypatch.setattr(signing_plan_module, "_normalize_password_map", capture)
+
+    class BadPasswords(dict):
+        def items(self):
+            yield Path("secret.pdf"), "plan-password-secret"
+            raise RuntimeError("items failed")
+
+    plain = _make_text_pdf(tmp_path / "plain.pdf", labels=[(0, (72, 200), "Firma:")])
+    with pytest.raises(RuntimeError, match="items failed"):
+        build_signing_plan(
+            [plain],
+            BadPasswords({Path("placeholder.pdf"): "placeholder"}),
+            _defaults(),
+        )
+    assert captured["map"] == {}
+
+
 def test_custom_position_preference_and_rotation_field_placement(tmp_path: Path) -> None:
     rotated = _make_form_pdf(
         tmp_path / "rotated.pdf",

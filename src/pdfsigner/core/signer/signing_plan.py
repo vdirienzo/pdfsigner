@@ -293,8 +293,11 @@ def _coerce_override(value: Any) -> SigningPlanOverride:
         raise ValueError(f"Invalid signing plan override: {exc}") from exc
 
 
-def _normalize_password_map(passwords: Mapping[Any, str] | None) -> dict[str, str]:
-    normalized: dict[str, str] = {}
+def _normalize_password_map(
+    passwords: Mapping[Any, str] | None,
+    target: dict[str, str] | None = None,
+) -> dict[str, str]:
+    normalized = target if target is not None else {}
     if not passwords:
         return normalized
     for key, value in passwords.items():
@@ -871,12 +874,13 @@ def build_signing_plan(
     if not isinstance(defaults, SigningDefaults):
         raise TypeError("defaults must be a SigningDefaults instance")
     override_map = _normalize_override_map(overrides)
-    password_map = _normalize_password_map(passwords)
     reserved_hints: set[str] = set()
     entries: list[SigningPlanEntry] = []
-    raw_files = [files] if isinstance(files, (str, Path)) else list(files)
+    password_map: dict[str, str] = {}
     password: str | None = None
     try:
+        _normalize_password_map(passwords, password_map)
+        raw_files = [files] if isinstance(files, (str, Path)) else list(files)
         for raw_path in raw_files:
             path = Path(raw_path)
             key = path_lookup_key(path)
@@ -886,7 +890,7 @@ def build_signing_plan(
             password = None
     finally:
         # Do not keep references to passwords after planning, including on
-        # exceptions raised while normalizing/building entries.
+        # exceptions raised while normalizing/iterating/building entries.
         password = None
         password_map.clear()
     return SigningPlan(defaults=defaults, entries=tuple(entries))

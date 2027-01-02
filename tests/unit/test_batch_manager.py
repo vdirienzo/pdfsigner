@@ -382,6 +382,60 @@ class TestBatchManager:
         assert result.failed == 1
 
 
+class TestBatchSignBatchPasswordRedaction:
+    def test_sign_batch_redacts_password_in_returned_failure_result(self, temp_dir: Path):
+        pdf = temp_dir / "secret.pdf"
+        pdf.write_bytes(b"%PDF-1.4")
+        secret = "returned-error-password"  # noqa: S105
+        manager = BatchManager(MagicMock())
+
+        with patch.object(manager, "_get_signer") as mock_get_signer:
+            mock_signer = MagicMock()
+            mock_signer.sign_pdf.return_value = SigningResult(
+                success=False,
+                input_path=pdf,
+                output_path=None,
+                error=f"signer reported failure with {secret}",
+            )
+            mock_get_signer.return_value = mock_signer
+
+            result = manager.sign_batch([pdf], passwords={pdf: secret})
+
+        assert result.failed == 1
+        error = result.results[0].error or ""
+        assert secret not in error
+        assert "[REDACTED]" in error
+
+    def test_sign_batch_redacts_password_in_exception_path(self, temp_dir: Path):
+        pdf = temp_dir / "secret.pdf"
+        pdf.write_bytes(b"%PDF-1.4")
+        secret = "exception-password"  # noqa: S105
+        manager = BatchManager(MagicMock())
+
+        with patch.object(manager, "_get_signer") as mock_get_signer:
+            mock_signer = MagicMock()
+            mock_signer.sign_pdf.side_effect = RuntimeError(f"boom {secret}")
+            mock_get_signer.return_value = mock_signer
+
+            result = manager.sign_batch([pdf], passwords={pdf: secret})
+
+        assert result.failed == 1
+        error = result.results[0].error or ""
+        assert secret not in error
+        assert "[REDACTED]" in error
+
+    def test_sign_batch_empty_batch_with_passwords_returns_cleanly(self, temp_dir: Path):
+        pdf = temp_dir / "secret.pdf"
+        manager = BatchManager(MagicMock())
+
+        result = manager.sign_batch([], passwords={pdf: "secret-value"})
+
+        assert result.total == 0
+        assert result.successful == 0
+        assert result.failed == 0
+        assert result.finished_at is not None
+
+
 class TestCreateBatchManager:
     """Tests for create_batch_manager factory function."""
 

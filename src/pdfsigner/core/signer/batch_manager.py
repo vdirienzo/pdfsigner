@@ -386,108 +386,116 @@ class BatchManager:
         self.reset()
 
         normalized_passwords: dict[str, str] = {}
-        if passwords:
-            for password_path, password_value in passwords.items():
+        password: str | None = None
+        try:
+            if passwords:
+                for password_path, password_value in passwords.items():
+                    try:
+                        key = path_lookup_key(password_path)
+                    except (TypeError, ValueError):
+                        key = str(password_path)
+                    normalized_passwords[key] = password_value
+
+            total = len(pdf_files)
+            result = BatchResult(
+                total=total,
+                successful=0,
+                failed=0,
+                started_at=datetime.now(UTC),
+            )
+
+            if total == 0:
+                result.finished_at = datetime.now(UTC)
+                return result
+
+            signer = self._get_signer()
+            reserved: set[str] = set()
+            logger.info(f"Starting signing of {total} file(s)")
+
+            for i, pdf_path in enumerate(pdf_files):
+                # Check for cancellation
+                if self._cancelled.is_set():
+                    logger.info("Signing cancelled by user")
+                    break
+
+                # Notify progress
+                if progress_callback:
+                    progress = BatchProgress(
+                        total=total,
+                        completed=result.successful,
+                        failed=result.failed,
+                        current_file=pdf_path.name,
+                    )
+                    progress_callback(progress)
+
+                # Resolve the per-file password independently; never reuse a
+                # password from another file in the batch.
                 try:
-                    key = path_lookup_key(password_path)
+                    password = normalized_passwords.get(path_lookup_key(pdf_path))
                 except (TypeError, ValueError):
-                    key = str(password_path)
-                normalized_passwords[key] = password_value
+                    password = None
 
-        total = len(pdf_files)
-        result = BatchResult(
-            total=total,
-            successful=0,
-            failed=0,
-            started_at=datetime.now(UTC),
-        )
+                # Sign file; a per-file exception must not abort the batch.
+                try:
+                    signing_result = signer.sign_pdf(
+                        input_path=pdf_path,
+                        appearance=appearance,
+                        cert_id=cert_id,
+                        template_override=template_override,
+                        reason=reason,
+                        location=location,
+                        contact_info=contact_info,
+                        field_name=field_name,
+                        overwrite=overwrite,
+                        reserved=reserved,
+                        password=password,
+                        output_dir=output_dir,
+                        embed_ltv=embed_ltv,
+                    )
+                except Exception as exc:
+                    safe_error = redact_secret(exc, password)
+                    logger.warning(f"Error in {pdf_path.name}: {safe_error}")
+                    signing_result = SigningResult(
+                        success=False,
+                        input_path=pdf_path,
+                        output_path=None,
+                        error=safe_error,
+                    )
 
-        if total == 0:
+                if not signing_result.success and signing_result.error:
+                    signing_result.error = redact_secret(signing_result.error, password)
+                result.results.append(signing_result)
+                password = None
+
+                if signing_result.success:
+                    result.successful += 1
+                else:
+                    result.failed += 1
+                    logger.warning(f"Error in {pdf_path.name}: {signing_result.error}")
+
             result.finished_at = datetime.now(UTC)
-            return result
 
-        signer = self._get_signer()
-        reserved: set[str] = set()
-        logger.info(f"Starting signing of {total} file(s)")
-
-        for i, pdf_path in enumerate(pdf_files):
-            # Check for cancellation
-            if self._cancelled.is_set():
-                logger.info("Signing cancelled by user")
-                break
-
-            # Notify progress
+            # Notify final progress
             if progress_callback:
                 progress = BatchProgress(
                     total=total,
                     completed=result.successful,
                     failed=result.failed,
-                    current_file=pdf_path.name,
+                    current_file=None,
                 )
                 progress_callback(progress)
 
-            # Resolve the per-file password independently; never reuse a
-            # password from another file in the batch.
-            try:
-                password = normalized_passwords.get(path_lookup_key(pdf_path))
-            except (TypeError, ValueError):
-                password = None
-
-            # Sign file; a per-file exception must not abort the batch.
-            try:
-                signing_result = signer.sign_pdf(
-                    input_path=pdf_path,
-                    appearance=appearance,
-                    cert_id=cert_id,
-                    template_override=template_override,
-                    reason=reason,
-                    location=location,
-                    contact_info=contact_info,
-                    field_name=field_name,
-                    overwrite=overwrite,
-                    reserved=reserved,
-                    password=password,
-                    output_dir=output_dir,
-                    embed_ltv=embed_ltv,
-                )
-            except Exception as exc:
-                safe_error = redact_secret(exc, password)
-                logger.warning(f"Error in {pdf_path.name}: {safe_error}")
-                signing_result = SigningResult(
-                    success=False,
-                    input_path=pdf_path,
-                    output_path=None,
-                    error=safe_error,
-                )
-
-            result.results.append(signing_result)
-
-            if signing_result.success:
-                result.successful += 1
-            else:
-                result.failed += 1
-                logger.warning(f"Error in {pdf_path.name}: {signing_result.error}")
-
-        result.finished_at = datetime.now(UTC)
-
-        # Notify final progress
-        if progress_callback:
-            progress = BatchProgress(
-                total=total,
-                completed=result.successful,
-                failed=result.failed,
-                current_file=None,
+            # Log summary
+            duration = result.duration_seconds or 0
+            logger.info(
+                f"Batch completed: {result.successful}/{total} successful, "
+                f"{result.failed} failed, {duration:.1f}s"
             )
-            progress_callback(progress)
 
-        # Log summary
-        duration = result.duration_seconds or 0
-        logger.info(
-            f"Batch completed: {result.successful}/{total} successful, "
-            f"{result.failed} failed, {duration:.1f}s"
-        )
-
-        return result
+            return result
+        finally:
+            password = None
+            normalized_passwords.clear()
 
 
 def create_batch_manager(
