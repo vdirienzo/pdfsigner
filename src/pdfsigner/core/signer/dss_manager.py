@@ -244,24 +244,54 @@ class DSSManager:
             raise RuntimeError(f"Fallo al embeber DSS: {str(e)}") from e
 
     @staticmethod
+    def _normalize_sig_contents(sig_contents: bytes | str) -> bytes:
+        """Return uppercase ASCII for hex text or raw bytes for binary contents."""
+        if isinstance(sig_contents, str):
+            raw = sig_contents.strip().encode("ascii")
+        else:
+            raw = bytes(sig_contents)
+        hex_digits = b"0123456789abcdefABCDEF"
+        if raw and len(raw) % 2 == 0 and all(byte in hex_digits for byte in raw):
+            return raw.upper()
+        return raw
+
+    @staticmethod
     def _resolve_sig_contents(pdf_path: Path, sig_contents: bytes | str | None) -> bytes | None:
         """Normalize explicit signature contents or derive the latest signature."""
-        if isinstance(sig_contents, str):
-            return sig_contents.encode("ascii")
-        if isinstance(sig_contents, (bytes, bytearray)):
-            return bytes(sig_contents)
         if sig_contents is not None:
-            return None
+            try:
+                return DSSManager._normalize_sig_contents(sig_contents)
+            except (TypeError, ValueError, UnicodeEncodeError) as exc:
+                logger.debug(f"Could not normalize explicit sig_contents: {exc}")
+                return None
         try:
             from pyhanko.pdf_utils.reader import PdfFileReader
 
             with open(pdf_path, "rb") as stream:
                 reader = PdfFileReader(stream, strict=False)
                 signatures = list(reader.embedded_regular_signatures)
-                if signatures:
-                    contents = getattr(signatures[-1], "pkcs7_content", None)
-                    if isinstance(contents, (bytes, bytearray)):
-                        return bytes(contents)
+                if not signatures:
+                    return None
+                # pyHanko exposes signatures in signing order; pick the highest
+                # signed_revision explicitly so an older signature cannot be
+                # bound by mistake.
+                latest = signatures[-1]
+                best_revision = -1
+                for candidate in signatures:
+                    revision = getattr(candidate, "signed_revision", None)
+                    if isinstance(revision, int) and revision >= best_revision:
+                        best_revision = revision
+                        latest = candidate
+                if len(signatures) > 1:
+                    field_name = getattr(latest, "field_name", None)
+                    logger.info(
+                        f"Auto-binding DSS VRI to latest signature field {field_name!r} "
+                        f"({len(signatures)} signatures present); pass sig_contents "
+                        "explicitly to target another signature"
+                    )
+                contents = getattr(latest, "pkcs7_content", None)
+                if isinstance(contents, (bytes, bytearray)):
+                    return bytes(contents)
         except Exception as exc:
             logger.debug(f"Could not derive signature contents for VRI: {exc}")
         return None

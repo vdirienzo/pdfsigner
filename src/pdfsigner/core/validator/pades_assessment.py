@@ -14,11 +14,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from asn1crypto import keys as asn1_keys
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, padding, rsa
 from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.x509 import ocsp
+from cryptography.x509.oid import ExtendedKeyUsageOID
 from loguru import logger
 
 from pdfsigner.core.validator.validator_types import (
@@ -153,7 +156,8 @@ def _signature_content_ids(sig: Any) -> set[str]:
         from pyhanko.sign.validation.dss import DocumentSecurityStore
     except Exception:
         return set()
-    candidates = [data, data.hex().encode("ascii")]
+    hex_ascii = data.hex().encode("ascii")
+    candidates = [data, hex_ascii, hex_ascii.upper()]
     identifiers: set[str] = set()
     for candidate in candidates:
         try:
@@ -206,7 +210,7 @@ def _find_vri_entry(
 
 def _signature_status_integrity_ok(status: Any) -> tuple[bool, str | None]:
     if status is None:
-        return True, None
+        return False, "signature validation status is unavailable"
     if isinstance(status, SignatureStatus):
         if status in (SignatureStatus.INVALID, SignatureStatus.UNKNOWN):
             return False, f"signature status is {status.value}"
@@ -351,14 +355,6 @@ def _load_ocsps(container: Any, key: str) -> list[ocsp.OCSPResponse]:
     return responses
 
 
-def _cert_is_ca(cert: x509.Certificate) -> bool:
-    try:
-        ext = cert.extensions.get_extension_for_class(x509.BasicConstraints)
-        return bool(ext.value.ca)
-    except Exception:
-        return False
-
-
 def _cert_issued_by(cert: x509.Certificate, issuer: x509.Certificate) -> bool:
     if cert.issuer != issuer.subject:
         return False
@@ -390,16 +386,10 @@ def _build_cert_chain(
                 continue
             candidates.append(candidate)
         if not candidates:
-            if _cert_is_ca(current):
-                # Root omitted from DSS: the CA endpoint can act as the chain
-                # anchor while its own issuer is external.
-                return chain, True, None
             subject = current.subject.rfc4514_string()
             return chain, False, f"issuer certificate not found for {subject}"
         issuer = next((c for c in candidates if _cert_issued_by(current, c)), None)
         if issuer is None:
-            if _cert_is_ca(current):
-                return chain, True, None
             subject = current.subject.rfc4514_string()
             return chain, False, f"issuer certificate could not be verified for {subject}"
         chain.append(issuer)
@@ -430,35 +420,162 @@ def _verify_signature_bytes(
         return False
 
 
+def _hash_bytes(data: bytes, hash_algorithm: Any) -> bytes | None:
+    try:
+        digest = hashes.Hash(hash_algorithm)
+        digest.update(data)
+        return digest.finalize()
+    except Exception:
+        return None
+
+
+def _public_key_digest(cert: x509.Certificate, hash_algorithm: Any) -> bytes | None:
+    """Compute the RFC 6960 CertID/responder hash over the public key bit string."""
+    try:
+        spki_der = cert.public_key().public_bytes(
+            Encoding.DER,
+            serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        spki = asn1_keys.PublicKeyInfo.load(spki_der)
+        bit_string = spki["public_key"]
+        parsed = getattr(bit_string, "parsed", None)
+        if parsed is not None and hasattr(parsed, "dump"):
+            raw_key = parsed.dump()
+        elif isinstance(parsed, (bytes, bytearray)):
+            raw_key = bytes(parsed)
+        else:
+            contents = bytes(getattr(bit_string, "contents", b""))
+            raw_key = contents[1:] if contents else b""
+        return _hash_bytes(raw_key, hash_algorithm)
+    except Exception as exc:
+        logger.debug(f"Could not hash certificate public key for OCSP: {exc}")
+        return None
+
+
+def _ocsp_hash_algorithm_supported(algorithm: Any) -> bool:
+    return isinstance(
+        algorithm,
+        (
+            hashes.SHA1,
+            hashes.SHA224,
+            hashes.SHA256,
+            hashes.SHA384,
+            hashes.SHA512,
+        ),
+    )
+
+
+def _ocsp_certid_matches(
+    response: ocsp.OCSPResponse,
+    cert: x509.Certificate,
+    issuer: x509.Certificate,
+) -> bool:
+    try:
+        if response.serial_number != cert.serial_number:
+            return False
+        algorithm = response.hash_algorithm
+        if not _ocsp_hash_algorithm_supported(algorithm):
+            return False
+        expected_name_hash = _hash_bytes(issuer.subject.public_bytes(), algorithm)
+        expected_key_hash = _public_key_digest(issuer, algorithm)
+        if expected_name_hash is None or expected_key_hash is None:
+            return False
+        return (
+            response.issuer_name_hash == expected_name_hash
+            and response.issuer_key_hash == expected_key_hash
+        )
+    except Exception:
+        return False
+
+
+def _ocsp_response_signature_valid(
+    response: ocsp.OCSPResponse,
+    certificate: x509.Certificate,
+) -> bool:
+    try:
+        return _verify_signature_bytes(
+            certificate.public_key(),
+            response.signature,
+            response.tbs_response_bytes,
+            response.signature_hash_algorithm,
+        )
+    except Exception:
+        return False
+
+
+def _ocsp_responder_id_matches(
+    response: ocsp.OCSPResponse,
+    certificate: x509.Certificate,
+) -> bool:
+    try:
+        responder_name = response.responder_name
+        if responder_name is not None:
+            return bool(responder_name == certificate.subject)
+        responder_key_hash = response.responder_key_hash
+        if responder_key_hash is not None:
+            expected = _public_key_digest(
+                certificate,
+                hashes.SHA1(),  # noqa: S303 - RFC 6960 ResponderID key hash
+            )
+            return expected is not None and responder_key_hash == expected
+    except Exception:
+        return False
+    return False
+
+
+def _has_ocsp_signing_eku(cert: x509.Certificate) -> bool:
+    try:
+        eku = cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+        return ExtendedKeyUsageOID.OCSP_SIGNING in eku
+    except Exception:
+        return False
+
+
 def _ocsp_covers_cert(
     response: ocsp.OCSPResponse,
     cert: x509.Certificate,
     issuer: x509.Certificate | None,
     pool: list[x509.Certificate],
 ) -> bool:
+    if issuer is None:
+        return False
     try:
-        if response.serial_number != cert.serial_number:
+        if response.response_status != ocsp.OCSPResponseStatus.SUCCESSFUL:
             return False
-        signature = response.signature
-        tbs = response.tbs_response_bytes
-        hash_algorithm = response.signature_hash_algorithm
     except Exception:
         return False
+    if not _ocsp_certid_matches(response, cert, issuer):
+        return False
+
+    # Direct response from the certificate issuer.
+    if _ocsp_responder_id_matches(response, issuer) and _ocsp_response_signature_valid(
+        response, issuer
+    ):
+        return True
+
+    # Delegated OCSP responder: certificate issued by the CA, explicitly
+    # authorized for OCSP signing via id-kp-OCSPSigning, and matching the
+    # response's responder ID.
     candidates: list[x509.Certificate] = []
-    if issuer is not None:
-        candidates.append(issuer)
     try:
         candidates.extend(list(response.certificates or ()))
     except Exception as exc:
         logger.debug(f"Could not read OCSP responder certificates: {exc}")
     candidates.extend(pool)
+    issuer_der = issuer.public_bytes(Encoding.DER)
     seen: set[bytes] = set()
     for candidate in candidates:
-        der = candidate.public_bytes(Encoding.DER)
-        if der in seen:
+        candidate_der = candidate.public_bytes(Encoding.DER)
+        if candidate_der in seen or candidate_der == issuer_der:
             continue
-        seen.add(der)
-        if _verify_signature_bytes(candidate.public_key(), signature, tbs, hash_algorithm):
+        seen.add(candidate_der)
+        if not _ocsp_responder_id_matches(response, candidate):
+            continue
+        if not _has_ocsp_signing_eku(candidate):
+            continue
+        if not _cert_issued_by(candidate, issuer):
+            continue
+        if _ocsp_response_signature_valid(response, candidate):
             return True
     return False
 
@@ -504,20 +621,12 @@ def _assess_complete_revinfo(
     signer_cert = _load_cert(_cert_der(getattr(sig, "signer_cert", None)))
     vri_certs = _collect_certs_from_array(vri_entry.entry, "/Cert") if vri_entry else []
     dss_certs = _collect_certs_from_array(dss, "/Certs") if dss is not None else []
-    cms_certs: list[x509.Certificate] = []
-    if signer_cert is not None:
-        cms_certs.append(signer_cert)
-    try:
-        for embedded in getattr(sig, "other_embedded_certs", ()) or ():
-            cert = _load_cert(_cert_der(embedded))
-            if cert is not None:
-                cms_certs.append(cert)
-    except Exception as exc:
-        logger.debug(f"Could not read embedded CMS certificates: {exc}")
 
+    # Chain issuers must be available in the long-term validation evidence
+    # (DSS / VRI), not only in the signature CMS container.
     pool: list[x509.Certificate] = []
     seen_certs: set[bytes] = set()
-    for cert in [*vri_certs, *dss_certs, *cms_certs]:
+    for cert in [*vri_certs, *dss_certs]:
         der = cert.public_bytes(Encoding.DER)
         if der not in seen_certs:
             seen_certs.add(der)
@@ -735,22 +844,20 @@ def _assess_archive_timestamps(
                     f"Document timestamp {item.field_name} does not cover the DSS revision "
                     f"({item.revision} < {dss_revision})"
                 )
-        else:
-            reasons.append(
-                f"Document timestamp {item.field_name} cannot cover a missing DSS revision"
-            )
 
     if not any_posterior:
         reasons.append("Document timestamp predates the signature (B-LTA not achieved)")
         return False, False
     if any_invalid:
         reasons.append("Document timestamp is invalid or tampered")
-    if any_posterior_valid and not any_covers_dss and dss_present:
-        if not any("does not cover the DSS revision" in r for r in reasons):
-            reasons.append("Document timestamp does not cover the DSS revision")
+    if not dss_present and any_posterior_valid:
+        reasons.append("No DSS dictionary present: document timestamp cannot cover a DSS revision")
     if not any_posterior_valid:
         return False, False
-    if not any("does not cover the DSS revision" in r for r in reasons):
+    if dss_present and not any_covers_dss:
+        if not any("does not cover the DSS revision" in r for r in reasons):
+            reasons.append("Document timestamp does not cover the DSS revision")
+    if any_covers_dss:
         reasons.append("Valid document timestamp covers the DSS revision")
     return any_posterior_valid, any_covers_dss
 
@@ -774,7 +881,7 @@ def assess_pades_level(
     reader: Any,
     sig: Any,
     *,
-    status: Any = None,
+    status: Any,
     doc_timestamps: list[DocumentTimestampValidation] | None = None,
     password: str | None = None,
 ) -> LTVInfo:
@@ -850,7 +957,7 @@ def assess_pades_level(
         level = PAdESLevel.B_T
     else:
         level = PAdESLevel.B_B
-    blt_evidence = vri_entry is not None and complete_revinfo
+    blt_evidence = timestamp_ok and vri_entry is not None and complete_revinfo
     if blt_evidence:
         level = PAdESLevel.B_LT
         if archive_valid and archive_covers:

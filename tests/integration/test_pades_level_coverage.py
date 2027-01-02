@@ -11,9 +11,11 @@ import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import fitz
 import pytest
+from asn1crypto import cms
 from asn1crypto import crl as asn1_crl
 from asn1crypto import keys as asn1_keys
 from asn1crypto import x509 as asn1_x509
@@ -62,6 +64,7 @@ def _make_cert(
     not_before_days: int = -1,
     not_after_days: int = 365,
     time_stamping: bool = False,
+    ocsp_signing: bool = False,
 ) -> tuple[x509.Certificate, object]:
     key = key or _make_key()
     now = datetime.now(UTC)
@@ -94,9 +97,14 @@ def _make_cert(
             critical=False,
         )
     )
+    extended_usages = []
     if time_stamping:
+        extended_usages.append(ExtendedKeyUsageOID.TIME_STAMPING)
+    if ocsp_signing:
+        extended_usages.append(ExtendedKeyUsageOID.OCSP_SIGNING)
+    if extended_usages:
         builder = builder.add_extension(
-            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.TIME_STAMPING]),
+            x509.ExtendedKeyUsage(extended_usages),
             critical=False,
         )
     if issuer is not None and issuer_key is not None:
@@ -145,28 +153,47 @@ def _make_ocsp(
     cert: x509.Certificate,
     issuer_cert: x509.Certificate,
     issuer_key,
+    *,
+    responder_cert: x509.Certificate | None = None,
+    signer_key=None,
+    embedded_certs: list[x509.Certificate] | None = None,
 ) -> bytes:
     now = datetime.now(UTC)
-    response = (
-        ocsp.OCSPResponseBuilder()
-        .add_response(
-            cert=cert,
-            issuer=issuer_cert,
-            algorithm=hashes.SHA256(),
-            cert_status=ocsp.OCSPCertStatus.GOOD,
-            this_update=now - timedelta(minutes=5),
-            next_update=now + timedelta(days=7),
-            revocation_time=None,
-            revocation_reason=None,
-        )
-        .responder_id(ocsp.OCSPResponderEncoding.HASH, issuer_cert)
-        .sign(issuer_key, hashes.SHA256())
+    responder_target = responder_cert or issuer_cert
+    builder = ocsp.OCSPResponseBuilder().add_response(
+        cert=cert,
+        issuer=issuer_cert,
+        algorithm=hashes.SHA256(),
+        cert_status=ocsp.OCSPCertStatus.GOOD,
+        this_update=now - timedelta(minutes=5),
+        next_update=now + timedelta(days=7),
+        revocation_time=None,
+        revocation_reason=None,
     )
+    builder = builder.responder_id(
+        ocsp.OCSPResponderEncoding.HASH,
+        responder_target,
+    )
+    if embedded_certs:
+        builder = builder.certificates(embedded_certs)
+    response = builder.sign(signer_key or issuer_key, hashes.SHA256())
     return response.public_bytes(serialization.Encoding.DER)
+
+
+class _TamperedTimeStamper(DummyTimeStamper):
+    """Dummy TSA that corrupts the returned timestamp token signature."""
+
+    async def async_timestamp(self, message_digest, md_algorithm, **kwargs):
+        token = await super().async_timestamp(message_digest, md_algorithm, **kwargs)
+        data = bytearray(token.dump())
+        data[-1] ^= 0x01
+        return cms.ContentInfo.load(bytes(data))
 
 
 def _make_timestamper(
     pki: PKI,
+    *,
+    tamper_token: bool = False,
 ) -> DummyTimeStamper:
     tsa_asn1 = asn1_x509.Certificate.load(_der(pki.tsa_cert))
     tsa_key_asn1 = asn1_keys.PrivateKeyInfo.load(
@@ -180,7 +207,8 @@ def _make_timestamper(
         asn1_x509.Certificate.load(_der(cert))
         for cert in (pki.root_cert, pki.intermediate_cert, pki.tsa_cert)
     ]
-    return DummyTimeStamper(
+    cls = _TamperedTimeStamper if tamper_token else DummyTimeStamper
+    return cls(
         tsa_asn1,
         tsa_key_asn1,
         certs_to_embed=SimpleCertificateStore.from_certs(embedded),
@@ -199,6 +227,7 @@ class PKI:
     tsa_cert: x509.Certificate
     tsa_key: object
     signer: signers.SimpleSigner
+    leaf_only_signer: signers.SimpleSigner
     base_dir: Path
 
     @property
@@ -283,6 +312,12 @@ def pki(tmp_path_factory: pytest.TempPathFactory) -> PKI:
         ca_chain_files=(str(chain_path),),
         key_passphrase=None,
     )
+    leaf_only_signer = signers.SimpleSigner.load(
+        key_file=str(key_path),
+        cert_file=str(cert_path),
+        ca_chain_files=None,
+        key_passphrase=None,
+    )
     return PKI(
         root_cert=root_cert,
         root_key=root_key,
@@ -293,6 +328,7 @@ def pki(tmp_path_factory: pytest.TempPathFactory) -> PKI:
         tsa_cert=tsa_cert,
         tsa_key=tsa_key,
         signer=signer,
+        leaf_only_signer=leaf_only_signer,
         base_dir=base,
     )
 
@@ -314,10 +350,14 @@ def _sign_new(
     *,
     with_timestamp: bool = True,
     field_name: str = "Signature1",
+    signer: signers.SimpleSigner | None = None,
+    timestamper: DummyTimeStamper | None = None,
 ) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     source = _make_pdf(directory / "source.pdf")
     output = directory / "signed.pdf"
+    if timestamper is None and with_timestamp:
+        timestamper = pki.timestamper()
     with open(source, "rb") as inf:
         writer = IncrementalPdfFileWriter(inf)
         result = signers.sign_pdf(
@@ -326,8 +366,8 @@ def _sign_new(
                 field_name=field_name,
                 subfilter=SigSeedSubFilter.PADES,
             ),
-            signer=pki.signer,
-            timestamper=pki.timestamper() if with_timestamp else None,
+            signer=signer or pki.signer,
+            timestamper=timestamper,
             new_field_spec=SigFieldSpec(sig_field_name=field_name),
         )
         output.write_bytes(result.getbuffer())
@@ -403,6 +443,10 @@ def _embed_dss_vri(
         include_revinfo=include_revinfo,
     )
     DSSManager().embed_dss(pdf_path, validation_info, sig_contents=sig_contents)
+
+
+def _embed_validation_info(pdf_path: Path, validation_info: ValidationInfo) -> None:
+    DSSManager().embed_dss(pdf_path, validation_info)
 
 
 def _add_dss_without_vri(pki: PKI, pdf_path: Path) -> None:
@@ -553,10 +597,18 @@ def test_dss_manager_explicit_sig_contents_builds_matching_vri(pki: PKI, tmp_pat
     assert result.signatures[0].ltv_info.pades_level == PAdESLevel.B_LT
 
 
-def test_dss_manager_string_sig_contents_builds_vri(pki: PKI, tmp_path: Path):
-    pdf = _sign_new(pki, tmp_path / "string_vri", with_timestamp=True)
+@pytest.mark.parametrize("uppercase", [False, True])
+def test_dss_manager_string_sig_contents_builds_vri(pki: PKI, tmp_path: Path, uppercase: bool):
+    pdf = _sign_new(pki, tmp_path / f"string_vri_{uppercase}", with_timestamp=True)
     sig_contents = _latest_signature_contents(pdf)
-    _embed_dss_vri(pki, pdf, sig_contents=sig_contents.hex())
+    hex_contents = sig_contents.hex()
+    value = hex_contents.upper() if uppercase else hex_contents
+    _embed_dss_vri(pki, pdf, sig_contents=value)
+    expected_id = DocumentSecurityStore.sig_content_identifier(hex_contents.upper().encode("ascii"))
+    with open(pdf, "rb") as stream:
+        reader = PdfFileReader(stream, strict=False)
+        vri = reader.root["/DSS"]["/VRI"]
+        assert expected_id in vri
     result = pki.validator().validate(pdf)
     ltv = result.signatures[0].ltv_info
     assert ltv is not None
@@ -724,6 +776,263 @@ def test_assess_pades_level_direct_call_with_status_enum(pki: PKI, tmp_path: Pat
         )
     assert info.pades_level == PAdESLevel.B_T
     assert info.has_vri_for_signature is False
+
+
+def test_b_lt_without_signature_timestamp_stays_b_b(pki: PKI, tmp_path: Path):
+    pdf = _sign_new(pki, tmp_path / "no_ts_vri", with_timestamp=False)
+    _embed_dss_vri(pki, pdf)
+    result = pki.validator().validate(pdf)
+    ltv = result.signatures[0].ltv_info
+    assert ltv is not None
+    assert ltv.has_vri_for_signature is True
+    assert ltv.has_complete_revinfo is True
+    assert ltv.pades_level == PAdESLevel.B_B
+    assert ltv.pades_level not in (PAdESLevel.B_LT, PAdESLevel.B_LTA)
+    assert any("timestamp" in reason.lower() for reason in ltv.reasons)
+
+
+def test_b_lt_with_invalid_timestamp_status_stays_b_b(pki: PKI, tmp_path: Path):
+    from pdfsigner.core.validator.pades_assessment import assess_pades_level
+
+    pdf = _sign_new(pki, tmp_path / "invalid_ts_status", with_timestamp=True)
+    _embed_dss_vri(pki, pdf)
+    with open(pdf, "rb") as stream:
+        reader = PdfFileReader(stream, strict=False)
+        sig = reader.embedded_regular_signatures[0]
+        status = SimpleNamespace(
+            intact=True,
+            valid=True,
+            docmdp_ok=True,
+            seed_value_ok=True,
+            timestamp_validity=SimpleNamespace(valid=True, intact=False, trusted=True),
+        )
+        info = assess_pades_level(
+            pdf,
+            reader,
+            sig,
+            status=status,
+            doc_timestamps=[],
+        )
+    assert info.has_vri_for_signature is True
+    assert info.has_complete_revinfo is True
+    assert info.pades_level == PAdESLevel.B_B
+    assert any("timestamp" in reason.lower() for reason in info.reasons)
+
+
+def test_b_lt_with_tampered_attached_timestamp_stays_b_b(pki: PKI, tmp_path: Path):
+    pdf = _sign_new(
+        pki,
+        tmp_path / "tampered_attached_ts",
+        with_timestamp=True,
+        timestamper=_make_timestamper(pki, tamper_token=True),
+    )
+    _embed_dss_vri(pki, pdf)
+    result = pki.validator().validate(pdf)
+    ltv = result.signatures[0].ltv_info
+    assert ltv is not None
+    assert ltv.has_vri_for_signature is True
+    assert ltv.has_complete_revinfo is True
+    assert ltv.pades_level == PAdESLevel.B_B
+    assert ltv.pades_level not in (PAdESLevel.B_LT, PAdESLevel.B_LTA)
+    assert any("timestamp" in reason.lower() for reason in ltv.reasons)
+
+
+def test_b_lt_rejects_signer_signed_ocsp(pki: PKI, tmp_path: Path):
+    pdf = _sign_new(pki, tmp_path / "forged_signer_ocsp", with_timestamp=True)
+    forged_leaf = _make_ocsp(
+        pki.leaf_cert,
+        pki.intermediate_cert,
+        pki.leaf_key,
+        responder_cert=pki.leaf_cert,
+        signer_key=pki.leaf_key,
+    )
+    valid_intermediate = _make_ocsp(
+        pki.intermediate_cert,
+        pki.root_cert,
+        pki.root_key,
+    )
+    _embed_validation_info(
+        pdf,
+        ValidationInfo(
+            ocsp_responses=[forged_leaf, valid_intermediate],
+            crls=[],
+            certificates=pki.chain_ders,
+        ),
+    )
+    result = pki.validator().validate(pdf)
+    ltv = result.signatures[0].ltv_info
+    assert ltv is not None
+    assert ltv.has_vri_for_signature is True
+    assert ltv.has_complete_revinfo is False
+    assert ltv.pades_level not in (PAdESLevel.B_LT, PAdESLevel.B_LTA)
+
+
+def test_b_lt_rejects_ocsp_with_wrong_issuer_certid(pki: PKI, tmp_path: Path):
+    pdf = _sign_new(pki, tmp_path / "wrong_issuer_ocsp", with_timestamp=True)
+    forged_leaf = _make_ocsp(
+        pki.leaf_cert,
+        pki.root_cert,
+        pki.root_key,
+        responder_cert=pki.root_cert,
+        signer_key=pki.root_key,
+    )
+    valid_intermediate = _make_ocsp(
+        pki.intermediate_cert,
+        pki.root_cert,
+        pki.root_key,
+    )
+    _embed_validation_info(
+        pdf,
+        ValidationInfo(
+            ocsp_responses=[forged_leaf, valid_intermediate],
+            crls=[],
+            certificates=pki.chain_ders,
+        ),
+    )
+    result = pki.validator().validate(pdf)
+    ltv = result.signatures[0].ltv_info
+    assert ltv is not None
+    assert ltv.has_vri_for_signature is True
+    assert ltv.has_complete_revinfo is False
+    assert ltv.pades_level not in (PAdESLevel.B_LT, PAdESLevel.B_LTA)
+
+
+def test_b_lt_accepts_authorized_delegated_ocsp_responder(pki: PKI, tmp_path: Path):
+    delegated_cert, delegated_key = _make_cert(
+        "PAdES OCSP Responder",
+        issuer=pki.intermediate_cert,
+        issuer_key=pki.intermediate_key,
+        ca=False,
+        ocsp_signing=True,
+    )
+    pdf = _sign_new(pki, tmp_path / "delegated_ocsp", with_timestamp=True)
+    delegated_leaf = _make_ocsp(
+        pki.leaf_cert,
+        pki.intermediate_cert,
+        pki.intermediate_key,
+        responder_cert=delegated_cert,
+        signer_key=delegated_key,
+        embedded_certs=[delegated_cert],
+    )
+    valid_intermediate = _make_ocsp(
+        pki.intermediate_cert,
+        pki.root_cert,
+        pki.root_key,
+    )
+    _embed_validation_info(
+        pdf,
+        ValidationInfo(
+            ocsp_responses=[delegated_leaf, valid_intermediate],
+            crls=[],
+            certificates=pki.chain_ders,
+        ),
+    )
+    result = pki.validator().validate(pdf)
+    ltv = result.signatures[0].ltv_info
+    assert ltv is not None
+    assert ltv.has_vri_for_signature is True
+    assert ltv.has_complete_revinfo is True
+    assert ltv.pades_level == PAdESLevel.B_LT
+
+
+def test_b_lt_rejects_partial_chain_missing_root(pki: PKI, tmp_path: Path):
+    pdf = _sign_new(
+        pki,
+        tmp_path / "partial_chain",
+        with_timestamp=True,
+        signer=pki.leaf_only_signer,
+    )
+    _embed_validation_info(
+        pdf,
+        ValidationInfo(
+            ocsp_responses=[],
+            crls=pki.crl_revinfo(),
+            certificates=[_der(pki.leaf_cert), _der(pki.intermediate_cert)],
+        ),
+    )
+    result = pki.validator().validate(pdf)
+    ltv = result.signatures[0].ltv_info
+    assert ltv is not None
+    assert ltv.has_vri_for_signature is True
+    assert ltv.has_complete_revinfo is False
+    assert ltv.pades_level not in (PAdESLevel.B_LT, PAdESLevel.B_LTA)
+    assert any("chain" in reason.lower() for reason in ltv.reasons)
+
+
+def test_b_lt_requires_intermediate_revocation(pki: PKI, tmp_path: Path):
+    pdf = _sign_new(pki, tmp_path / "missing_inter_rev", with_timestamp=True)
+    _embed_validation_info(
+        pdf,
+        ValidationInfo(
+            ocsp_responses=[],
+            crls=[_make_crl(pki.intermediate_cert, pki.intermediate_key)],
+            certificates=pki.chain_ders,
+        ),
+    )
+    result = pki.validator().validate(pdf)
+    ltv = result.signatures[0].ltv_info
+    assert ltv is not None
+    assert ltv.has_vri_for_signature is True
+    assert ltv.has_complete_revinfo is False
+    assert ltv.pades_level not in (PAdESLevel.B_LT, PAdESLevel.B_LTA)
+    assert any(
+        "intermediate" in reason.lower() or "revocation" in reason.lower() for reason in ltv.reasons
+    )
+
+
+def test_assess_pades_level_requires_non_none_status(pki: PKI, tmp_path: Path):
+    from pdfsigner.core.validator.pades_assessment import assess_pades_level
+
+    pdf = _sign_new(pki, tmp_path / "status_required", with_timestamp=True)
+    with open(pdf, "rb") as stream:
+        reader = PdfFileReader(stream, strict=False)
+        sig = reader.embedded_regular_signatures[0]
+        with pytest.raises(TypeError):
+            assess_pades_level(pdf, reader, sig)
+        info = assess_pades_level(
+            pdf,
+            reader,
+            sig,
+            status=None,
+            doc_timestamps=[],
+        )
+    assert info.pades_level == PAdESLevel.UNKNOWN
+    assert info.pades_level not in (PAdESLevel.B_LT, PAdESLevel.B_LTA)
+
+
+def test_no_dss_valid_doc_timestamp_reason_is_not_misleading(pki: PKI, tmp_path: Path):
+    pdf = _sign_new(pki, tmp_path / "no_dss_ts", with_timestamp=True)
+    _add_doc_timestamp(pki, pdf)
+    result = pki.validator().validate(pdf)
+    ltv = result.signatures[0].ltv_info
+    assert ltv is not None
+    assert ltv.pades_level == PAdESLevel.B_T
+    assert ltv.archive_timestamp_valid is True
+    assert ltv.archive_timestamp_covers_dss is False
+    reasons = [reason.lower() for reason in ltv.reasons]
+    assert any("no dss" in reason for reason in reasons)
+    assert not any(
+        "valid document timestamp covers the dss revision" in reason for reason in reasons
+    )
+
+
+def test_detect_pades_level_legacy_uses_real_validation(pki: PKI, tmp_path: Path):
+    from pdfsigner.core.validator.signature_validation import detect_pades_level
+
+    pdf = _sign_new(pki, tmp_path / "legacy_real", with_timestamp=True)
+    with open(pdf, "rb") as stream:
+        reader = PdfFileReader(stream, strict=False)
+        with pytest.warns(DeprecationWarning):
+            info = detect_pades_level(pdf, reader, True)
+    assert info.pades_level == PAdESLevel.B_T
+
+    tampered = tmp_path / "legacy_tampered.pdf"
+    _tamper_signature(pdf, tampered)
+    with open(tampered, "rb") as stream:
+        reader = PdfFileReader(stream, strict=False)
+        with pytest.warns(DeprecationWarning):
+            tampered_info = detect_pades_level(tampered, reader, True)
+    assert tampered_info.pades_level == PAdESLevel.UNKNOWN
 
 
 def test_reports_show_pades_level_and_reasons(pki: PKI, tmp_path: Path):

@@ -763,6 +763,36 @@ class TestDSSManagerVRI:
         assert call_kwargs["sig_contents"] == b"AABBCC"
 
     @patch("pdfsigner.core.signer.dss_manager.DocumentSecurityStore")
+    def test_embed_dss_normalizes_lowercase_hex_string_sig_contents(
+        self, mock_dss_class, dss_manager, tmp_path
+    ):
+        pdf_path = tmp_path / "test.pdf"
+        pdf_path.write_bytes(b"mock pdf content")
+        validation_info = ValidationInfo([], [b"crl"], [])
+        mock_dss_class.add_dss = Mock()
+
+        with patch("asn1crypto.crl.CertificateList.load", return_value=Mock()):
+            dss_manager.embed_dss(pdf_path, validation_info, sig_contents="aabbcc")
+
+        call_kwargs = mock_dss_class.add_dss.call_args[1]
+        assert call_kwargs["sig_contents"] == b"AABBCC"
+
+    @patch("pdfsigner.core.signer.dss_manager.DocumentSecurityStore")
+    def test_embed_dss_normalizes_lowercase_hex_bytes_sig_contents(
+        self, mock_dss_class, dss_manager, tmp_path
+    ):
+        pdf_path = tmp_path / "test.pdf"
+        pdf_path.write_bytes(b"mock pdf content")
+        validation_info = ValidationInfo([], [b"crl"], [])
+        mock_dss_class.add_dss = Mock()
+
+        with patch("asn1crypto.crl.CertificateList.load", return_value=Mock()):
+            dss_manager.embed_dss(pdf_path, validation_info, sig_contents=b"aabbcc")
+
+        call_kwargs = mock_dss_class.add_dss.call_args[1]
+        assert call_kwargs["sig_contents"] == b"AABBCC"
+
+    @patch("pdfsigner.core.signer.dss_manager.DocumentSecurityStore")
     def test_embed_dss_without_sig_contents_on_non_pdf_passes_none(
         self, mock_dss_class, dss_manager, tmp_path
     ):

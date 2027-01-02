@@ -10,6 +10,7 @@ require PDFValidator state.
 
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -241,29 +242,56 @@ def detect_pades_level(
 
     Prefer :func:`assess_pades_level` which evaluates VRI evidence, complete
     revocation information and document timestamp revision coverage for a
-    specific signature.
+    specific signature. This wrapper validates the latest embedded signature
+    when possible instead of trusting the ``has_timestamp`` flag; the flag is
+    only used as a compatibility fallback for mocked/non-PDF readers.
     """
+    warnings.warn(
+        "detect_pades_level is deprecated; use assess_pades_level for per-signature assessment",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     try:
         signatures = list(reader.embedded_regular_signatures)
     except Exception as exc:
         logger.debug(f"Could not enumerate signatures for legacy PAdES detection: {exc}")
         signatures = []
 
-    timestamp_validity = None
-    if has_timestamp:
-        timestamp_validity = SimpleNamespace(valid=True, intact=True, trusted=True)
-    status = SimpleNamespace(
-        intact=True,
-        valid=True,
-        docmdp_ok=True,
-        seed_value_ok=True,
-        timestamp_validity=timestamp_validity,
-    )
     if signatures:
+        signature = signatures[-1]
+        status = None
+        try:
+            from pyhanko.sign.validation import validate_pdf_signature
+
+            from pdfsigner.core.validator.validation_context import (
+                ValidationPolicy,
+                build_validation_context,
+            )
+
+            policy = ValidationPolicy(use_system_roots=False, allow_network=False)
+            context = build_validation_context(reader, None, policy=policy)
+            status = validate_pdf_signature(
+                embedded_sig=signature,
+                signer_validation_context=context,
+                ts_validation_context=context,
+                skip_diff=True,
+            )
+        except Exception as exc:
+            logger.debug(f"Legacy PAdES detection could not validate signature: {exc}")
+            timestamp_validity = None
+            if has_timestamp:
+                timestamp_validity = SimpleNamespace(valid=True, intact=True, trusted=True)
+            status = SimpleNamespace(
+                intact=True,
+                valid=True,
+                docmdp_ok=True,
+                seed_value_ok=True,
+                timestamp_validity=timestamp_validity,
+            )
         return assess_pades_level(
             Path(pdf_path),
             reader,
-            signatures[-1],
+            signature,
             status=status,
             doc_timestamps=None,
         )
