@@ -683,3 +683,36 @@ msgstr "{} lässt sich ohne Passwort öffnen, erlaubt aber kein Signieren."
 
 msgid "{} opens without a password but does not allow signing. Enter the owner password:"
 msgstr "{} lässt sich ohne Passwort öffnen, erlaubt aber kein Signieren. Geben Sie das Eigentümerpasswort ein:"
+
+msgid "Signature field"
+msgstr "Signaturfeld"
+
+msgid "New signature field (automatic)"
+msgstr "Neues Signaturfeld (automatisch)"
+
+msgid "Choose an existing signature field or create a new field automatically"
+msgstr "Bestehendes Signaturfeld auswählen oder automatisch ein neues erstellen"
+
+msgid "Select an existing signature field to fill it in place instead of creating one."
+msgstr "Bestehendes Signaturfeld auswählen, um es direkt zu verwenden, statt ein neues anzulegen."
+
+msgid "Replace field appearance with stamp template"
+msgstr "Felddarstellung durch Stempelvorlage ersetzen"
+
+msgid "When unchecked, the existing signature field appearance is preserved"
+msgstr "Wenn deaktiviert, bleibt die vorhandene Darstellung des Signaturfelds erhalten"
+
+msgid "Leave unchecked to preserve the existing field appearance (/AP). Enable to render the selected stamp template inside the field."
+msgstr "Deaktiviert lassen, um die vorhandene Felddarstellung (/AP) zu erhalten. Aktivieren, um die ausgewählte Stempelvorlage im Feld darzustellen."
+
+msgid "{} — unavailable: {}"
+msgstr "{} — nicht verfügbar: {}"
+
+msgid "Field '{name}' · page {page} · rect ({rect})"
+msgstr "Feld '{name}' · Seite {page} · Rect ({rect})"
+
+msgid "Page {page} of {total} · field {name}"
+msgstr "Seite {page} von {total} · Feld {name}"
+
+msgid "Page {page} · field {name}"
+msgstr "Seite {page} · Feld {name}"

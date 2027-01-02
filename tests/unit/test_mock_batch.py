@@ -395,6 +395,21 @@ class TestMockBatchSafeOutputs:
         )
         assert result.all_successful
 
+    def test_field_name_missing_is_accepted_in_dry_run(self, tmp_path: Path):
+        pdf = _create_pdf(tmp_path / "dry-field.pdf")
+        manager = MockBatchManager(delay=0)
+        result = manager.sign_batch(
+            files=[pdf],
+            visible=False,
+            field_name="MissingField",
+            passwords={},
+            overwrite=False,
+        )
+        assert result.all_successful is True
+        assert result.successful == 1
+        assert result.failed == 0
+        assert (tmp_path / "dry-field_signed.pdf").exists()
+
     def test_collision_creates_numbered_copy_and_preserves_existing(self, temp_dir: Path):
         pdf = _create_pdf(temp_dir / "report.pdf")
         existing = temp_dir / "report_signed.pdf"

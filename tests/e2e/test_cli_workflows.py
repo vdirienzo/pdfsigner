@@ -97,6 +97,7 @@ class TestSignCommand:
         assert result.returncode == 0
         assert "--visible" in result.stdout
         assert "--page" in result.stdout
+        assert "--field" in result.stdout
         # Note: --dry-run is global flag, not in sign subcommand help
 
     def test_sign_dry_run_succeeds(self, sample_pdf):
@@ -942,3 +943,37 @@ class TestSignOutputConflictCLI:
         assert existing.read_bytes().startswith(b"%PDF-")
         numbered = sample_pdf.parent / f"{sample_pdf.stem}_signed (2).pdf"
         assert not numbered.exists()
+
+
+class TestSignFieldOptionCLI:
+    @pytest.fixture
+    def sample_pdf(self, tmp_path):
+        pdf_path = tmp_path / "field_doc.pdf"
+        doc = fitz.open()
+        page = doc.new_page(width=612, height=792)
+        page.insert_text((72, 72), "Test Document", fontsize=12)
+        doc.save(str(pdf_path))
+        doc.close()
+        return pdf_path
+
+    def test_sign_dry_run_accepts_field_option(self, sample_pdf):
+        result = subprocess.run(  # noqa: S603, S607
+            [  # noqa: S607
+                "uv",
+                "run",
+                "pdfsigner",
+                "--dry-run",
+                "sign",
+                str(sample_pdf),
+                "--field",
+                "Signature1",
+            ],
+            input="1234\n",
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        output = sample_pdf.parent / f"{sample_pdf.stem}_signed.pdf"
+        assert output.exists()
+        assert output.stat().st_size > 0

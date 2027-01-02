@@ -15,9 +15,12 @@ import pytest
 from pdfsigner.cli.sign import _sign_dry_run, _sign_real
 from pdfsigner.cli.utils import collect_pdf_passwords
 from pdfsigner.core.mock.mock_batch import MockBatchResult
-from pdfsigner.core.signer.batch_manager import BatchResult
-from pdfsigner.core.signer.pdf_signer import SigningResult
+from pdfsigner.core.signer.batch_manager import BatchManager, BatchResult
+from pdfsigner.core.signer.pdf_signer import PDFSigner, SigningResult
+from pdfsigner.core.signer.signature_fields import list_signature_fields
 from pdfsigner.main import main
+from tests.fixtures.form_pdf import create_pdf_with_fields
+from tests.fixtures.test_certificates import create_basic_pkcs12
 
 
 def _make_pdf(path: Path, text: str = "CLI PDF") -> Path:
@@ -497,3 +500,164 @@ class TestSignCommandPdfPasswords:
         out = capsys.readouterr().out
         assert "Password required" in out
         assert "1 successful, 1 failed" in out
+
+
+class TestSignCommandFieldOption:
+    def test_sign_help_shows_field_option(self, capsys):
+        with patch.object(sys, "argv", ["pdfsigner", "sign", "--help"]):
+            with pytest.raises(SystemExit) as exc_info:
+                main()
+        assert exc_info.value.code == 0
+        assert "--field" in capsys.readouterr().out
+
+    def test_main_parser_forwards_field_argument(self, monkeypatch, tmp_path):
+        pdf = _make_pdf(tmp_path / "doc.pdf")
+        captured: dict[str, object] = {}
+
+        def fake_cmd_sign(args):
+            captured["field"] = args.field
+            captured["files"] = args.files
+            return 0
+
+        monkeypatch.setattr("pdfsigner.main.cmd_sign", fake_cmd_sign)
+        with patch.object(
+            sys,
+            "argv",
+            ["pdfsigner", "--dry-run", "sign", str(pdf), "--field", "Sig1"],
+        ):
+            result = main()
+        assert result == 0
+        assert captured["field"] == "Sig1"
+        assert captured["files"] == [pdf]
+
+    def _patch_real_sign_dependencies(self, monkeypatch, tmp_path, signer):
+        class FakeHandler:
+            def initialize(self):
+                pass
+
+            def connect_token(self):
+                pass
+
+            def get_available_tokens(self):
+                return ["Token"]
+
+            def authenticate(self, pin):
+                self.pin = pin
+
+            def close(self):
+                pass
+
+        class FakeSelector:
+            def __init__(self, handler):
+                pass
+
+            def get_valid_certificates(self):
+                return [
+                    SimpleNamespace(
+                        display_name="Signer",
+                        days_until_expiry=100,
+                        is_expiring_soon=False,
+                        info=SimpleNamespace(pkcs11_id=b"cert-id"),
+                    )
+                ]
+
+        class RealBatchManager(BatchManager):
+            def __init__(self, handler, lta_handler):
+                super().__init__(signer=signer)
+
+        settings = SimpleNamespace(
+            output_suffix="_signed",
+            output_overwrite=False,
+            ltv_enabled=False,
+            ltv_fail_open=True,
+            ltv_ocsp_timeout=10,
+            ltv_crl_timeout=30,
+            ltv_prefer_ocsp=True,
+            archive_ts_enabled=False,
+            archive_ts_auto=False,
+            tsa_url="",
+            archive_ts_tsa_urls=[],
+            signature_template="",
+        )
+        monkeypatch.setattr("pdfsigner.cli.sign.NSSHandler", FakeHandler)
+        monkeypatch.setattr("pdfsigner.cli.sign.CertificateSelector", FakeSelector)
+        monkeypatch.setattr("pdfsigner.cli.sign.BatchManager", RealBatchManager)
+        monkeypatch.setattr(
+            "pdfsigner.cli.sign.create_lta_handler_from_settings",
+            lambda: None,
+        )
+        monkeypatch.setattr("pdfsigner.cli.sign.get_pin_from_user", lambda: "1234")
+        monkeypatch.setattr(
+            "pdfsigner.cli.sign.collect_pdf_passwords",
+            lambda files: ({}, {}),
+        )
+        monkeypatch.setattr("pdfsigner.core.signer.pdf_signer.get_settings", lambda: settings)
+        monkeypatch.setattr("pdfsigner.core.signer.stamp_builder.get_settings", lambda: settings)
+        monkeypatch.setattr(PDFSigner, "_log_signing_success", lambda self, *a, **k: None)
+        monkeypatch.setattr(PDFSigner, "_log_signing_failure", lambda self, *a, **k: None)
+
+    @staticmethod
+    def _args(field_name: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            cert=None,
+            page="last",
+            visible=False,
+            qr_code=False,
+            reason=None,
+            location=None,
+            contact=None,
+            overwrite=False,
+            field=field_name,
+            scan_phi=False,
+        )
+
+    def test_real_sign_fills_existing_field_without_creating_another(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from pdfsigner.core.certificate.pkcs12_certificate import create_pkcs12_signer
+
+        p12_path, password = create_basic_pkcs12(tmp_path / "signer.p12")
+        signer = create_pkcs12_signer(p12_path, password)
+        self._patch_real_sign_dependencies(monkeypatch, tmp_path, signer)
+        pdf = create_pdf_with_fields(
+            tmp_path / "with_field.pdf",
+            [{"name": "Sig1", "page": 0, "rect": (72, 72, 272, 132)}],
+            pages=1,
+        )
+        original = pdf.read_bytes()
+
+        result = _sign_real(self._args("Sig1"), [pdf])
+
+        assert result == 0, capsys.readouterr().out
+        output = tmp_path / "with_field_signed.pdf"
+        assert output.exists()
+        assert output.read_bytes().startswith(original)
+        fields = list_signature_fields(output)
+        assert [field.name for field in fields] == ["Sig1"]
+        assert fields[0].is_signed is True
+        assert list_signature_fields(pdf)[0].is_signed is False
+
+    def test_real_sign_missing_field_fails_clearly_without_output(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from pdfsigner.core.certificate.pkcs12_certificate import create_pkcs12_signer
+
+        p12_path, password = create_basic_pkcs12(tmp_path / "signer.p12")
+        signer = create_pkcs12_signer(p12_path, password)
+        self._patch_real_sign_dependencies(monkeypatch, tmp_path, signer)
+        pdf = create_pdf_with_fields(
+            tmp_path / "missing_field.pdf",
+            [{"name": "Sig1", "page": 0}],
+            pages=1,
+        )
+
+        result = _sign_real(self._args("NoSuchField"), [pdf])
+
+        assert result == 1
+        output = tmp_path / "missing_field_signed.pdf"
+        assert not output.exists()
+        assert not list(tmp_path.glob(".*.tmp.*"))
+        stdout = capsys.readouterr().out
+        assert "missing_field.pdf" in stdout
+        assert "NoSuchField" in stdout
+        assert "not found" in stdout.lower()

@@ -551,6 +551,37 @@ class TestPdfPlacementView:
         assert not view.grab().isNull()
         view.close()
 
+    def test_field_overlay_draws_existing_field_rectangle(self, qapp, placement_view):
+        view, _, _ = placement_view
+        view.set_page(_page_image(60, 84), 400.0, 400.0)
+        view.set_stamp_size(20.0, 10.0)
+        view.show()
+        qapp.processEvents()
+        view.grab()
+        base = view.grab().toImage()
+
+        assert view.field_rect is None
+        view.set_field_overlay((50.0, 100.0, 200.0, 180.0), "Sig1")
+        assert view.field_rect == (50.0, 100.0, 200.0, 180.0)
+        assert view._field_display_rect() == (50.0, 220.0, 200.0, 300.0)
+        qapp.processEvents()
+        overlaid = view.grab().toImage()
+        assert overlaid != base
+
+        view.clear_field_overlay()
+        assert view.field_rect is None
+        assert view._field_label == ""
+        qapp.processEvents()
+        assert view.grab().toImage() == base
+
+        view.set_field_overlay(None, "ignored")
+        assert view.field_rect is None
+        with pytest.raises(ValueError):
+            view.set_field_overlay((1.0, 2.0, 3.0))
+        with pytest.raises(ValueError):
+            view.set_field_overlay((1.0, 2.0, float("nan"), 4.0))
+        view.close()
+
     def test_hover_updates_cursor_and_focus_flag(self, placement_view):
         view, _, _ = placement_view
         view.set_page(_page_image(), 400.0, 400.0)

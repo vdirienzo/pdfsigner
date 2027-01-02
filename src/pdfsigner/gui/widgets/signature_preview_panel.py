@@ -13,6 +13,7 @@ waiting for the event loop.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
@@ -66,6 +67,7 @@ from pdfsigner.i18n import _
 
 MM_TO_PT = 72.0 / 25.4
 PAGE_MARGIN_PT = 36.0
+_UNSET = object()
 
 
 def format_preview_panel_error(error: PdfPreviewError) -> str:
@@ -131,6 +133,31 @@ def compute_stamp_display_rect(
     return (x0, y0, x0 + width, y0 + height)
 
 
+def field_rect_to_display_rect(
+    field_rect: tuple[float, float, float, float],
+    page_width: float,
+    page_height: float,
+) -> tuple[float, float, float, float] | None:
+    """Convert a PDF user-space widget rectangle to displayed page points."""
+    try:
+        x0, y0, x1, y1 = (float(value) for value in field_rect)
+    except (TypeError, ValueError):
+        return None
+    if not all(math.isfinite(value) for value in (x0, y0, x1, y1)):
+        return None
+    if page_width <= 0.0 or page_height <= 0.0:
+        return None
+    left, right = sorted((x0, x1))
+    bottom, top = sorted((y0, y1))
+    display_x0 = min(max(left, 0.0), page_width)
+    display_x1 = min(max(right, 0.0), page_width)
+    display_y0 = min(max(page_height - top, 0.0), page_height)
+    display_y1 = min(max(page_height - bottom, 0.0), page_height)
+    if display_x1 - display_x0 <= 0.5 or display_y1 - display_y0 <= 0.5:
+        return None
+    return (display_x0, display_y0, display_x1, display_y1)
+
+
 def compose_page_preview(
     page_image: QImage,
     page_width: float,
@@ -142,15 +169,93 @@ def compose_page_preview(
     height_mm: float,
     preference: PositionPreference,
     custom_position: CustomPosition | None = None,
+    field_rect: tuple[float, float, float, float] | None = None,
+    field_name: str | None = None,
+    field_replace: bool = False,
 ) -> QImage:
-    """Return a copy of the rendered page with the stamp overlaid."""
+    """Return a copy of the rendered page with the stamp or field overlaid."""
     result = page_image.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
-    if not visible or width_mm <= 0.0 or height_mm <= 0.0:
+    if field_rect is None and (not visible or width_mm <= 0.0 or height_mm <= 0.0):
         return result
 
     image_width = float(result.width())
     image_height = float(result.height())
     if image_width <= 0.0 or image_height <= 0.0:
+        return result
+
+    if field_rect is not None:
+        display_rect = field_rect_to_display_rect(field_rect, page_width, page_height)
+        if display_rect is None:
+            return result
+        fx0, fy0, fx1, fy1 = display_rect
+        sx = image_width / page_width
+        sy = image_height / page_height
+        box = QRectF(fx0 * sx, fy0 * sy, (fx1 - fx0) * sx, (fy1 - fy0) * sy)
+        if box.width() <= 0.5 or box.height() <= 0.5:
+            return result
+        tokens = theme.current_tokens()
+        accent = QColor(tokens["accent"])
+        border = QPen(accent)
+        border.setWidthF(2.0)
+        border.setStyle(Qt.PenStyle.DashLine)
+        radius = max(2.0, min(8.0, min(box.width(), box.height()) * 0.12))
+        clip_path = QPainterPath()
+        clip_path.addRoundedRect(box, radius, radius)
+        template_image = (
+            render_template_qimage(template, width_px=240) if template and field_replace else None
+        )
+        painter = QPainter(result)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            if field_replace:
+                painter.save()
+                painter.setClipPath(clip_path)
+                drew_template = False
+                if template_image is not None and not template_image.isNull():
+                    image_w = float(template_image.width())
+                    image_h = float(template_image.height())
+                    if image_w > 0.0 and image_h > 0.0:
+                        offset_x, offset_y, draw_w, draw_h = fit_stamp_in_box(
+                            image_w,
+                            image_h,
+                            box.width(),
+                            box.height(),
+                        )
+                        painter.drawImage(
+                            QRectF(
+                                box.x() + offset_x,
+                                box.y() + offset_y,
+                                draw_w,
+                                draw_h,
+                            ),
+                            template_image,
+                        )
+                        drew_template = True
+                if not drew_template:
+                    fill = QColor(accent)
+                    fill.setAlpha(38)
+                    painter.fillRect(box, fill)
+                painter.restore()
+            else:
+                fill = QColor(accent)
+                fill.setAlpha(28)
+                painter.fillRect(box, fill)
+            painter.setPen(border)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(box, radius, radius)
+            label_text = field_name or _("Signature field")
+            if box.width() >= 48.0 and box.height() >= 16.0 and label_text:
+                label_color = QColor(accent)
+                label_color.setAlpha(220)
+                painter.setPen(QPen(label_color))
+                font = QFont(painter.font())
+                font.setBold(True)
+                font.setPixelSize(max(8, int(min(box.height() * 0.28, 12.0))))
+                painter.setFont(font)
+                painter.drawText(box, Qt.AlignmentFlag.AlignCenter, label_text)
+        finally:
+            painter.end()
         return result
 
     stamp_rect = compute_stamp_display_rect(
@@ -256,6 +361,10 @@ class _PreviewSnapshot:
     preference: PositionPreference
     custom_position: CustomPosition | None
     password: str | None = field(default=None, repr=False)
+    field_rect: tuple[float, float, float, float] | None = None
+    field_page: int | None = None
+    field_name: str | None = None
+    field_replace: bool = False
 
 
 @dataclass(frozen=True)
@@ -267,6 +376,8 @@ class _PreviewRenderResult:
     image: QImage
     template: str
     visible: bool
+    field_name: str | None = None
+    field_rect: tuple[float, float, float, float] | None = None
 
 
 def render_preview_snapshot(
@@ -280,9 +391,12 @@ def render_preview_snapshot(
     The PDF helpers only touch ``fitz`` and ``QImage``; this function is safe
     to call from a ``QThreadPool`` worker as well as from the GUI thread.
     """
+    page_spec = snapshot.page_spec
+    if snapshot.field_page is not None:
+        page_spec = str(snapshot.field_page + 1)
     page_index, total_pages = determine_preview_page(
         snapshot.path,
-        snapshot.page_spec,
+        page_spec,
         password=snapshot.password,
     )
     rendered = render_pdf_page(
@@ -303,6 +417,9 @@ def render_preview_snapshot(
         height_mm=snapshot.height_mm,
         preference=snapshot.preference,
         custom_position=snapshot.custom_position,
+        field_rect=snapshot.field_rect,
+        field_name=snapshot.field_name,
+        field_replace=snapshot.field_replace,
     )
     if composite.isNull():
         raise ValueError("Rendered preview is empty")
@@ -312,6 +429,8 @@ def render_preview_snapshot(
         image=composite,
         template=snapshot.template,
         visible=snapshot.visible,
+        field_name=snapshot.field_name,
+        field_rect=snapshot.field_rect,
     )
 
 
@@ -392,6 +511,10 @@ class SignaturePreviewPanel(QWidget):
         self._visible = False
         self._appearance: SignatureAppearance | None = None
         self._custom_position: CustomPosition | None = None
+        self._field_info: Any = None
+        self._field_name: str | None = None
+        self._field_rect: tuple[float, float, float, float] | None = None
+        self._field_page: int | None = None
         self._state = "empty"
         self._generation = 0
         self._closed = False
@@ -403,6 +526,8 @@ class SignaturePreviewPanel(QWidget):
         self.last_template = ""
         self.last_visible = False
         self.last_image: QImage | None = None
+        self.last_field_name: str | None = None
+        self.last_field_rect: tuple[float, float, float, float] | None = None
         self._base_pixmap: QPixmap | None = None
 
         self._refresh_timer = QTimer(self)
@@ -475,6 +600,21 @@ class SignaturePreviewPanel(QWidget):
         """Current preview state: ``empty``, ``loading``, ``ready`` or ``error``."""
         return self._state
 
+    @property
+    def field_name(self) -> str | None:
+        """Name of the existing field currently overlaid, if any."""
+        return self._field_name
+
+    @property
+    def field_rect(self) -> tuple[float, float, float, float] | None:
+        """Rectangle in PDF points of the existing field currently overlaid."""
+        return self._field_rect
+
+    @property
+    def field_page(self) -> int | None:
+        """Zero-based page of the existing field currently overlaid."""
+        return self._field_page
+
     def clear_pdf_passwords(self) -> None:
         """Drop in-memory PDF passwords without scheduling a render."""
         self._pdf_passwords.clear()
@@ -526,6 +666,7 @@ class SignaturePreviewPanel(QWidget):
         visible: bool,
         appearance: SignatureAppearance | None = None,
         custom_position: CustomPosition | None = None,
+        field_info: Any = _UNSET,
     ) -> None:
         """Update the preview configuration and schedule a debounced render."""
         self._generation += 1
@@ -537,10 +678,48 @@ class SignaturePreviewPanel(QWidget):
         self._custom_position = (
             custom_position if isinstance(custom_position, CustomPosition) else None
         )
+        if field_info is not _UNSET:
+            self._apply_field_info(field_info)
         if not self._files:
             self._set_empty_state()
             return
         self._schedule_refresh()
+
+    def set_field_overlay(self, field_info: Any = None) -> None:
+        """Show or clear an existing signature field rectangle in the preview."""
+        self._generation += 1
+        self._apply_field_info(field_info)
+        if not self._files:
+            self._set_empty_state()
+            return
+        self._schedule_refresh()
+
+    def _apply_field_info(self, field_info: Any) -> None:
+        self._field_info = field_info
+        if field_info is None:
+            self._field_name = None
+            self._field_rect = None
+            self._field_page = None
+            return
+        name = getattr(field_info, "name", None)
+        self._field_name = str(name) if isinstance(name, str) and name else None
+        rect = getattr(field_info, "rect", None)
+        if isinstance(rect, (tuple, list)) and len(rect) == 4:
+            try:
+                parsed = tuple(float(value) for value in rect)
+            except (TypeError, ValueError):
+                parsed = None
+            if parsed is not None and all(math.isfinite(value) for value in parsed):
+                self._field_rect = (parsed[0], parsed[1], parsed[2], parsed[3])
+            else:
+                self._field_rect = None
+        else:
+            self._field_rect = None
+        page_index = getattr(field_info, "page_index", None)
+        if isinstance(page_index, int) and not isinstance(page_index, bool) and page_index >= 0:
+            self._field_page = page_index
+        else:
+            self._field_page = None
 
     def refresh_now(self) -> None:
         """Render the preview synchronously.
@@ -581,6 +760,7 @@ class SignaturePreviewPanel(QWidget):
         width_mm, height_mm, preference, custom = self._resolve_overlay_options()
         path = self._files[0]
         password = self._pdf_passwords.get(normalize_pdf_path(path))
+        field_replace = bool(getattr(self._appearance, "replace_field_appearance", False))
         return _PreviewSnapshot(
             path=path,
             page_spec=self._page_spec or "last",
@@ -591,6 +771,10 @@ class SignaturePreviewPanel(QWidget):
             preference=preference,
             custom_position=custom,
             password=password,
+            field_rect=self._field_rect,
+            field_page=self._field_page,
+            field_name=self._field_name,
+            field_replace=field_replace,
         )
 
     @Slot()
@@ -682,6 +866,8 @@ class SignaturePreviewPanel(QWidget):
         self.last_template = ""
         self.last_visible = False
         self.last_image = None
+        self.last_field_name = None
+        self.last_field_rect = None
         self._base_pixmap = None
         self._set_state("empty")
         self.preview_label.clear()
@@ -700,6 +886,8 @@ class SignaturePreviewPanel(QWidget):
         self.last_template = ""
         self.last_visible = False
         self.last_image = None
+        self.last_field_name = None
+        self.last_field_rect = None
         self._base_pixmap = None
         self._set_state("error")
         self.preview_label.clear()
@@ -807,24 +995,39 @@ class SignaturePreviewPanel(QWidget):
         self.total_pages = result.total_pages
         self.last_template = result.template
         self.last_visible = result.visible
+        self.last_field_name = result.field_name
+        self.last_field_rect = result.field_rect
         self.preview_label.setText("")
         self.placeholder_label.clear()
         self.preview_stack.setCurrentWidget(self.preview_label)
         self._update_display_pixmap()
         self._set_state("ready")
-        if result.visible:
-            mode = _("visible stamp")
+        if result.field_name:
+            if result.total_pages > 0:
+                status = _("Page {page} of {total} · field {name}").format(
+                    page=result.page_index + 1,
+                    total=result.total_pages,
+                    name=result.field_name,
+                )
+            else:
+                status = _("Page {page} · field {name}").format(
+                    page=result.page_index + 1,
+                    name=result.field_name,
+                )
         else:
-            mode = _("metadata only")
-        if result.total_pages > 0:
-            status = _("Page {page} of {total} · {mode}").format(
-                page=result.page_index + 1,
-                total=result.total_pages,
-                mode=mode,
-            )
-        else:
-            status = _("Page {page} · {mode}").format(
-                page=result.page_index + 1,
-                mode=mode,
-            )
+            if result.visible:
+                mode = _("visible stamp")
+            else:
+                mode = _("metadata only")
+            if result.total_pages > 0:
+                status = _("Page {page} of {total} · {mode}").format(
+                    page=result.page_index + 1,
+                    total=result.total_pages,
+                    mode=mode,
+                )
+            else:
+                status = _("Page {page} · {mode}").format(
+                    page=result.page_index + 1,
+                    mode=mode,
+                )
         self._set_status(status, error=False)

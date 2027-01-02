@@ -129,6 +129,7 @@ class SignRequest:
     p12_password: str = field(default="", repr=False)
     field_name: str | None = None
     pdf_passwords: dict[Path, str] = field(default_factory=dict, repr=False)
+    replace_field_appearance: bool = False
 
     def __post_init__(self) -> None:
         self.pdf_passwords = normalize_pdf_passwords(self.pdf_passwords)

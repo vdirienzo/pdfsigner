@@ -682,3 +682,36 @@ msgstr "{} opens without a password but does not allow signing."
 
 msgid "{} opens without a password but does not allow signing. Enter the owner password:"
 msgstr "{} opens without a password but does not allow signing. Enter the owner password:"
+
+msgid "Signature field"
+msgstr "Signature field"
+
+msgid "New signature field (automatic)"
+msgstr "New signature field (automatic)"
+
+msgid "Choose an existing signature field or create a new field automatically"
+msgstr "Choose an existing signature field or create a new field automatically"
+
+msgid "Select an existing signature field to fill it in place instead of creating one."
+msgstr "Select an existing signature field to fill it in place instead of creating one."
+
+msgid "Replace field appearance with stamp template"
+msgstr "Replace field appearance with stamp template"
+
+msgid "When unchecked, the existing signature field appearance is preserved"
+msgstr "When unchecked, the existing signature field appearance is preserved"
+
+msgid "Leave unchecked to preserve the existing field appearance (/AP). Enable to render the selected stamp template inside the field."
+msgstr "Leave unchecked to preserve the existing field appearance (/AP). Enable to render the selected stamp template inside the field."
+
+msgid "{} — unavailable: {}"
+msgstr "{} — unavailable: {}"
+
+msgid "Field '{name}' · page {page} · rect ({rect})"
+msgstr "Field '{name}' · page {page} · rect ({rect})"
+
+msgid "Page {page} of {total} · field {name}"
+msgstr "Page {page} of {total} · field {name}"
+
+msgid "Page {page} · field {name}"
+msgstr "Page {page} · field {name}"
