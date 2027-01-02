@@ -49,6 +49,8 @@ class PdfInspection:
     state: str
     encrypted: bool = False
     error: str | None = None
+    can_fill_existing_field: bool = True
+    can_create_new_field: bool = True
 
     @property
     def needs_password_prompt(self) -> bool:

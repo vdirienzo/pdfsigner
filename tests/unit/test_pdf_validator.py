@@ -199,6 +199,35 @@ class TestPDFValidator:
         assert result.is_signed is False
         assert result.error is not None
 
+    def test_validate_encrypted_pdf_reports_error_not_unsigned_success(self, temp_dir: Path):
+        """Encrypted PDFs must fail clearly instead of reporting valid/unsigned."""
+        import fitz
+
+        validator = PDFValidator()
+        encrypted = temp_dir / "encrypted.pdf"
+        doc = fitz.open()
+        try:
+            page = doc.new_page(width=300, height=400)
+            page.insert_text((72, 72), "Encrypted content")
+            doc.save(
+                str(encrypted),
+                encryption=fitz.PDF_ENCRYPT_AES_256,
+                owner_pw="owner-secret",
+                user_pw="pdf-secret",
+            )
+        finally:
+            doc.close()
+
+        result = validator.validate(encrypted)
+
+        assert result.is_signed is False
+        assert result.signature_count == 0
+        assert result.all_valid is False
+        assert result.all_trusted is False
+        assert result.error is not None
+        assert "encrypted" in result.error.lower()
+        assert "password" in result.error.lower()
+
     def test_get_signature_count_unsigned(self, sample_pdf: Path):
         """Test signature count for unsigned PDF."""
         validator = PDFValidator()

@@ -145,6 +145,32 @@ def authenticate_reader(
     return auth_result
 
 
+def get_signing_permission_capabilities(
+    auth_result: AuthResult | None,
+) -> tuple[bool, bool]:
+    """Return ``(can_fill_existing_field, can_create_new_field)``.
+
+    ``auth_result=None`` means an unencrypted PDF, and owner authentication
+    grants every permission. Unknown or unsupported permission data fails
+    closed.
+    """
+    if auth_result is None or auth_result.status == AuthStatus.OWNER:
+        return True, True
+    if auth_result.status != AuthStatus.USER:
+        return False, False
+
+    permissions = auth_result.permission_flags
+    if not isinstance(permissions, StandardPermissions):
+        return False, False
+
+    can_fill = (
+        StandardPermissions.ALLOW_FORM_FILLING in permissions
+        or StandardPermissions.ALLOW_ANNOTS_FORM_FILLING in permissions
+    )
+    can_create = StandardPermissions.ALLOW_MODIFICATION_GENERIC in permissions
+    return can_fill, can_create
+
+
 def check_signing_permissions(
     auth_result: AuthResult | None,
     *,
@@ -213,6 +239,8 @@ class PdfAccessInfo:
     state: str
     auth_status: str | None = None
     detail: str = ""
+    can_fill_existing_field: bool | None = None
+    can_create_new_field: bool | None = None
 
     @property
     def needs_password_prompt(self) -> bool:
@@ -263,7 +291,13 @@ def probe_pdf_access(
                         state="unreadable",
                         detail=str(exc),
                     )
-                return PdfAccessInfo(path=path, encrypted=False, state="ok")
+                return PdfAccessInfo(
+                    path=path,
+                    encrypted=False,
+                    state="ok",
+                    can_fill_existing_field=True,
+                    can_create_new_field=True,
+                )
 
             try:
                 auth_result = authenticate_reader(reader, password)
@@ -278,28 +312,31 @@ def probe_pdf_access(
                     detail=str(exc),
                 )
 
+            can_fill, can_create = get_signing_permission_capabilities(auth_result)
+            auth_status = None
+            if auth_result is not None:
+                auth_status = getattr(auth_result.status, "name", str(auth_result.status))
+
             try:
                 check_signing_permissions(auth_result, create_new_field=create_new_field)
             except PDFPermissionError as exc:
-                auth_status = None
-                if auth_result is not None:
-                    auth_status = getattr(auth_result.status, "name", str(auth_result.status))
                 return PdfAccessInfo(
                     path=path,
                     encrypted=True,
                     state="owner_required",
                     auth_status=auth_status,
                     detail=str(exc),
+                    can_fill_existing_field=can_fill,
+                    can_create_new_field=can_create,
                 )
 
-            auth_status = None
-            if auth_result is not None:
-                auth_status = getattr(auth_result.status, "name", str(auth_result.status))
             return PdfAccessInfo(
                 path=path,
                 encrypted=True,
                 state="ok",
                 auth_status=auth_status,
+                can_fill_existing_field=can_fill,
+                can_create_new_field=can_create,
             )
     except OSError as exc:
         return PdfAccessInfo(

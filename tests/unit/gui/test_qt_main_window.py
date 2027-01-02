@@ -750,11 +750,60 @@ class TestMainWindowSigning:
         window.job_panel.open_folder_button.click()
         assert opened_urls == [QUrl.fromLocalFile(str(tmp_path))]
 
+    def test_dry_run_encrypted_pdf_does_not_prompt_and_warns(
+        self, make_window, gui_env, tmp_path, monkeypatch
+    ):
+        _settings, _store, qapp = gui_env
+        window = make_window()
+        pdf = _make_encrypted_pdf(tmp_path / "encrypted_dry_run.pdf")
+        original = pdf.read_bytes()
+        window.add_files([str(pdf)])
+
+        def fail_password_prompt(*args, **kwargs):
+            raise AssertionError("dry-run must not prompt for PDF passwords")
+
+        monkeypatch.setattr(
+            PasswordDialog, "ask_password", staticmethod(fail_password_prompt)
+        )
+
+        class FastMockBatchManager:
+            def __init__(self, *args, **kwargs):
+                from pdfsigner.core.mock import MockBatchManager
+
+                self._inner = MockBatchManager(*args, **kwargs)
+
+            def sign_batch(self, **kwargs):
+                self._inner.delay = 0.0
+                return self._inner.sign_batch(**kwargs)
+
+        monkeypatch.setattr("pdfsigner.gui.services.MockBatchManager", FastMockBatchManager)
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", lambda *a, **k: "1234")
+        self._patch_options(monkeypatch)
+
+        window.sign_files()
+        assert _wait_until(
+            qapp,
+            lambda: window.file_list.get_status(pdf) == "signed"
+            and not window._signing_active
+            and not window._preflight_active
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=8.0,
+        )
+        output = tmp_path / "encrypted_dry_run_signed.pdf"
+        assert output.exists()
+        assert output.read_bytes() == original
+        assert not window.job_panel.warnings_label.isHidden()
+        assert "Dry-run: encrypted PDF simulated without password" in (
+            window.job_panel.warnings_label.text()
+        )
+        assert window._pdf_passwords == {}
+
     def test_encrypted_preflight_prompts_before_options_and_clears_secret(
         self, make_window, gui_env, tmp_path, monkeypatch
     ):
         _settings, _store, qapp = gui_env
         window = make_window()
+        _settings.dry_run = False
         pdf = _make_encrypted_pdf(tmp_path / "encrypted.pdf")
         window.add_files([str(pdf)])
         calls: list[str] = []
@@ -2057,6 +2106,7 @@ class TestMainWindowSignatureFieldOptions:
     ):
         _settings, _store, qapp = gui_env
         window = make_window()
+        _settings.dry_run = False
         pdf = _make_encrypted_pdf(tmp_path / "locked.pdf")
         window.add_files([str(pdf)])
         dialog_kwargs: dict[str, object] = {}

@@ -104,10 +104,9 @@ def _sign_dry_run(args: argparse.Namespace, pdf_files: list[Path]) -> int:
         print(f"\r[DRY-RUN] [{pct:5.1f}%] {current:<40} {status}", end="", flush=True)
 
     overwrite = True if getattr(args, "overwrite", False) else None
-    passwords, password_failures = collect_pdf_passwords(pdf_files)
-    signable_files = [
-        path for path in pdf_files if _canonical_pdf_path(path) not in password_failures
-    ]
+    # Dry-run never prompts for PDF passwords and never decrypts encrypted
+    # inputs; MockBatchManager copies encrypted files as-is with a warning.
+    signable_files = list(pdf_files)
 
     print()
     result = batch_manager.sign_batch(
@@ -118,15 +117,15 @@ def _sign_dry_run(args: argparse.Namespace, pdf_files: list[Path]) -> int:
         qr_enabled=qr_enabled,
         progress_callback=progress_callback,
         field_name=getattr(args, "field", None),
-        passwords=passwords,
+        passwords={},
         overwrite=overwrite,
     )
-    _merge_password_failures(result, password_failures)
     print()
 
     nss_handler.close()
 
     print("\n" + "-" * 60)
+    _print_result_warnings(result)
     if result.all_successful:
         print(f"✓ [DRY-RUN] {result.successful} file(s) copied with _signed suffix")
         print("\n⚠️  Note: Files are NOT actually signed.")
@@ -315,7 +314,11 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
         print(f"\r[{pct:5.1f}%] {current:<50}", end="", flush=True)
 
     overwrite = True if getattr(args, "overwrite", False) else None
-    passwords, password_failures = collect_pdf_passwords(pdf_files)
+    field_name = getattr(args, "field", None)
+    passwords, password_failures = collect_pdf_passwords(
+        pdf_files,
+        create_new_field=field_name is None,
+    )
     signable_files = [
         path for path in pdf_files if _canonical_pdf_path(path) not in password_failures
     ]
@@ -329,7 +332,7 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
         reason=reason,
         location=location,
         contact_info=contact_info,
-        field_name=getattr(args, "field", None),
+        field_name=field_name,
         passwords=passwords,
         overwrite=overwrite,
     )
@@ -338,6 +341,7 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
 
     nss_handler.close()
 
+    _print_result_warnings(result)
     if result.all_successful:
         print(f"\n✓ {result.successful} file(s) signed successfully")
         return 0
@@ -346,6 +350,28 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
         for path, error in result.get_failed_files():
             print(f"  ✗ {path.name}: {error}")
         return 1
+
+
+def _print_result_warnings(result) -> None:
+    """Print non-fatal per-file signing warnings without secrets."""
+    if result is None:
+        return
+    seen: set[tuple[str, str]] = set()
+    for item in getattr(result, "results", None) or []:
+        raw_warnings = getattr(item, "warnings", None)
+        if not isinstance(raw_warnings, (list, tuple)):
+            continue
+        raw_path = getattr(item, "input_path", None)
+        name = Path(raw_path).name if raw_path else "PDF"
+        for raw_warning in raw_warnings:
+            text = str(raw_warning).strip()
+            if not text:
+                continue
+            key = (name, text)
+            if key in seen:
+                continue
+            seen.add(key)
+            print(f"  ⚠ {name}: {text}")
 
 
 def _canonical_pdf_path(path: Path | str) -> Path:

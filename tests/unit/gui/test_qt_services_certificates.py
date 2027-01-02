@@ -9,11 +9,16 @@ from types import SimpleNamespace
 import fitz
 import pytest
 from loguru import logger
+from pyhanko.pdf_utils.crypt.permissions import StandardPermissions
 from PySide6.QtTest import QSignalSpy
 
-from pdfsigner.core.certificate.pkcs12_certificate import Pkcs12CertificateInfo
+from pdfsigner.core.certificate.pkcs12_certificate import (
+    Pkcs12CertificateInfo,
+    create_pkcs12_signer,
+)
 from pdfsigner.core.signer.batch_manager import BatchResult
-from pdfsigner.core.signer.pdf_signer import SignatureAppearance, SigningResult
+from pdfsigner.core.signer.pdf_signer import PDFSigner, SignatureAppearance, SigningResult
+from pdfsigner.core.signer.signature_fields import list_signature_fields
 from pdfsigner.core.token.nss_handler import CertificateInfo
 from pdfsigner.exceptions import (
     CertificateExpiredError,
@@ -23,6 +28,7 @@ from pdfsigner.exceptions import (
 )
 from pdfsigner.gui import services, workers
 from pdfsigner.gui.models import CertificateChoice, SignRequest, normalize_pdf_path
+from tests.fixtures.form_pdf import create_pdf_with_fields
 from tests.fixtures.test_certificates import DEFAULT_P12_PASSWORD, create_basic_pkcs12
 
 pytestmark = pytest.mark.gui
@@ -838,3 +844,60 @@ class TestSignFilesSignatureFieldPropagation:
         assert captured["appearance"].replace_field_appearance is True
         assert captured["overwrite"] is True
         assert captured["passwords"] == {normalize_pdf_path(pdf): "pdf-secret"}
+
+    def test_form_fill_only_encrypted_existing_field_signs_with_user_password(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        p12_path, p12_password = create_basic_pkcs12(tmp_path / "signer.p12")
+        pdf = create_pdf_with_fields(
+            tmp_path / "form_fill_only.pdf",
+            [{"name": "Sig1", "page": 0, "rect": (72, 72, 272, 132)}],
+            pages=1,
+            user_password="user-secret",  # noqa: S106
+            owner_password="owner-secret",  # noqa: S106
+            permissions=StandardPermissions.ALLOW_FORM_FILLING,
+        )
+        settings = SimpleNamespace(
+            nss_db_path=tmp_path / "default.nss",
+            output_suffix="_signed",
+            output_overwrite=False,
+            ltv_enabled=False,
+            ltv_fail_open=True,
+            ltv_ocsp_timeout=10,
+            ltv_crl_timeout=30,
+            ltv_prefer_ocsp=True,
+            archive_ts_enabled=False,
+            archive_ts_auto=False,
+            tsa_url="",
+            archive_ts_tsa_urls=[],
+            signature_template="",
+        )
+        monkeypatch.setattr("pdfsigner.core.signer.pdf_signer.get_settings", lambda: settings)
+        monkeypatch.setattr("pdfsigner.core.signer.stamp_builder.get_settings", lambda: settings)
+        monkeypatch.setattr(PDFSigner, "_log_signing_success", lambda self, *a, **k: None)
+        monkeypatch.setattr(PDFSigner, "_log_signing_failure", lambda self, *a, **k: None)
+        monkeypatch.setattr(
+            services,
+            "create_pkcs12_signer",
+            lambda path, password: create_pkcs12_signer(Path(path), password),
+        )
+        request = SignRequest(
+            files=[pdf],
+            dry_run=False,
+            certificate_source="pkcs12",
+            p12_path=p12_path,
+            p12_password=p12_password,
+            appearance=SignatureAppearance(visible=False),
+            field_name="Sig1",
+            overwrite=False,
+            pdf_passwords={pdf: "user-secret"},
+        )
+
+        outcome = services.sign_files(request)
+
+        assert outcome.all_successful is True
+        output = tmp_path / "form_fill_only_signed.pdf"
+        assert output.exists()
+        fields = list_signature_fields(output, password="user-secret")  # noqa: S106
+        assert [field.name for field in fields] == ["Sig1"]
+        assert fields[0].is_signed is True

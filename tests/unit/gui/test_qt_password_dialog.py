@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 import fitz
 import pytest
 from loguru import logger
+from pyhanko.pdf_utils.crypt.permissions import StandardPermissions
 from PySide6.QtTest import QSignalSpy
 from PySide6.QtWidgets import QDialog, QMessageBox
 
@@ -22,6 +23,7 @@ from pdfsigner.gui.dialogs.password_dialog import PasswordDialog
 from pdfsigner.gui.models import PdfInspection, SignFileResult, SignOutcome
 from pdfsigner.gui.recent_files import RecentFilesStore
 from pdfsigner.gui.signature_options import SignatureOptionsResult
+from tests.fixtures.form_pdf import create_pdf_with_fields
 from tests.fixtures.test_certificates import create_basic_pkcs12
 
 pytestmark = pytest.mark.gui
@@ -83,6 +85,24 @@ def _make_encrypted_pdf(
     finally:
         doc.close()
     return path
+
+
+def _make_encrypted_field_pdf(
+    path: Path,
+    *,
+    field_name: str = "Sig1",
+    user_pw: str = PDF_SECRET,
+    owner_pw: str = OWNER_SECRET,
+    permissions: StandardPermissions = StandardPermissions.ALLOW_FORM_FILLING,
+) -> Path:
+    return create_pdf_with_fields(
+        path,
+        [{"name": field_name, "page": 0, "rect": (72, 72, 272, 132)}],
+        pages=1,
+        user_password=user_pw,
+        owner_password=owner_pw,
+        permissions=permissions,
+    )
 
 
 def _token_certificates():
@@ -148,6 +168,9 @@ def window_factory(qapp, tmp_path, monkeypatch):
             lambda: not window._cert_loading
             and window.cert_selector.selected_certificate() is not None,
         )
+        # Exercise real preflight password/permission handling after the
+        # simulated certificate has been loaded.
+        settings.dry_run = False
         return window, qapp, settings
 
     yield _create
@@ -252,6 +275,30 @@ class TestPdfInspectWorker:
         wrong_finished = QSignalSpy(wrong.finished)
         wrong.run()
         assert wrong_finished.at(0)[0][0].state == "password_incorrect"
+
+    def test_form_fill_only_existing_vs_new_field_permissions(self, qapp, tmp_path):
+        form_fill = _make_encrypted_field_pdf(tmp_path / "form_fill.pdf")
+
+        existing = workers.PdfInspectWorker(
+            [form_fill],
+            {form_fill: PDF_SECRET},
+            create_new_field=False,
+        )
+        existing_finished = QSignalSpy(existing.finished)
+        existing.run()
+        result = existing_finished.at(0)[0][0]
+        assert result.state == "ok"
+        assert result.can_fill_existing_field is True
+        assert result.can_create_new_field is False
+
+        new_field = workers.PdfInspectWorker(
+            [form_fill],
+            {form_fill: PDF_SECRET},
+            create_new_field=True,
+        )
+        new_field_finished = QSignalSpy(new_field.finished)
+        new_field.run()
+        assert new_field_finished.at(0)[0][0].state == "owner_required"
 
 
 class TestPdfPasswordPreflightFlow:
@@ -716,9 +763,9 @@ class TestPdfPasswordPreflightFlow:
         seen_threads: list[int] = []
         original_inspect = services.inspect_pdf
 
-        def tracking_inspect(path, password=None):
+        def tracking_inspect(path, password=None, **kwargs):
             seen_threads.append(threading.get_ident())
-            return original_inspect(path, password)
+            return original_inspect(path, password, **kwargs)
 
         monkeypatch.setattr(services, "inspect_pdf", tracking_inspect)
 
@@ -737,6 +784,83 @@ class TestPdfPasswordPreflightFlow:
         assert _wait_until(qapp, lambda: _idle(window))
         assert seen_threads
         assert all(thread_id != main_thread for thread_id in seen_threads)
+
+    def test_form_fill_only_existing_field_signs_with_user_password(
+        self, window_factory, tmp_path, monkeypatch, qapp
+    ):
+        window, _qapp, _settings = window_factory()
+        pdf = _make_encrypted_field_pdf(tmp_path / "form_fill_only.pdf")
+        window.add_files([str(pdf)])
+        options_calls: list[dict[str, object]] = []
+        options = SignatureOptionsResult(
+            appearance=SignatureAppearance(visible=False),
+            template="",
+            metadata={"reason": "", "location": "", "contact_info": ""},
+            field_name="Sig1",
+        )
+
+        class FakeOptionsDialog:
+            def __init__(self, *args, **kwargs):
+                options_calls.append(dict(kwargs))
+
+            def exec(self):
+                return QDialog.DialogCode.Accepted
+
+            def get_result(self):
+                return options
+
+        monkeypatch.setattr("pdfsigner.gui.main_window.SignatureOptionsDialog", FakeOptionsDialog)
+        requests = _install_fake_signer(monkeypatch)
+        calls: list[str] = []
+
+        def fake_ask_password(parent, *, title, message, placeholder="", error=None):
+            calls.append(title)
+            return PDF_SECRET
+
+        monkeypatch.setattr(PasswordDialog, "ask_password", staticmethod(fake_ask_password))
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", lambda *a, **k: "1234")
+        window.sign_files()
+        assert _wait_until(
+            qapp,
+            lambda: window.file_list.get_status(pdf) == "signed" and _idle(window),
+        )
+
+        assert calls == ["PDF Password Required"]
+        assert len(requests) == 1
+        assert requests[0].field_name == "Sig1"
+        assert requests[0].pdf_passwords == {pdf.resolve(): PDF_SECRET}
+        assert options_calls[0]["pdf_passwords"] == {pdf.resolve(): PDF_SECRET}
+
+    def test_form_fill_only_new_field_prompts_owner_password(
+        self, window_factory, patch_options, tmp_path, monkeypatch, qapp
+    ):
+        window, _qapp, _settings = window_factory()
+        pdf = _make_encrypted_field_pdf(tmp_path / "form_fill_new_field.pdf")
+        window.add_files([str(pdf)])
+        patch_options([])
+        requests = _install_fake_signer(monkeypatch)
+        responses = iter([PDF_SECRET, OWNER_SECRET])
+        calls: list[dict[str, object]] = []
+
+        def fake_ask_password(parent, *, title, message, placeholder="", error=None):
+            calls.append({"title": title, "error": error})
+            return next(responses)
+
+        monkeypatch.setattr(PasswordDialog, "ask_password", staticmethod(fake_ask_password))
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", lambda *a, **k: "1234")
+        window.sign_files()
+        assert _wait_until(
+            qapp,
+            lambda: window.file_list.get_status(pdf) == "signed" and _idle(window),
+        )
+
+        assert [call["title"] for call in calls] == [
+            "PDF Password Required",
+            "Owner Password Required",
+        ]
+        assert len(requests) == 1
+        assert requests[0].field_name is None
+        assert requests[0].pdf_passwords == {pdf.resolve(): OWNER_SECRET}
 
     def test_cancel_signing_clears_pdf_password_cache(self, window_factory, tmp_path):
         window, _qapp, _settings = window_factory()

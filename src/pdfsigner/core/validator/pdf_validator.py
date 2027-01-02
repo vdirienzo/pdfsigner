@@ -218,6 +218,16 @@ class PDFValidator:
         try:
             with open(pdf_path, "rb") as f:
                 reader = PdfFileReader(f, strict=False)
+                if self._reader_is_encrypted(reader):
+                    return ValidationResult(
+                        file_path=pdf_path,
+                        is_signed=False,
+                        signature_count=0,
+                        all_valid=False,
+                        all_trusted=False,
+                        signatures=[],
+                        error="PDF is encrypted and requires a password",
+                    )
                 sig_fields = self._get_signature_fields(reader)
                 document_timestamps = self._validate_document_timestamps(reader)
 
@@ -268,6 +278,21 @@ class PDFValidator:
                 signatures=[],
                 error=str(e),
             )
+
+    @staticmethod
+    def _reader_is_encrypted(reader: PdfFileReader) -> bool:
+        """Return True when the reader points at an encrypted PDF."""
+        try:
+            encrypted = reader.encrypted
+            if isinstance(encrypted, bool) and encrypted:
+                return True
+        except Exception as exc:
+            logger.debug(f"Could not read encrypted flag: {exc}")
+        try:
+            trailer = reader.trailer
+            return isinstance(trailer, dict) and "/Encrypt" in trailer
+        except Exception:
+            return False
 
     def _get_regular_signatures(self, reader: PdfFileReader) -> list:
         try:

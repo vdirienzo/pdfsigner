@@ -20,8 +20,18 @@ def get_pin_from_user() -> str:
     return getpass.getpass("Enter token PIN: ")
 
 
-def collect_pdf_passwords(pdf_files: list[Path]) -> tuple[dict[Path, str], dict[Path, str]]:
+def collect_pdf_passwords(
+    pdf_files: list[Path],
+    *,
+    create_new_field: bool = True,
+) -> tuple[dict[Path, str], dict[Path, str]]:
     """Prompt once per encrypted PDF for its password using ``getpass``.
+
+    Args:
+        pdf_files: PDFs to inspect.
+        create_new_field: ``True`` when signing will add a new signature
+            field (requires modification permission); ``False`` when filling
+            an existing signature field (form-filling permission suffices).
 
     Returns ``(passwords, failures)`` where ``passwords`` maps resolved PDF
     paths to passwords and ``failures`` maps skipped paths to an
@@ -40,7 +50,7 @@ def collect_pdf_passwords(pdf_files: list[Path]) -> tuple[dict[Path, str], dict[
         password: str | None = None
         try:
             while True:
-                info = probe_pdf_access(path, password)
+                info = probe_pdf_access(path, password, create_new_field=create_new_field)
                 if info.state == "ok":
                     if password is not None:
                         passwords[key] = password

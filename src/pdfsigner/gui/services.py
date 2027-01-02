@@ -315,24 +315,33 @@ def _normalize_results(raw_results: list[Any]) -> list[SignFileResult]:
     return results
 
 
-def inspect_pdf(path: Path, password: str | None = None) -> PdfInspection:
+def inspect_pdf(
+    path: Path,
+    password: str | None = None,
+    *,
+    create_new_field: bool = True,
+) -> PdfInspection:
     """Probe one PDF's encryption, authentication and signing permissions.
 
     Blocking file I/O: always call from a worker thread, never the GUI thread.
     The returned inspection never contains the password.
     """
-    info = probe_pdf_access(Path(path), password)
+    info = probe_pdf_access(Path(path), password, create_new_field=create_new_field)
     return PdfInspection(
         path=Path(path),
         state=info.state,
         encrypted=info.encrypted,
         error=info.detail or None,
+        can_fill_existing_field=bool(info.can_fill_existing_field),
+        can_create_new_field=bool(info.can_create_new_field),
     )
 
 
 def inspect_pdfs(
     files: list[Path],
     passwords: dict[Path, str] | None = None,
+    *,
+    create_new_field: bool = True,
 ) -> list[PdfInspection]:
     """Probe all selected PDFs with per-file passwords (blocking, worker-only)."""
     normalized = normalize_pdf_passwords(passwords)
@@ -343,7 +352,9 @@ def inspect_pdfs(
             key = path.resolve()
         except OSError:
             key = path
-        inspections.append(inspect_pdf(path, normalized.get(key)))
+        inspections.append(
+            inspect_pdf(path, normalized.get(key), create_new_field=create_new_field)
+        )
     return inspections
 
 

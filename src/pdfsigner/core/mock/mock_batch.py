@@ -8,6 +8,7 @@ Uses stamp_simulator for visual stamp generation.
 """
 
 import math
+import shutil
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -18,6 +19,7 @@ from loguru import logger
 from pdfsigner.core.mock.stamp_simulator import add_stamp_to_pdf
 from pdfsigner.core.pdf_analyzer.page_geometry import CustomPosition
 from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
+from pdfsigner.core.pdf_security import is_encrypted_pdf
 from pdfsigner.core.signer.output_paths import (
     commit_output,
     make_temp_output_path,
@@ -113,6 +115,7 @@ class MockSigningResult:
     output_path: Path | None
     error: str | None = None
     signed_at: datetime | None = None
+    warnings: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -128,6 +131,17 @@ class MockBatchResult:
     def get_failed_files(self):
         """Returns failed files."""
         return list(self.errors.items())
+
+    @property
+    def warnings(self) -> list[str]:
+        """Unique non-fatal warnings reported by any simulated result."""
+        collected: list[str] = []
+        for result in self.results:
+            for warning in result.warnings:
+                text = str(warning).strip()
+                if text and text not in collected:
+                    collected.append(text)
+        return collected
 
 
 class MockBatchManager:
@@ -291,19 +305,28 @@ class MockBatchManager:
                     reserved=reserved,
                 )
                 temp_output = make_temp_output_path(output_path)
+                warnings: list[str] = []
                 try:
-                    add_stamp_to_pdf(
-                        pdf_path,
-                        temp_output,
-                        page_spec=page,
-                        visible=visible,
-                        position=position,
-                        qr_enabled=qr_enabled,
-                        custom_position=custom_position,
-                        stamp_width_pt=stamp_width_pt,
-                        stamp_height_pt=stamp_height_pt,
-                        template_name=template_name,
-                    )
+                    if is_encrypted_pdf(pdf_path):
+                        # Never prompt for, open, decrypt or rewrite encrypted
+                        # input in dry-run: copy the bytes as-is (no stamp).
+                        shutil.copy2(pdf_path, temp_output)
+                        message = "Dry-run: encrypted PDF simulated without password"
+                        warnings.append(message)
+                        logger.warning(f"[DRY-RUN] {pdf_path.name}: {message}")
+                    else:
+                        add_stamp_to_pdf(
+                            pdf_path,
+                            temp_output,
+                            page_spec=page,
+                            visible=visible,
+                            position=position,
+                            qr_enabled=qr_enabled,
+                            custom_position=custom_position,
+                            stamp_width_pt=stamp_width_pt,
+                            stamp_height_pt=stamp_height_pt,
+                            template_name=template_name,
+                        )
                     commit_output(temp_output, output_path)
                 except BaseException:
                     try:
@@ -323,6 +346,7 @@ class MockBatchManager:
                         input_path=pdf_path,
                         output_path=output_path,
                         signed_at=datetime.now(UTC),
+                        warnings=warnings,
                     )
                 )
 

@@ -192,7 +192,7 @@ class TestSignCommand:
         # Should fail or warn
         assert result.returncode != 0 or "error" in (result.stdout + result.stderr).lower()
 
-    def test_sign_dry_run_encrypted_without_password_skips_file_and_continues(self, tmp_path):
+    def test_sign_dry_run_encrypted_without_password_copies_with_warning(self, tmp_path):
         plain = tmp_path / "plain.pdf"
         locked = tmp_path / "locked.pdf"
         doc = fitz.open()
@@ -210,21 +210,24 @@ class TestSignCommand:
             user_pw="pdf-secret",
         )
         doc.close()
+        original = locked.read_bytes()
 
         result = subprocess.run(  # noqa: S603, S607
             ["uv", "run", "pdfsigner", "--dry-run", "sign", str(plain), str(locked)],  # noqa: S607
-            input="1234\n",  # PIN; encrypted PDF prompt receives EOF/empty
+            input="1234\n",  # PIN only; encrypted PDF must not prompt
             capture_output=True,
             text=True,
             timeout=90,
         )
 
         output = result.stdout + result.stderr
-        assert result.returncode == 1, output
-        assert "Password required" in output
-        assert "1 failed" in output
+        assert result.returncode == 0, output
+        assert "Dry-run: encrypted PDF simulated without password" in output
+        assert "Enter the password" not in output
         assert (tmp_path / "plain_signed.pdf").exists()
-        assert not (tmp_path / "locked_signed.pdf").exists()
+        locked_output = tmp_path / "locked_signed.pdf"
+        assert locked_output.exists()
+        assert locked_output.read_bytes() == original
 
     def test_sign_batch_multiple_files_dry_run(self, tmp_path):
         """Test batch signing multiple PDFs."""

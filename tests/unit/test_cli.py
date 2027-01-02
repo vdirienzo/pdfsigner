@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import fitz
 import pytest
+from pyhanko.pdf_utils.crypt.permissions import StandardPermissions
 
 from pdfsigner.cli.sign import _sign_dry_run, _sign_real
 from pdfsigner.cli.utils import collect_pdf_passwords
@@ -56,6 +57,24 @@ def _make_encrypted_pdf(
     finally:
         doc.close()
     return path
+
+
+def _make_encrypted_field_pdf(
+    path: Path,
+    *,
+    field_name: str = "Sig1",
+    user_pw: str = "pdf-secret",
+    owner_pw: str = "owner-secret",
+    permissions: StandardPermissions = StandardPermissions.ALLOW_FORM_FILLING,
+) -> Path:
+    return create_pdf_with_fields(
+        path,
+        [{"name": field_name, "page": 0, "rect": (72, 72, 272, 132)}],
+        pages=1,
+        user_password=user_pw,
+        owner_password=owner_pw,
+        permissions=permissions,
+    )
 
 
 class TestCLIMain:
@@ -279,10 +298,46 @@ class TestSignCommandPdfPasswords:
         out = capsys.readouterr().out
         assert "opens without a password but does not allow signing" in out
 
-    def test_dry_run_sign_passes_passwords_and_merges_skipped_file(self, tmp_path, monkeypatch):
+    def test_collect_pdf_passwords_existing_field_allows_form_fill_user_password(
+        self, tmp_path, monkeypatch
+    ):
+        pdf = _make_encrypted_field_pdf(tmp_path / "form-fill.pdf")
+        prompts: list[str] = []
+
+        def fake_getpass(prompt):
+            prompts.append(prompt)
+            return "pdf-secret"
+
+        monkeypatch.setattr("pdfsigner.cli.utils.getpass.getpass", fake_getpass)
+        passwords, failures = collect_pdf_passwords([pdf], create_new_field=False)
+
+        assert failures == {}
+        assert passwords == {pdf.resolve(): "pdf-secret"}
+        assert len(prompts) == 1
+        assert "owner password" not in prompts[0].lower()
+
+    def test_collect_pdf_passwords_new_field_requires_modification_owner(
+        self, tmp_path, monkeypatch
+    ):
+        pdf = _make_encrypted_field_pdf(tmp_path / "form-fill-only.pdf")
+        prompts: list[str] = []
+        responses = iter(["pdf-secret", "owner-secret"])
+
+        def fake_getpass(prompt):
+            prompts.append(prompt)
+            return next(responses)
+
+        monkeypatch.setattr("pdfsigner.cli.utils.getpass.getpass", fake_getpass)
+        passwords, failures = collect_pdf_passwords([pdf], create_new_field=True)
+
+        assert failures == {}
+        assert passwords == {pdf.resolve(): "owner-secret"}
+        assert len(prompts) == 2
+        assert "owner password" in prompts[1].lower()
+
+    def test_dry_run_sign_does_not_prompt_and_passes_all_files(self, tmp_path, monkeypatch):
         plain = _make_pdf(tmp_path / "plain.pdf")
         secret = _make_encrypted_pdf(tmp_path / "secret.pdf")
-        skipped = _make_encrypted_pdf(tmp_path / "skipped.pdf")
         captured: dict[str, object] = {}
 
         class FakeMockBatchManager:
@@ -299,16 +354,12 @@ class TestSignCommandPdfPasswords:
                     results=[],
                 )
 
-        def fake_getpass(prompt):
-            if "secret.pdf" in prompt:
-                return "pdf-secret"
-            if "skipped.pdf" in prompt:
-                return ""
-            raise AssertionError(f"unexpected prompt: {prompt}")
+        def fail_getpass(prompt):
+            raise AssertionError(f"dry-run must not prompt for passwords: {prompt}")
 
         monkeypatch.setattr("pdfsigner.core.mock.MockBatchManager", FakeMockBatchManager)
         monkeypatch.setattr("pdfsigner.cli.sign.get_pin_from_user", lambda: "1234")
-        monkeypatch.setattr("pdfsigner.cli.utils.getpass.getpass", fake_getpass)
+        monkeypatch.setattr("pdfsigner.cli.utils.getpass.getpass", fail_getpass)
         args = SimpleNamespace(
             page="last",
             visible=False,
@@ -317,13 +368,43 @@ class TestSignCommandPdfPasswords:
             field="ExistingField",
         )
 
-        result = _sign_dry_run(args, [plain, secret, skipped])
+        result = _sign_dry_run(args, [plain, secret])
 
-        assert result == 1
+        assert result == 0
         assert captured["files"] == [plain, secret]
-        assert captured["passwords"] == {secret.resolve(): "pdf-secret"}
+        assert captured["passwords"] == {}
         assert captured["overwrite"] is True
         assert captured["field_name"] == "ExistingField"
+
+    def test_dry_run_encrypted_pdf_is_copied_with_warning_without_prompt(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        encrypted = _make_encrypted_pdf(tmp_path / "locked.pdf")
+        original = encrypted.read_bytes()
+
+        def fail_getpass(prompt):
+            raise AssertionError(f"dry-run must not prompt for passwords: {prompt}")
+
+        monkeypatch.setattr("pdfsigner.cli.sign.get_pin_from_user", lambda: "1234")
+        monkeypatch.setattr("pdfsigner.cli.utils.getpass.getpass", fail_getpass)
+        monkeypatch.setattr("pdfsigner.core.mock.mock_batch.time.sleep", lambda _s: None)
+        args = SimpleNamespace(
+            page="last",
+            visible=True,
+            qr_code=False,
+            overwrite=False,
+            field=None,
+        )
+
+        result = _sign_dry_run(args, [encrypted])
+
+        assert result == 0
+        output = tmp_path / "locked_signed.pdf"
+        assert output.exists()
+        assert output.read_bytes() == original
+        out = capsys.readouterr().out
+        assert "Dry-run: encrypted PDF simulated without password" in out
+        assert "Enter the password" not in out
 
     def test_real_sign_passes_passwords_field_and_overwrite(self, tmp_path, monkeypatch):
         pdf = _make_encrypted_pdf(tmp_path / "real.pdf")
@@ -377,7 +458,7 @@ class TestSignCommandPdfPasswords:
         monkeypatch.setattr("pdfsigner.cli.sign.get_pin_from_user", lambda: "1234")
         monkeypatch.setattr(
             "pdfsigner.cli.sign.collect_pdf_passwords",
-            lambda files: ({pdf.resolve(): "pdf-secret"}, {}),
+            lambda files, **kwargs: ({pdf.resolve(): "pdf-secret"}, {}),
         )
         args = SimpleNamespace(
             cert=None,
@@ -470,7 +551,7 @@ class TestSignCommandPdfPasswords:
         monkeypatch.setattr("pdfsigner.cli.sign.get_pin_from_user", lambda: "1234")
         monkeypatch.setattr(
             "pdfsigner.cli.sign.collect_pdf_passwords",
-            lambda files: ({}, {locked.resolve(): "Password required"}),
+            lambda files, **kwargs: ({}, {locked.resolve(): "Password required"}),
         )
         args = SimpleNamespace(
             cert=None,
@@ -500,6 +581,96 @@ class TestSignCommandPdfPasswords:
         out = capsys.readouterr().out
         assert "Password required" in out
         assert "1 successful, 1 failed" in out
+
+    def test_real_sign_prints_per_file_warnings_on_success(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        pdf = _make_pdf(tmp_path / "warnings.pdf")
+        warnings = [
+            "LTV skipped: encrypted PDF",
+            "LTV warning: incomplete certificate chain "
+            "(missing issuer or root certificates); embedding available certificates",
+        ]
+
+        class FakeHandler:
+            def initialize(self):
+                pass
+
+            def connect_token(self):
+                pass
+
+            def get_available_tokens(self):
+                return ["Token"]
+
+            def authenticate(self, pin):
+                self.pin = pin
+
+            def close(self):
+                pass
+
+        class FakeSelector:
+            def __init__(self, handler):
+                pass
+
+            def get_valid_certificates(self):
+                return [
+                    SimpleNamespace(
+                        display_name="Signer",
+                        days_until_expiry=100,
+                        is_expiring_soon=False,
+                        info=SimpleNamespace(pkcs11_id=b"cert-id"),
+                    )
+                ]
+
+        class FakeBatchManager:
+            def __init__(self, handler, lta_handler):
+                pass
+
+            def sign_batch(self, **kwargs):
+                path = kwargs["pdf_files"][0]
+                return BatchResult(
+                    total=1,
+                    successful=1,
+                    failed=0,
+                    results=[
+                        SigningResult(
+                            success=True,
+                            input_path=path,
+                            output_path=path.with_name(f"{path.stem}_signed.pdf"),
+                            warnings=list(warnings),
+                        )
+                    ],
+                )
+
+        monkeypatch.setattr("pdfsigner.cli.sign.NSSHandler", FakeHandler)
+        monkeypatch.setattr("pdfsigner.cli.sign.CertificateSelector", FakeSelector)
+        monkeypatch.setattr("pdfsigner.cli.sign.BatchManager", FakeBatchManager)
+        monkeypatch.setattr("pdfsigner.cli.sign.create_lta_handler_from_settings", lambda: None)
+        monkeypatch.setattr("pdfsigner.cli.sign.get_pin_from_user", lambda: "1234")
+        monkeypatch.setattr(
+            "pdfsigner.cli.sign.collect_pdf_passwords",
+            lambda files, **kwargs: ({}, {}),
+        )
+        args = SimpleNamespace(
+            cert=None,
+            page="last",
+            visible=False,
+            qr_code=False,
+            reason=None,
+            location=None,
+            contact=None,
+            overwrite=False,
+            field=None,
+            scan_phi=False,
+        )
+
+        result = _sign_real(args, [pdf])
+
+        assert result == 0
+        out = capsys.readouterr().out
+        assert "warnings.pdf" in out
+        assert "LTV skipped: encrypted PDF" in out
+        assert "incomplete certificate chain" in out
 
 
 class TestSignCommandFieldOption:
@@ -589,7 +760,7 @@ class TestSignCommandFieldOption:
         monkeypatch.setattr("pdfsigner.cli.sign.get_pin_from_user", lambda: "1234")
         monkeypatch.setattr(
             "pdfsigner.cli.sign.collect_pdf_passwords",
-            lambda files: ({}, {}),
+            lambda files, **kwargs: ({}, {}),
         )
         monkeypatch.setattr("pdfsigner.core.signer.pdf_signer.get_settings", lambda: settings)
         monkeypatch.setattr("pdfsigner.core.signer.stamp_builder.get_settings", lambda: settings)
@@ -636,6 +807,37 @@ class TestSignCommandFieldOption:
         assert [field.name for field in fields] == ["Sig1"]
         assert fields[0].is_signed is True
         assert list_signature_fields(pdf)[0].is_signed is False
+
+    def test_real_sign_existing_field_encrypted_uses_form_fill_user_password(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from pdfsigner.core.certificate.pkcs12_certificate import create_pkcs12_signer
+
+        p12_path, password = create_basic_pkcs12(tmp_path / "signer.p12")
+        signer = create_pkcs12_signer(p12_path, password)
+        self._patch_real_sign_dependencies(monkeypatch, tmp_path, signer)
+        pdf = _make_encrypted_field_pdf(tmp_path / "encrypted_field.pdf")
+        collected: dict[str, object] = {}
+
+        def collecting_passwords(files, *, create_new_field=True):
+            collected["create_new_field"] = create_new_field
+            return collect_pdf_passwords(files, create_new_field=create_new_field)
+
+        monkeypatch.setattr("pdfsigner.cli.sign.collect_pdf_passwords", collecting_passwords)
+        monkeypatch.setattr(
+            "pdfsigner.cli.utils.getpass.getpass",
+            lambda prompt: "pdf-secret",
+        )
+
+        result = _sign_real(self._args("Sig1"), [pdf])
+
+        assert result == 0, capsys.readouterr().out
+        assert collected["create_new_field"] is False
+        output = tmp_path / "encrypted_field_signed.pdf"
+        assert output.exists()
+        fields = list_signature_fields(output, password="pdf-secret")  # noqa: S106
+        assert [field.name for field in fields] == ["Sig1"]
+        assert fields[0].is_signed is True
 
     def test_real_sign_missing_field_fails_clearly_without_output(
         self, tmp_path, monkeypatch, capsys

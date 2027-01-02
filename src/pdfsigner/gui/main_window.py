@@ -116,6 +116,9 @@ class MainWindow(QMainWindow):
         self._preflight_owner_files: set[Path] = set()
         self._preflight_failed: dict[Path, str] = {}
         self._active_preflight_failed: dict[Path, str] = {}
+        self._preflight_mode = "initial"
+        self._pending_options: SignatureOptionsResult | None = None
+        self._pdf_inspections: dict[Path, PdfInspection] = {}
 
         self._validation_active = False
         self._validation_cache: dict[Path, ValidationResult] = {}
@@ -930,6 +933,9 @@ class MainWindow(QMainWindow):
         self._preflight_owner_files.clear()
         self._preflight_failed.clear()
         self._active_preflight_failed.clear()
+        self._preflight_mode = "initial"
+        self._pending_options = None
+        self._pdf_inspections.clear()
 
     def _clear_pending_sign(self) -> None:
         self._pending_sign = None
@@ -963,6 +969,9 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(_("No PDF files to sign"), 3000)
             return
         self._preflight_active = True
+        self._preflight_mode = "initial"
+        self._pending_options = None
+        self._pdf_inspections = {}
         self._preflight_results = {}
         self._preflight_queue = []
         self._preflight_attempted = set()
@@ -971,10 +980,21 @@ class MainWindow(QMainWindow):
         self._active_preflight_failed = {}
         self._update_action_states()
         self.statusBar().showMessage(_("Checking PDF files…"))
-        self._start_pdf_inspection(list(files))
+        # Preflight with existing-field permissions; selecting a new field
+        # later triggers an owner-password check only when needed.
+        self._start_pdf_inspection(list(files), create_new_field=False)
 
-    def _start_pdf_inspection(self, files: list[Path]) -> None:
-        worker = PdfInspectWorker(files, dict(self._pdf_passwords))
+    def _start_pdf_inspection(
+        self,
+        files: list[Path],
+        *,
+        create_new_field: bool = False,
+    ) -> None:
+        worker = PdfInspectWorker(
+            files,
+            dict(self._pdf_passwords),
+            create_new_field=create_new_field,
+        )
         self._preflight_worker = worker
         worker.finished.connect(self._on_pdf_inspection_finished)
         worker.failed.connect(self._on_pdf_inspection_failed)
@@ -1023,7 +1043,8 @@ class MainWindow(QMainWindow):
         for inspection in valid:
             canonical = normalize_pdf_path(inspection.path)
             self._preflight_results[canonical] = inspection
-        if not self._preflight_queue:
+            self._pdf_inspections[canonical] = inspection
+        if not self._preflight_queue and not self.settings.dry_run:
             for inspection in valid:
                 if inspection.needs_password_prompt:
                     self._preflight_queue.append(normalize_pdf_path(inspection.path))
@@ -1086,15 +1107,39 @@ class MainWindow(QMainWindow):
         self._finish_pdf_preflight()
 
     def _finish_pdf_preflight(self) -> None:
+        mode = self._preflight_mode
+        pending_options = self._pending_options
         self._preflight_active = False
         self._preflight_worker = None
+        self._preflight_mode = "initial"
+        self._pending_options = None
         self._preflight_results.clear()
         self._preflight_queue.clear()
         self._preflight_attempted.clear()
         self._preflight_owner_files.clear()
         self._update_action_states()
-        if not self._signing_active:
+        if self._signing_active:
+            return
+        if mode == "new_field_permissions" and pending_options is not None:
+            self._continue_after_options(pending_options)
+        else:
             self._open_signature_options()
+
+    def _files_requiring_new_field_owner(self) -> list[Path]:
+        needing: list[Path] = []
+        for path in self.file_list.get_files():
+            canonical = normalize_pdf_path(path)
+            if canonical in self._preflight_failed:
+                continue
+            inspection = self._pdf_inspections.get(canonical)
+            if (
+                inspection is not None
+                and inspection.encrypted
+                and inspection.state == "ok"
+                and not inspection.can_create_new_field
+            ):
+                needing.append(path)
+        return needing
 
     def _open_signature_options(self) -> None:
         files = self.file_list.get_files()
@@ -1119,6 +1164,24 @@ class MainWindow(QMainWindow):
             self._update_action_states()
             return
 
+        if options.field_name is None and not self.settings.dry_run:
+            needing_owner = self._files_requiring_new_field_owner()
+            if needing_owner:
+                self._pending_options = options
+                self._preflight_mode = "new_field_permissions"
+                self._preflight_active = True
+                self._preflight_results = {}
+                self._preflight_queue = []
+                self._preflight_attempted = set()
+                self._preflight_owner_files = set()
+                self._update_action_states()
+                self.statusBar().showMessage(_("Checking PDF permissions…"))
+                self._start_pdf_inspection(needing_owner, create_new_field=True)
+                return
+
+        self._continue_after_options(options)
+
+    def _continue_after_options(self, options: SignatureOptionsResult) -> None:
         selected_cert = self.cert_selector.selected_certificate()
         if selected_cert is None:
             if self.settings.dry_run:

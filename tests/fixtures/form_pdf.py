@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from pyhanko.pdf_utils import generic
+from pyhanko.pdf_utils.crypt.permissions import StandardPermissions
 from pyhanko.pdf_utils.generic import ArrayObject, NumberObject, pdf_name, pdf_string
 from pyhanko.pdf_utils.writer import PdfFileWriter
 
@@ -18,6 +19,7 @@ def create_pdf_with_fields(
     pages: int = 1,
     user_password: str | None = None,
     owner_password: str | None = None,
+    permissions: StandardPermissions | None = None,
 ) -> Path:
     """Write a minimal PDF with combined AcroForm signature widgets."""
     writer = PdfFileWriter()
@@ -71,9 +73,13 @@ def create_pdf_with_fields(
             }
         )
     if user_password is not None:
+        encrypt_kwargs: dict[str, Any] = {}
+        if permissions is not None:
+            encrypt_kwargs["perms"] = permissions
         writer.encrypt(
             owner_password if owner_password is not None else user_password,
             user_password,
+            **encrypt_kwargs,
         )
     with Path(path).open("wb") as output:
         writer.write(output)

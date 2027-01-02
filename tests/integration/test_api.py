@@ -459,6 +459,34 @@ async def test_validate_unsigned_pdf_reports_not_trusted(client, auth_headers, t
     assert data["all_trusted"] is False
 
 
+async def test_validate_encrypted_pdf_reports_error_not_valid(client, auth_headers, tmp_path):
+    import fitz
+
+    source = tmp_path / "encrypted.pdf"
+    doc = fitz.open()
+    try:
+        page = doc.new_page(width=300, height=400)
+        page.insert_text((72, 72), "Encrypted API PDF")
+        doc.save(
+            str(source),
+            encryption=fitz.PDF_ENCRYPT_AES_256,
+            owner_pw="owner-secret",
+            user_pw="pdf-secret",
+        )
+    finally:
+        doc.close()
+    files = {"file": ("encrypted.pdf", source.read_bytes(), "application/pdf")}
+    response = await client.post("/api/v1/validate/", files=files, headers=auth_headers)
+    assert response.status_code == status.HTTP_200_OK
+    data = response.json()
+    assert data["is_signed"] is False
+    assert data["is_valid"] is False
+    assert data["all_trusted"] is False
+    assert data["signature_count"] == 0
+    assert any("encrypted" in error.lower() for error in data["errors"])
+    assert any("password" in error.lower() for error in data["errors"])
+
+
 # --- Sign Tests ---
 
 

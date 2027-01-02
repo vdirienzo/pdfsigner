@@ -110,16 +110,23 @@ class PdfInspectWorker(QObject):
         self,
         files: list[Path],
         passwords: dict[Path, str] | None = None,
+        *,
+        create_new_field: bool = True,
     ) -> None:
         super().__init__()
         self._files = [Path(path) for path in files]
         self._passwords = normalize_pdf_passwords(passwords)
+        self._create_new_field = create_new_field
 
     @Slot()
     def run(self) -> None:
         try:
             try:
-                inspections = inspect_pdfs(self._files, self._passwords)
+                inspections = inspect_pdfs(
+                    self._files,
+                    self._passwords,
+                    create_new_field=self._create_new_field,
+                )
             finally:
                 self._passwords.clear()
         except Exception as exc:  # noqa: BLE001 - worker boundary
