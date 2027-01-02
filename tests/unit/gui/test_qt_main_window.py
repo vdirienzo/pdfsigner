@@ -2549,3 +2549,223 @@ class TestMainWindowBatchSigningPlan:
         assert "1 skipped" in window.job_panel.message_label.text()
         assert "File not found" in window.job_panel.warnings_label.toolTip()
         assert window.toast.property("tone") == "warning"
+
+    def test_owner_password_retry_uses_blocker_codes_and_localized_prompt(
+        self, make_window, gui_env, tmp_path, monkeypatch
+    ):
+        from pyhanko.pdf_utils.crypt.permissions import StandardPermissions
+
+        from pdfsigner import i18n
+        from pdfsigner.core.signer.signing_plan import build_signing_plan
+        from pdfsigner.gui.signature_options import plan_defaults_from_settings
+        from tests.fixtures.form_pdf import create_pdf_with_fields
+
+        _settings, _store, qapp = gui_env
+        window = make_window()
+        _settings.dry_run = False
+        pdf = create_pdf_with_fields(
+            tmp_path / "restricted.pdf",
+            [],
+            user_password="pdf-secret",  # noqa: S106
+            owner_password="owner-secret",  # noqa: S106
+            permissions=StandardPermissions.ALLOW_FORM_FILLING,
+        )
+        window.file_list.add_file(pdf)
+        dialog_kwargs: dict[str, object] = {}
+        prompts: list[dict[str, str]] = []
+        previous = i18n._current_translation
+        try:
+            i18n.set_language("es")
+            defaults = plan_defaults_from_settings(
+                window.settings,
+                appearance=SignatureAppearance(visible=False),
+                template="",
+                metadata={},
+                overwrite=False,
+            )
+            plan = build_signing_plan([pdf], {pdf.resolve(): "pdf-secret"}, defaults)
+            assert plan.entries[0].status == "blocked"
+            assert "permission_create" in plan.entries[0].blocker_codes
+            # The localized Spanish blocker text must not be required for retry.
+            assert "permisos" in " ".join(plan.entries[0].blockers).lower()
+            window._plan_defaults = defaults
+            window._pdf_passwords[pdf.resolve()] = "pdf-secret"
+
+            monkeypatch.setattr(
+                PasswordDialog,
+                "ask_password",
+                staticmethod(lambda parent, **kwargs: prompts.append(kwargs) or None),
+            )
+
+            class FakeOptionsDialog:
+                def __init__(self, *args, **kwargs):
+                    dialog_kwargs.update(kwargs)
+
+                def exec(self):
+                    return QDialog.DialogCode.Rejected
+
+                def get_result(self):
+                    return None
+
+            monkeypatch.setattr(
+                "pdfsigner.gui.main_window.SignatureOptionsDialog",
+                FakeOptionsDialog,
+            )
+
+            window._on_signing_plan_ready(plan)
+
+            assert len(prompts) == 1
+            combined = f"{prompts[0].get('title', '')} {prompts[0].get('message', '')}".lower()
+            assert "propietario" in combined or "contraseña" in combined
+            assert "owner password" not in combined
+            assert dialog_kwargs.get("plan") is plan
+        finally:
+            i18n._current_translation = previous
+
+    def test_skipped_plan_entry_does_not_trigger_conflict_dialog(
+        self, make_window, gui_env, tmp_path, monkeypatch
+    ):
+        from pdfsigner.core.signer.signing_plan import (
+            SigningPlanOverride,
+            build_signing_plan,
+        )
+        from pdfsigner.gui.models import SignOutcome
+        from pdfsigner.gui.signature_options import plan_defaults_from_settings
+
+        _settings, _store, qapp = gui_env
+        window = make_window()
+        pdf = _make_pdf(tmp_path / "skipped-conflict.pdf")
+        existing = tmp_path / "skipped-conflict_signed.pdf"
+        existing.write_bytes(b"keep me")
+        window.add_files([str(pdf)])
+        appearance = SignatureAppearance(visible=False)
+        defaults = plan_defaults_from_settings(
+            window.settings,
+            appearance=appearance,
+            template="",
+            metadata={},
+            overwrite=False,
+        )
+        plan = build_signing_plan(
+            [pdf],
+            {},
+            defaults,
+            {pdf: SigningPlanOverride(target="skip")},
+        )
+        assert plan.entries[0].status == "skipped"
+        assert plan.entries[0].output_hint is not None
+        options = SignatureOptionsResult(
+            appearance=appearance,
+            template="",
+            metadata={"reason": "", "location": "", "contact_info": ""},
+            plan=plan,
+        )
+
+        def fail_conflict(parent, paths):
+            raise AssertionError("skipped entries must not prompt conflicts")
+
+        monkeypatch.setattr("pdfsigner.gui.main_window.ConflictDialog.ask", fail_conflict)
+        captured: dict[str, object] = {}
+
+        def fake_sign(request, *, progress_callback=None, cancel_event=None):
+            captured["plan"] = request.plan
+            return SignOutcome(
+                total=1,
+                successful=0,
+                failed=0,
+                skipped=1,
+                skipped_files=[(pdf, "Skipped by user")],
+                results=[],
+                dry_run=True,
+            )
+
+        monkeypatch.setattr("pdfsigner.gui.workers.sign_files", fake_sign)
+        window._start_signing(options, _fake_certificates()[0], "1234")
+        assert _wait_until(
+            qapp,
+            lambda: "plan" in captured
+            and not window._signing_active
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=6.0,
+        )
+        assert captured["plan"] is not None
+        assert captured["plan"].entries[0].status == "skipped"
+        assert existing.read_bytes() == b"keep me"
+
+    def test_stale_plan_worker_after_clear_files_is_ignored(
+        self, make_window, gui_env, tmp_path, monkeypatch
+    ):
+        import threading
+
+        from pdfsigner.gui import workers as workers_mod
+
+        _settings, _store, qapp = gui_env
+        window = make_window()
+        old_pdf = _make_pdf(tmp_path / "old.pdf")
+        new_pdf = _make_pdf(tmp_path / "new.pdf")
+        old_started = threading.Event()
+        release_old = threading.Event()
+        original_build = workers_mod.build_signing_plan_for_files
+
+        def gated_build(files, passwords, defaults, overrides=None):
+            if files and Path(files[0]).name == "old.pdf":
+                old_started.set()
+                release_old.wait(5.0)
+            return original_build(files, passwords, defaults, overrides)
+
+        monkeypatch.setattr(
+            "pdfsigner.gui.workers.build_signing_plan_for_files",
+            gated_build,
+        )
+        seen_plans: list[object] = []
+
+        class FakeOptionsDialog:
+            def __init__(self, *args, **kwargs):
+                seen_plans.append(kwargs.get("plan"))
+
+            def exec(self):
+                return QDialog.DialogCode.Rejected
+
+            def get_result(self):
+                return None
+
+        monkeypatch.setattr(
+            "pdfsigner.gui.main_window.SignatureOptionsDialog",
+            FakeOptionsDialog,
+        )
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", lambda *a, **k: "1234")
+
+        window.add_files([str(old_pdf)])
+        assert _wait_until(
+            qapp,
+            lambda: not window._preflight_active
+            and not window._plan_loading
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=6.0,
+        )
+        window.sign_files()
+        assert _wait_until(qapp, old_started.is_set, timeout=6.0)
+
+        window.clear_files()
+        window.add_files([str(new_pdf)])
+        assert _wait_until(
+            qapp,
+            lambda: not window._preflight_active
+            and not window._plan_loading
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=6.0,
+        )
+        window.sign_files()
+        try:
+            assert _wait_until(qapp, lambda: len(seen_plans) >= 1, timeout=6.0)
+            assert seen_plans[0] is not None
+            assert [Path(e.input_path).name for e in seen_plans[0].entries] == ["new.pdf"]
+        finally:
+            release_old.set()
+        assert _wait_until(
+            qapp,
+            lambda: not any(t.isRunning() for t in list(window._threads)),
+            timeout=6.0,
+        )
+        assert len(seen_plans) == 1
+        assert [Path(e.input_path).name for e in seen_plans[0].entries] == ["new.pdf"]

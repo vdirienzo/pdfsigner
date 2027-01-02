@@ -137,6 +137,7 @@ class MainWindow(QMainWindow):
         self._plan_worker: SigningPlanWorker | None = None
         self._plan_defaults: SigningDefaults | None = None
         self._plan_owner_prompted: set[Path] = set()
+        self._plan_generation = 0
 
         self._validation_active = False
         self._validation_user_initiated = False
@@ -637,6 +638,7 @@ class MainWindow(QMainWindow):
         self._preflight_worker = None
         self._plan_loading = False
         self._plan_worker = None
+        self._plan_generation += 1
         self.file_list.clear()
         self._validation_cache.clear()
         self._scan_queue.clear()
@@ -1218,18 +1220,29 @@ class MainWindow(QMainWindow):
         defaults: SigningDefaults,
     ) -> None:
         self._plan_loading = True
+        self._plan_generation += 1
+        generation = self._plan_generation
         worker = SigningPlanWorker(
             files,
             dict(self._pdf_passwords),
             defaults,
+            generation=generation,
         )
         self._plan_worker = worker
-        worker.finished.connect(self._on_signing_plan_ready)
-        worker.failed.connect(self._on_signing_plan_failed)
+        worker.finished_generation.connect(self._on_signing_plan_worker_finished)
+        worker.failed_generation.connect(self._on_signing_plan_worker_failed)
         self._update_action_states()
         start_worker(worker, self, self._threads)
 
-    def _on_signing_plan_ready(self, plan: object) -> None:
+    def _on_signing_plan_worker_finished(self, plan: object, generation: int) -> None:
+        self._on_signing_plan_ready(plan, generation)
+
+    def _on_signing_plan_worker_failed(self, message: str, generation: int) -> None:
+        self._on_signing_plan_failed(message, generation)
+
+    def _on_signing_plan_ready(self, plan: object, generation: int | None = None) -> None:
+        if generation is not None and generation != self._plan_generation:
+            return
         self._plan_loading = False
         self._plan_worker = None
         if not isinstance(plan, SigningPlan):
@@ -1245,8 +1258,8 @@ class MainWindow(QMainWindow):
                 if entry.status != "blocked":
                     continue
                 if not any(
-                    "permissions do not allow" in blocker and "owner password" in blocker
-                    for blocker in entry.blockers
+                    code in ("permission_create", "permission_fill")
+                    for code in getattr(entry, "blocker_codes", ())
                 ):
                     continue
                 canonical = normalize_pdf_path(entry.input_path)
@@ -1264,7 +1277,9 @@ class MainWindow(QMainWindow):
                     return
         self._show_signature_options_dialog(plan)
 
-    def _on_signing_plan_failed(self, message: str) -> None:
+    def _on_signing_plan_failed(self, message: str, generation: int | None = None) -> None:
+        if generation is not None and generation != self._plan_generation:
+            return
         self._plan_loading = False
         self._plan_worker = None
         self._clear_pending_sign()

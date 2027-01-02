@@ -59,6 +59,12 @@ def _is_auto_field(args: argparse.Namespace) -> bool:
     return getattr(args, "field", None) == "auto"
 
 
+def _skip_blocked_error(args: argparse.Namespace) -> str | None:
+    if getattr(args, "skip_blocked", False) and not _is_auto_field(args):
+        return translate("--skip-blocked can only be used with --field auto.")
+    return None
+
+
 def _build_cli_signing_plan(
     args: argparse.Namespace,
     pdf_files: list[Path],
@@ -206,6 +212,11 @@ def cmd_sign(args: argparse.Namespace) -> int:
         if tsa_error:
             logger.error(f"Invalid TSA URL: {tsa_error}")
             return 1
+        skip_blocked_error = _skip_blocked_error(args)
+        if skip_blocked_error:
+            logger.error(skip_blocked_error)
+            print(skip_blocked_error)
+            return 1
 
         raw_template = getattr(args, "template", None)
         if raw_template is not None:
@@ -253,6 +264,11 @@ def _sign_dry_run(args: argparse.Namespace, pdf_files: list[Path]) -> int:
     output_dir_error = _output_dir_error(args)
     if output_dir_error:
         logger.error(f"Invalid output directory: {output_dir_error}")
+        return 1
+    skip_blocked_error = _skip_blocked_error(args)
+    if skip_blocked_error:
+        logger.error(skip_blocked_error)
+        print(skip_blocked_error)
         return 1
 
     from pdfsigner.core.mock import MockBatchManager, MockNSSHandler, create_mock_certificate
@@ -487,6 +503,11 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
     if output_dir_error:
         logger.error(f"Invalid output directory: {output_dir_error}")
         return 1
+    skip_blocked_error = _skip_blocked_error(args)
+    if skip_blocked_error:
+        logger.error(skip_blocked_error)
+        print(skip_blocked_error)
+        return 1
 
     # Check if PHI scanning is requested
     if getattr(args, "scan_phi", False):
@@ -502,158 +523,159 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
 
     auto_plan: SigningPlan | None = None
     auto_passwords: dict[Path, str] = {}
-    if _is_auto_field(args):
-        auto_passwords, _password_failures = collect_pdf_passwords(
-            pdf_files,
-            create_new_field=False,
-        )
-        auto_plan = _prepare_auto_plan(args, pdf_files, auto_passwords)
-        if auto_plan is None:
-            auto_passwords.clear()
+    try:
+        if _is_auto_field(args):
+            auto_passwords, _password_failures = collect_pdf_passwords(
+                pdf_files,
+                create_new_field=False,
+            )
+            auto_plan = _prepare_auto_plan(args, pdf_files, auto_passwords)
+            if auto_plan is None:
+                return 1
+
+        logger.info("Connecting to USB token...")
+        nss_handler = NSSHandler()
+        nss_handler.initialize()
+
+        tokens = nss_handler.get_available_tokens()
+        if not tokens:
+            logger.error("USB token not detected")
             return 1
 
-    logger.info("Connecting to USB token...")
-    nss_handler = NSSHandler()
-    nss_handler.initialize()
+        logger.info(f"Token found: {tokens[0]}")
+        nss_handler.connect_token()
 
-    tokens = nss_handler.get_available_tokens()
-    if not tokens:
-        logger.error("USB token not detected")
-        return 1
+        pin = get_pin_from_user()
+        nss_handler.authenticate(pin)
+        logger.info("Authentication successful")
 
-    logger.info(f"Token found: {tokens[0]}")
-    nss_handler.connect_token()
+        cert_selector = CertificateSelector(nss_handler)
+        certs = cert_selector.get_valid_certificates()
 
-    pin = get_pin_from_user()
-    nss_handler.authenticate(pin)
-    logger.info("Authentication successful")
+        if len(certs) > 1 and not args.cert:
+            print("\nAvailable certificates:")
+            for i, cert in enumerate(certs, 1):
+                status = "⚠" if cert.is_expiring_soon else "✓"
+                print(f"  {i}. [{status}] {cert.display_name} ({cert.days_until_expiry} days)")
+            print(f"\nUsing default certificate: {certs[0].display_name}")
+            print("Use --cert N to select another\n")
 
-    cert_selector = CertificateSelector(nss_handler)
-    certs = cert_selector.get_valid_certificates()
-
-    if len(certs) > 1 and not args.cert:
-        print("\nAvailable certificates:")
-        for i, cert in enumerate(certs, 1):
-            status = "⚠" if cert.is_expiring_soon else "✓"
-            print(f"  {i}. [{status}] {cert.display_name} ({cert.days_until_expiry} days)")
-        print(f"\nUsing default certificate: {certs[0].display_name}")
-        print("Use --cert N to select another\n")
-
-    cert_index = (args.cert - 1) if args.cert else 0
-    if cert_index >= len(certs):
-        logger.error(f"Certificate {args.cert} does not exist")
-        nss_handler.close()
-        return 1
-
-    cert = certs[cert_index]
-    logger.info(f"Using certificate: {cert.display_name}")
-
-    try:
-        if tsa_override:
-            lta_handler = create_lta_handler_from_settings(tsa_url_override=tsa_override)
-        else:
-            lta_handler = create_lta_handler_from_settings()
-    except Exception as e:
-        if tsa_override:
-            logger.error(f"Invalid TSA URL: {e}")
+        cert_index = (args.cert - 1) if args.cert else 0
+        if cert_index >= len(certs):
+            logger.error(f"Certificate {args.cert} does not exist")
             nss_handler.close()
             return 1
-        logger.warning(f"TSA not available: {e}")
-        lta_handler = None
 
-    if getattr(args, "qr_code", None) and not getattr(args, "visible", None):
-        logger.info("QR code requires visible signature, enabling --visible")
+        cert = certs[cert_index]
+        logger.info(f"Using certificate: {cert.display_name}")
 
-    # Get metadata fields from CLI args
-    reason = getattr(args, "reason", None)
-    location = getattr(args, "location", None)
-    contact_info = getattr(args, "contact", None)
+        try:
+            if tsa_override:
+                lta_handler = create_lta_handler_from_settings(tsa_url_override=tsa_override)
+            else:
+                lta_handler = create_lta_handler_from_settings()
+        except Exception as e:
+            if tsa_override:
+                logger.error(f"Invalid TSA URL: {e}")
+                nss_handler.close()
+                return 1
+            logger.warning(f"TSA not available: {e}")
+            lta_handler = None
 
-    batch_manager = BatchManager(nss_handler, lta_handler)
+        if getattr(args, "qr_code", None) and not getattr(args, "visible", None):
+            logger.info("QR code requires visible signature, enabling --visible")
 
-    def progress_callback(progress):
-        pct = progress.percentage
-        current = progress.current_file or "Completed"
-        print(f"\r[{pct:5.1f}%] {current:<50}", end="", flush=True)
+        # Get metadata fields from CLI args
+        reason = getattr(args, "reason", None)
+        location = getattr(args, "location", None)
+        contact_info = getattr(args, "contact", None)
 
-    overwrite = True if getattr(args, "overwrite", False) else None
-    field_name = getattr(args, "field", None)
-    plan: SigningPlan | None = None
-    if auto_plan is not None:
-        plan = _attach_plan_certificate(auto_plan, cert)
-        print()
-        result = batch_manager.sign_plan(
-            plan,
-            dict(auto_passwords),
-            progress_callback,
-            overwrite=overwrite,
-        )
-    else:
-        passwords, password_failures = collect_pdf_passwords(
-            pdf_files,
-            create_new_field=field_name is None,
-        )
-        signable_files = [
-            path for path in pdf_files if _canonical_pdf_path(path) not in password_failures
-        ]
-        print()
-        result = batch_manager.sign_batch(
-            pdf_files=signable_files,
-            appearance=appearance,
-            cert_id=cert.info.pkcs11_id,
-            template_override=appearance.template,
-            progress_callback=progress_callback,
-            reason=reason,
-            location=location,
-            contact_info=contact_info,
-            field_name=field_name,
-            passwords=dict(passwords),
-            overwrite=overwrite,
-            output_dir=getattr(args, "output_dir", None),
-            embed_ltv=_resolve_embed_ltv(args),
-        )
-        _merge_password_failures(result, password_failures)
-        passwords.clear()
-    auto_passwords.clear()
-    print()
+        batch_manager = BatchManager(nss_handler, lta_handler)
 
-    nss_handler.close()
+        def progress_callback(progress):
+            pct = progress.percentage
+            current = progress.current_file or "Completed"
+            print(f"\r[{pct:5.1f}%] {current:<50}", end="", flush=True)
 
-    _print_result_verification(result)
-    _print_result_warnings(result)
-    if plan is not None:
-        _print_plan_skipped(result)
-        exit_code = 0 if result.failed == 0 else 1
-    else:
-        exit_code = 0 if result.all_successful else 1
-    if not _write_report_if_requested(
-        args,
-        result,
-        dry_run=False,
-        input_files=pdf_files,
-        plan=plan,
-    ):
-        exit_code = 1
-    if plan is not None:
-        if result.failed == 0:
-            print(f"\n✓ {result.successful} file(s) signed successfully")
-            skipped = int(getattr(result, "skipped", 0) or 0)
-            if skipped:
-                print(translate("{} file(s) skipped").format(skipped))
-        else:
-            print(
-                f"\n{result.successful} successful, {result.failed} failed, "
-                f"{int(getattr(result, 'skipped', 0) or 0)} skipped"
+        overwrite = True if getattr(args, "overwrite", False) else None
+        field_name = getattr(args, "field", None)
+        plan: SigningPlan | None = None
+        if auto_plan is not None:
+            plan = _attach_plan_certificate(auto_plan, cert)
+            print()
+            result = batch_manager.sign_plan(
+                plan,
+                dict(auto_passwords),
+                progress_callback,
+                overwrite=overwrite,
             )
+        else:
+            passwords, password_failures = collect_pdf_passwords(
+                pdf_files,
+                create_new_field=field_name is None,
+            )
+            signable_files = [
+                path for path in pdf_files if _canonical_pdf_path(path) not in password_failures
+            ]
+            print()
+            result = batch_manager.sign_batch(
+                pdf_files=signable_files,
+                appearance=appearance,
+                cert_id=cert.info.pkcs11_id,
+                template_override=appearance.template,
+                progress_callback=progress_callback,
+                reason=reason,
+                location=location,
+                contact_info=contact_info,
+                field_name=field_name,
+                passwords=dict(passwords),
+                overwrite=overwrite,
+                output_dir=getattr(args, "output_dir", None),
+                embed_ltv=_resolve_embed_ltv(args),
+            )
+            _merge_password_failures(result, password_failures)
+            passwords.clear()
+        print()
+
+        nss_handler.close()
+
+        _print_result_verification(result)
+        _print_result_warnings(result)
+        if plan is not None:
+            _print_plan_skipped(result)
+            exit_code = 0 if result.failed == 0 else 1
+        else:
+            exit_code = 0 if result.all_successful else 1
+        if not _write_report_if_requested(
+            args,
+            result,
+            dry_run=False,
+            input_files=pdf_files,
+            plan=plan,
+        ):
+            exit_code = 1
+        if plan is not None:
+            if result.failed == 0:
+                print(f"\n✓ {result.successful} file(s) signed successfully")
+                skipped = int(getattr(result, "skipped", 0) or 0)
+                if skipped:
+                    print(translate("{} file(s) skipped").format(skipped))
+            else:
+                print(
+                    f"\n{result.successful} successful, {result.failed} failed, "
+                    f"{int(getattr(result, 'skipped', 0) or 0)} skipped"
+                )
+                for path, error in result.get_failed_files():
+                    print(f"  ✗ {path.name}: {error}")
+        elif result.all_successful:
+            print(f"\n✓ {result.successful} file(s) signed successfully")
+        else:
+            print(f"\n{result.successful} successful, {result.failed} failed")
             for path, error in result.get_failed_files():
                 print(f"  ✗ {path.name}: {error}")
-    elif result.all_successful:
-        print(f"\n✓ {result.successful} file(s) signed successfully")
-    else:
-        print(f"\n{result.successful} successful, {result.failed} failed")
-        for path, error in result.get_failed_files():
-            print(f"  ✗ {path.name}: {error}")
-    return exit_code
+        return exit_code
+    finally:
+        auto_passwords.clear()
 
 
 def _structured_skip_reason(item) -> str | None:

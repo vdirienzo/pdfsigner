@@ -2,16 +2,29 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import fitz
 import pytest
+from pyhanko.pdf_utils.generic import (
+    ArrayObject,
+    DictionaryObject,
+    NumberObject,
+    pdf_name,
+    pdf_string,
+)
+from pyhanko.pdf_utils.writer import PdfFileWriter
+from pyhanko.sign.fields import SigSeedValueSpec
 
 from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
 from pdfsigner.core.signer.batch_manager import BatchResult
 from pdfsigner.core.signer.pdf_signer import SignatureAppearance, SigningResult
-from pdfsigner.core.signer.signing_plan import build_signing_plan
+from pdfsigner.core.signer.signing_plan import (
+    SigningPlanOverride,
+    build_signing_plan,
+)
 from pdfsigner.core.validator.post_sign import SignedOutputVerification
 from pdfsigner.core.validator.validator_types import PAdESLevel, SignatureStatus
 from pdfsigner.gui import services
@@ -84,6 +97,44 @@ def _plan(files, settings=None, appearance=None, passwords=None, overrides=None)
         _defaults(settings, appearance),
         overrides or {},
     )
+
+
+def _seed_pdf(path: Path) -> Path:
+    writer = PdfFileWriter()
+    page = DictionaryObject(
+        {
+            pdf_name("/Type"): pdf_name("/Page"),
+            pdf_name("/MediaBox"): ArrayObject([NumberObject(v) for v in (0, 0, 612, 792)]),
+            pdf_name("/Resources"): DictionaryObject(),
+            pdf_name("/Annots"): ArrayObject(),
+        }
+    )
+    page_ref = writer.insert_page(page)
+    field = DictionaryObject(
+        {
+            pdf_name("/Type"): pdf_name("/Annot"),
+            pdf_name("/Subtype"): pdf_name("/Widget"),
+            pdf_name("/FT"): pdf_name("/Sig"),
+            pdf_name("/T"): pdf_string("SeedField"),
+            pdf_name("/Rect"): ArrayObject([NumberObject(v) for v in (72, 72, 272, 132)]),
+            pdf_name("/P"): page_ref,
+            pdf_name("/Ff"): NumberObject(0),
+            pdf_name("/F"): NumberObject(4),
+        }
+    )
+    seed = SigSeedValueSpec(reasons="Required reason")
+    field[pdf_name("/SV")] = writer.add_object(seed.as_pdf_object())
+    field_ref = writer.add_object(field)
+    page[pdf_name("/Annots")].append(field_ref)
+    writer.root[pdf_name("/AcroForm")] = DictionaryObject(
+        {
+            pdf_name("/Fields"): ArrayObject([field_ref]),
+            pdf_name("/SigFlags"): NumberObject(3),
+        }
+    )
+    with path.open("wb") as output:
+        writer.write(output)
+    return path
 
 
 def _dialog(plan, settings=None, **kwargs):
@@ -309,6 +360,97 @@ class TestBatchPlanDialog:
             assert result.plan.entries[0].status == "ready"
             assert result.plan.entries[0].field_name == "EncryptedSig"
             assert "pdf-secret" not in repr(result.plan)
+        finally:
+            dialog.deleteLater()
+
+    @pytest.mark.parametrize(
+        "kind",
+        ["locked", "filled", "seed"],
+    )
+    def test_single_file_blocked_plan_shows_reason_and_does_not_silent_new_field(
+        self, qapp, tmp_path, kind
+    ):
+        if kind == "locked":
+            pdf = create_pdf_with_fields(
+                tmp_path / "single_locked.pdf",
+                [{"name": "Locked", "page": 0, "readonly": True}],
+            )
+        elif kind == "filled":
+            pdf = create_pdf_with_fields(
+                tmp_path / "single_filled.pdf",
+                [{"name": "Filled", "page": 0, "signed": True}],
+            )
+        else:
+            pdf = _seed_pdf(tmp_path / "single_seed.pdf")
+        plan = _plan([pdf])
+        assert plan.entries[0].status == "blocked"
+        assert plan.entries[0].blocker_codes
+        dialog = _dialog(plan)
+        try:
+            assert dialog.sign_button.isEnabled() is False
+            assert dialog.field_combo.currentIndex() == -1
+            assert not dialog.field_info_label.isHidden()
+            reason_text = dialog.field_info_label.text().lower()
+            assert "blocked" in reason_text or "unavailable" in reason_text
+            result = dialog.get_result()
+            assert result.plan is not None
+            assert result.plan.entries[0].status == "blocked"
+            assert result.plan.entries[0].target == "blocked"
+
+            dialog.field_combo.setCurrentIndex(0)
+            assert dialog._plan is not None
+            assert dialog._plan.entries[0].status == "ready"
+            assert dialog._plan.entries[0].target == "new"
+            assert dialog.sign_button.isEnabled() is True
+        finally:
+            dialog.deleteLater()
+
+    def test_single_file_needs_choice_requires_explicit_choice(self, qapp, tmp_path):
+        pdf = create_pdf_with_fields(
+            tmp_path / "single_ambiguous.pdf",
+            [
+                {"name": "S1", "page": 0, "rect": (50, 50, 200, 100)},
+                {"name": "S2", "page": 0, "rect": (50, 200, 200, 250)},
+            ],
+        )
+        plan = _plan([pdf])
+        assert plan.entries[0].status == "needs_choice"
+        dialog = _dialog(plan)
+        try:
+            assert dialog.sign_button.isEnabled() is False
+            assert dialog.field_combo.currentIndex() == -1
+            result = dialog.get_result()
+            assert result.plan is not None
+            assert result.plan.entries[0].status == "needs_choice"
+            dialog.field_combo.setCurrentIndex(dialog.field_combo.findData("S1"))
+            assert dialog._plan.entries[0].status == "ready"
+            assert dialog._plan.entries[0].field_name == "S1"
+            assert dialog.sign_button.isEnabled() is True
+        finally:
+            dialog.deleteLater()
+
+    def test_skipped_entries_have_no_predicted_outputs_or_conflicts(self, qapp, tmp_path):
+        ready = _plain_pdf(tmp_path / "ready.pdf")
+        skipped = _plain_pdf(tmp_path / "skipped.pdf")
+        existing = tmp_path / "skipped_signed.pdf"
+        existing.write_bytes(b"%PDF-1.4 old")
+        plan = _plan(
+            [ready, skipped],
+            overrides={skipped: SigningPlanOverride(target="skip")},
+        )
+        assert plan.entries[1].status == "skipped"
+        assert plan.entries[1].output_hint is not None
+        assert plan_predicted_outputs(plan) == [tmp_path / "ready_signed.pdf"]
+        assert plan_output_conflicts(plan) == []
+        # Defensive filter also applies to externally constructed plans.
+        forged = replace(plan.entries[1], output_hint=existing)
+        forged_plan = replace(plan, entries=(plan.entries[0], forged))
+        assert plan_predicted_outputs(forged_plan) == [tmp_path / "ready_signed.pdf"]
+        assert plan_output_conflicts(forged_plan) == []
+        dialog = _dialog(plan)
+        try:
+            assert "skipped_signed.pdf" not in dialog.plan_outputs_label.text()
+            assert "none" in dialog.plan_conflicts_label.text().lower()
         finally:
             dialog.deleteLater()
 

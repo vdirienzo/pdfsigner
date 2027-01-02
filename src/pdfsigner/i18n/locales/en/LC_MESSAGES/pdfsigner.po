@@ -1667,3 +1667,12 @@ msgstr "skipped"
 
 msgid "{} file(s) skipped"
 msgstr "{} file(s) skipped"
+
+msgid "--skip-blocked can only be used with --field auto."
+msgstr "--skip-blocked can only be used with --field auto."
+
+msgid "Batch signing plan: use --field auto to resolve each PDF independently; --skip-blocked skips blocked or ambiguous files instead of aborting."
+msgstr "Batch signing plan: use --field auto to resolve each PDF independently; --skip-blocked skips blocked or ambiguous files instead of aborting."
+
+msgid "Choose a target…"
+msgstr "Choose a target…"

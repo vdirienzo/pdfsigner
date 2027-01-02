@@ -161,6 +161,7 @@ class SignatureOptionsDialog(QDialog):
         self._updating_row_controls = False
         self._rebuilding_plan = False
         self._final_plan: SigningPlan | None = None
+        self._single_status_shown = False
 
         if self._batch_mode:
             self.resize(1040, 760)
@@ -742,8 +743,10 @@ class SignatureOptionsDialog(QDialog):
         initial_entry = None
         if self._initial_plan is not None and self._initial_plan.entries:
             initial_entry = self._initial_plan.entries[0]
-        if initial_entry is not None and initial_entry.status == "needs_choice":
+        if initial_entry is not None and initial_entry.status in ("needs_choice", "blocked"):
             self._populate_field_combo(select_none=True)
+            if initial_entry.status == "blocked":
+                self.field_combo.setPlaceholderText(_("Choose a target…"))
         elif (
             initial_entry is not None
             and initial_entry.status == "ready"
@@ -756,6 +759,7 @@ class SignatureOptionsDialog(QDialog):
         if self._initial_plan is not None:
             self._rebuild_plan()
             self._update_sign_button_state()
+            self._update_single_plan_status_label()
         return self._signature_fields
 
     def _populate_field_combo(
@@ -773,18 +777,29 @@ class SignatureOptionsDialog(QDialog):
                 name = str(field_info.name)
                 self._fields_by_name[name] = field_info
                 rejection = getattr(field_info, "rejection_reason", None)
+                seed_blocked = field_has_seed_constraints(field_info)
                 if rejection:
                     label = _("{} — unavailable: {}").format(name, rejection)
+                elif seed_blocked:
+                    label = _("{} — unavailable: {}").format(
+                        name,
+                        _("Seed value constraints require explicit handling"),
+                    )
                 else:
                     label = name
                 self.field_combo.addItem(label, name)
                 index = self.field_combo.count() - 1
-                if rejection:
+                if rejection or seed_blocked:
                     item = self.field_combo.model().item(index)
                     if item is not None:
                         item.setEnabled(False)
                         item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable)
-                    self.field_combo.setItemData(index, str(rejection), Qt.ItemDataRole.ToolTipRole)
+                    reason = (
+                        str(rejection)
+                        if rejection
+                        else _("Seed value constraints require explicit handling")
+                    )
+                    self.field_combo.setItemData(index, reason, Qt.ItemDataRole.ToolTipRole)
                 else:
                     self.field_combo.setItemData(
                         index,
@@ -856,6 +871,7 @@ class SignatureOptionsDialog(QDialog):
         ):
             self._rebuild_plan()
             self._update_sign_button_state()
+            self._update_single_plan_status_label()
         self._update_position_options_visibility()
         self._refresh_live_preview()
 
@@ -946,6 +962,8 @@ class SignatureOptionsDialog(QDialog):
             if self._initial_plan is not None:
                 self._rebuild_plan()
             self._update_sign_button_state()
+            if self._initial_plan is not None:
+                self._update_single_plan_status_label()
             self._update_position_options_visibility()
             self._refresh_live_preview()
             return
@@ -1289,11 +1307,40 @@ class SignatureOptionsDialog(QDialog):
             self.sign_button.setEnabled(True)
             self.sign_button.setToolTip("")
             return
-        needs_choice = any(entry.status == "needs_choice" for entry in self._plan.entries)
-        self.sign_button.setEnabled(not needs_choice)
-        self.sign_button.setToolTip(
-            _("Choose a field or skip each file that needs a choice.") if needs_choice else ""
-        )
+        if self._batch_mode:
+            blocked_reason = any(entry.status == "needs_choice" for entry in self._plan.entries)
+            self.sign_button.setEnabled(not blocked_reason)
+            self.sign_button.setToolTip(
+                _("Choose a field or skip each file that needs a choice.") if blocked_reason else ""
+            )
+            return
+        blocked_entries = [
+            entry
+            for entry in self._plan.entries
+            if entry.status in ("blocked", "needs_choice", "skipped")
+        ]
+        self.sign_button.setEnabled(not blocked_entries)
+        if blocked_entries:
+            self.sign_button.setToolTip(format_plan_status(blocked_entries[0]))
+        else:
+            self.sign_button.setToolTip("")
+
+    def _update_single_plan_status_label(self) -> None:
+        if self._batch_mode or self._initial_plan is None or self._plan is None:
+            return
+        if not self._plan.entries:
+            return
+        entry = self._plan.entries[0]
+        if entry.status in ("blocked", "needs_choice"):
+            self.field_info_label.setText(format_plan_status(entry))
+            self.field_info_label.setToolTip("; ".join(entry.blockers))
+            self.field_info_label.setVisible(True)
+            self._single_status_shown = True
+        elif self._single_status_shown:
+            if self.get_selected_field() is None:
+                self.field_info_label.setText("")
+                self.field_info_label.setVisible(False)
+                self._single_status_shown = False
 
     def _update_template_preview(self) -> None:
         if not hasattr(self, "template_preview_label"):

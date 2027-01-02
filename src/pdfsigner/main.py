@@ -151,7 +151,7 @@ def main() -> int:
         "--skip-blocked",
         action="store_true",
         default=False,
-        help=argparse.SUPPRESS,
+        help="With --field auto, skip blocked or ambiguous files and continue with ready files",
     )
     sign_parser.add_argument("--yes", "-y", action="store_true", help="Skip confirmation prompts")
 

@@ -287,6 +287,8 @@ def plan_predicted_outputs(plan: SigningPlan) -> list[Path]:
     """Return output hints resolved by the plan, in entry order."""
     outputs: list[Path] = []
     for entry in plan.entries:
+        if entry.status == "skipped":
+            continue
         if entry.output_hint is not None and entry.output_hint not in outputs:
             outputs.append(Path(entry.output_hint))
     return outputs
@@ -314,7 +316,7 @@ def plan_output_conflicts(plan: SigningPlan) -> list[Path]:
     conflicts: list[Path] = []
     seen: set[str] = set()
     for entry in plan.entries:
-        if entry.output_hint is None:
+        if entry.status == "skipped" or entry.output_hint is None:
             continue
         base = _base_output_candidate(plan, entry)
         if base is None:

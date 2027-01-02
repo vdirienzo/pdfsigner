@@ -1816,3 +1816,12 @@ msgstr "omitido"
 
 msgid "{} file(s) skipped"
 msgstr "{} archivo(s) omitido(s)"
+
+msgid "--skip-blocked can only be used with --field auto."
+msgstr "--skip-blocked solo se puede usar con --field auto."
+
+msgid "Batch signing plan: use --field auto to resolve each PDF independently; --skip-blocked skips blocked or ambiguous files instead of aborting."
+msgstr "Plan de firma por lotes: use --field auto para resolver cada PDF de forma independiente; --skip-blocked omite los archivos bloqueados o ambiguos en lugar de cancelar."
+
+msgid "Choose a target…"
+msgstr "Elija un destino…"

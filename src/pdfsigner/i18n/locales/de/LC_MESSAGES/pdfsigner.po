@@ -1668,3 +1668,12 @@ msgstr "übersprungen"
 
 msgid "{} file(s) skipped"
 msgstr "{} Datei(en) übersprungen"
+
+msgid "--skip-blocked can only be used with --field auto."
+msgstr "--skip-blocked kann nur mit --field auto verwendet werden."
+
+msgid "Batch signing plan: use --field auto to resolve each PDF independently; --skip-blocked skips blocked or ambiguous files instead of aborting."
+msgstr "Batch-Signierplan: Verwenden Sie --field auto, um jedes PDF unabhängig aufzulösen; --skip-blocked überspringt blockierte oder mehrdeutige Dateien, statt abzubrechen."
+
+msgid "Choose a target…"
+msgstr "Ziel auswählen…"

@@ -1668,3 +1668,12 @@ msgstr "ignoré"
 
 msgid "{} file(s) skipped"
 msgstr "{} fichier(s) ignoré(s)"
+
+msgid "--skip-blocked can only be used with --field auto."
+msgstr "--skip-blocked ne peut être utilisé qu'avec --field auto."
+
+msgid "Batch signing plan: use --field auto to resolve each PDF independently; --skip-blocked skips blocked or ambiguous files instead of aborting."
+msgstr "Plan de signature par lot : utilisez --field auto pour résoudre chaque PDF indépendamment ; --skip-blocked ignore les fichiers bloqués ou ambigus au lieu d'annuler."
+
+msgid "Choose a target…"
+msgstr "Choisissez une cible…"

@@ -144,6 +144,8 @@ class SigningPlanWorker(QObject):
 
     finished = Signal(object)  # SigningPlan
     failed = Signal(str)
+    finished_generation = Signal(object, int)  # SigningPlan, generation
+    failed_generation = Signal(str, int)
 
     def __init__(
         self,
@@ -151,12 +153,14 @@ class SigningPlanWorker(QObject):
         passwords: Mapping[Path, str] | None,
         defaults: SigningDefaults,
         overrides: Mapping[Path, SigningPlanOverride] | None = None,
+        generation: int = 0,
     ) -> None:
         super().__init__()
         self._files = [Path(path) for path in files]
         self._passwords = normalize_pdf_passwords(passwords)
         self._defaults = defaults
         self._overrides = dict(overrides) if overrides else None
+        self._generation = int(generation)
 
     @Slot()
     def run(self) -> None:
@@ -172,9 +176,12 @@ class SigningPlanWorker(QObject):
                 self._passwords.clear()
         except Exception as exc:  # noqa: BLE001 - worker boundary
             logger.warning(f"Signing plan build failed: {exc}")
-            self.failed.emit(friendly_error_message(exc))
+            message = friendly_error_message(exc)
+            self.failed.emit(message)
+            self.failed_generation.emit(message, self._generation)
             return
         self.finished.emit(plan)
+        self.finished_generation.emit(plan, self._generation)
 
 
 class SignWorker(QObject):

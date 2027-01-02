@@ -108,7 +108,8 @@ primary actions on the right.
 - **Compliance workflows**: HIPAA healthcare mode (AES-256 encryption, audit
   trails with HMAC integrity, sessions, emergency access), eIDAS trusted
   lists/seals, Argentina Ley 25.506 support, NIST/SOC 2 evidence helpers.
-- **Automation**: CLI for signing (`--field`, `--overwrite`, `--template`,
+- **Automation**: CLI for signing (`--field`, `--field auto`,
+  `--skip-blocked`, `--overwrite`, `--template`,
   `--position`, `--tsa-url`, `--output-dir`, `--report`, `--no-ltv`,
   `--page`, `--qr-code`), validation (including `--password-stdin` and
   `verify-qr`), encryption, PII/PHI scanning and redaction; REST API with
@@ -381,6 +382,11 @@ uv run pdfsigner sign ./documents -r --reason "Approved for release" \
 uv run pdfsigner sign form.pdf --field Signature1
 uv run pdfsigner sign signed.pdf --overwrite
 
+# Batch signing plan: resolve each PDF independently (one usable field,
+# label-anchored new field, needs-choice or blocked reasons) and optionally
+# skip blocked/ambiguous files and sign the rest
+uv run pdfsigner sign batch/*.pdf --field auto --skip-blocked
+
 # TSA override or disable DSS/LTV for this run
 uv run pdfsigner sign document.pdf --tsa-url https://freetsa.org/tsr
 uv run pdfsigner sign document.pdf --no-ltv
@@ -414,14 +420,23 @@ uv run pdfsigner redact document.pdf --output redacted.pdf
 
 - `--visible`, `--page last|first|all|N`, `--template NAME`,
   `--position auto|bottom_right|bottom_left|bottom_center|top_right|top_left`,
-  `--qr-code`, `--field NAME`, `--overwrite`, `--cert N`, `--reason`,
-  `--location`, `--contact`, `--tsa-url URL`, `--output-dir DIR`,
-  `--report PATH`, `--no-ltv`, `-r/--recursive`, `--scan-phi`, `--yes/-y`.
+  `--qr-code`, `--field NAME|auto`, `--skip-blocked`, `--overwrite`,
+  `--cert N`, `--reason`, `--location`, `--contact`, `--tsa-url URL`,
+  `--output-dir DIR`, `--report PATH`, `--no-ltv`, `-r/--recursive`,
+  `--scan-phi`, `--yes/-y`.
+- `--field auto` resolves each PDF independently through the signing plan
+  (exactly one usable `/Sig` field is selected automatically, a document
+  without fields gets a new field, multiple usable fields are ambiguous and
+  blocked files report per-file reasons). Ambiguous/blocked files abort the
+  batch before signing unless `--skip-blocked` is passed, in which case they
+  are reported as skipped instead of failures. `--skip-blocked` is only valid
+  with `--field auto`.
 - `--page all` applies one cryptographic signature and visual-only copies of
   the stamp on the other pages. `--tsa-url` accepts a public `http`/`https`
   URL without embedded credentials; `--output-dir` creates the directory if
   missing and `--report` writes a JSON results report with per-file output,
-  verification, warnings and verified PAdES level.
+  verification, warnings, verified PAdES level, and signing plan
+  status/reasons for `--field auto`.
 - `--no-ltv` disables DSS/LTV embedding for the signature.
 - Add global `--dry-run` before the subcommand to simulate without a token or
   PIN. Encrypted PDFs prompt for their password via `getpass` (never argv);

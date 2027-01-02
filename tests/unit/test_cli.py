@@ -127,6 +127,7 @@ class TestSignCommand:
             "--report",
             "--no-ltv",
             "--field",
+            "--skip-blocked",
             "--qr-code",
         ):
             assert flag in output
@@ -2118,6 +2119,82 @@ class TestCLIAutoFieldPlan:
             assert main() == 0
         assert captured["field"] == "auto"
         assert captured["skip_blocked"] is True
+
+    def test_skip_blocked_without_auto_is_rejected_with_clear_message(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        pdf = create_pdf_with_fields(
+            tmp_path / "plain.pdf",
+            [{"name": "Sig1", "page": 0, "rect": (50, 50, 200, 100)}],
+        )
+
+        def fail_token(*args, **kwargs):
+            raise AssertionError("invalid option combination must not touch the token")
+
+        monkeypatch.setattr("pdfsigner.cli.sign.NSSHandler", fail_token)
+        monkeypatch.setattr("pdfsigner.cli.sign.get_settings", lambda: self._settings())
+
+        result = _sign_real(
+            self._args(field="Sig1", skip_blocked=True),
+            [pdf],
+        )
+
+        assert result == 1
+        out = capsys.readouterr().out
+        assert "--skip-blocked" in out
+        assert "--field auto" in out
+        assert not (tmp_path / "plain_signed.pdf").exists()
+
+    @pytest.mark.parametrize("failure", ["empty_token", "exception"])
+    def test_auto_passwords_cleared_on_early_return_and_exception(
+        self, tmp_path, monkeypatch, failure
+    ):
+        pdf = create_pdf_with_fields(
+            tmp_path / f"secret_{failure}.pdf",
+            [{"name": "Sig1", "page": 0, "rect": (50, 50, 200, 100)}],
+        )
+
+        class SpyPasswords(dict):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.cleared = False
+
+            def clear(self):
+                self.cleared = True
+                super().clear()
+
+        spy = SpyPasswords({pdf.resolve(): "pdf-secret"})
+
+        class FakeHandler:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def initialize(self):
+                if failure == "exception":
+                    raise RuntimeError("token failure")
+
+            def get_available_tokens(self):
+                return []
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr("pdfsigner.cli.sign.NSSHandler", FakeHandler)
+        monkeypatch.setattr(
+            "pdfsigner.cli.sign.collect_pdf_passwords",
+            lambda files, **kwargs: (spy, {}),
+        )
+        monkeypatch.setattr("pdfsigner.cli.sign.get_settings", lambda: self._settings())
+        monkeypatch.setattr("pdfsigner.cli.sign.get_pin_from_user", lambda: "1234")
+
+        if failure == "exception":
+            with pytest.raises(RuntimeError, match="token failure"):
+                _sign_real(self._args(), [pdf])
+        else:
+            assert _sign_real(self._args(), [pdf]) == 1
+
+        assert spy.cleared is True
+        assert dict(spy) == {}
 
     def test_auto_field_single_usable_resolves_and_signs_via_plan(
         self, tmp_path, monkeypatch, capsys
