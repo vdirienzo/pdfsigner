@@ -1052,6 +1052,30 @@ class TestPDFSignerAtomicOutput:
         assert result.output_path.read_bytes() == b"new signed"
         assert not list(sample_pdf.parent.glob(".*.tmp.*"))
 
+    def test_output_dir_creates_directory_and_keeps_input_unchanged(
+        self, mock_nss_handler, sample_pdf: Path, tmp_path: Path, monkeypatch
+    ):
+        signer = PDFSigner(mock_nss_handler)
+        original = sample_pdf.read_bytes()
+        output_dir = tmp_path / "nested" / "signed"
+
+        self._patch_flow(
+            monkeypatch,
+            signer,
+            sample_pdf,
+            self._write_execute(b"new signed"),
+        )
+        result = signer.sign_pdf(sample_pdf, embed_ltv=False, output_dir=output_dir)
+
+        assert result.success is True
+        assert result.output_path == output_dir / "test_signed.pdf"
+        assert output_dir.is_dir()
+        assert result.output_path.read_bytes() == b"new signed"
+        assert sample_pdf.read_bytes() == original
+        assert signer._get_output_path(sample_pdf, output_dir=output_dir) == (
+            output_dir / "test_signed (2).pdf"
+        )
+
     def test_custom_suffix_and_collision(self, mock_nss_handler, sample_pdf: Path, monkeypatch):
         signer = PDFSigner(mock_nss_handler)
         existing = sample_pdf.parent / "test_firmado.pdf"

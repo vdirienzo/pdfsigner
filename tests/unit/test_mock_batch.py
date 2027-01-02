@@ -395,6 +395,28 @@ class TestMockBatchSafeOutputs:
         )
         assert result.all_successful
 
+    def test_accepts_output_dir_embed_ltv_and_future_kwargs(self, tmp_path: Path):
+        pdf = _create_pdf(tmp_path / "dry-out-dir.pdf", 595, 842)
+        original = pdf.read_bytes()
+        out_dir = tmp_path / "out" / "nested"
+        manager = MockBatchManager()
+        result = manager.sign_batch(
+            files=[pdf],
+            visible=False,
+            output_dir=out_dir,
+            embed_ltv=False,
+            add_archive_ts=True,
+            tsa_url="https://8.8.8.8/tsr",
+            future_parity_option=True,
+            delay=0,
+        )
+
+        assert result.all_successful
+        output = out_dir / "dry-out-dir_signed.pdf"
+        assert output.exists()
+        assert output.read_bytes() == original
+        assert not (tmp_path / "dry-out-dir_signed.pdf").exists()
+
     def test_field_name_missing_is_accepted_in_dry_run(self, tmp_path: Path):
         pdf = _create_pdf(tmp_path / "dry-field.pdf")
         manager = MockBatchManager(delay=0)

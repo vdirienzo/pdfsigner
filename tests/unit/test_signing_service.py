@@ -185,6 +185,181 @@ def test_pkcs12_worker_forwards_request_options_and_builds_signer(tmp_path, monk
     assert request.pdf_password is None
 
 
+def test_worker_forwards_template_position_qr_field_and_implies_visible_for_qr(
+    tmp_path, monkeypatch
+):
+    from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
+
+    api_settings = _api_settings(tmp_path)
+    app_settings = _app_settings(
+        tmp_path,
+        signature_template="corporate",
+        signature_position="bottom_right",
+        default_visible=False,
+        signature_width_mm=50,
+        signature_height_mm=20,
+        qr_enabled=False,
+    )
+    _configure(monkeypatch, api_settings, app_settings)
+    service = SigningService(api_settings)
+    job_id, job = _make_job(service, tmp_path)
+    captured: dict = {}
+
+    class FakePDFSigner:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def sign_pdf(self, **kwargs):
+            captured["sign"] = kwargs
+            return _verified_result(kwargs)
+
+    monkeypatch.setattr(signing_service_module, "create_pkcs12_signer", lambda p, pw: object())
+    monkeypatch.setattr(signing_service_module, "PDFSigner", FakePDFSigner)
+
+    request = SignRequest(
+        visible_signature=None,
+        signature_page="all",
+        signature_template="minimal",
+        signature_position="top_left",
+        qr_code=True,
+        field_name="Sig1",
+        embed_ltv=False,
+    )
+    asyncio.run(service.sign_pdf_background(job_id, request))
+
+    assert job.status == "completed"
+    assert captured["sign"]["field_name"] == "Sig1"
+    appearance = captured["sign"]["appearance"]
+    assert appearance.visible is True
+    assert appearance.template == "minimal"
+    assert appearance.width_mm == 60
+    assert appearance.height_mm == 12
+    assert appearance.page == "all"
+    assert appearance.position_preference is PositionPreference.TOP_LEFT
+    assert appearance.qr_enabled is True
+
+
+def test_worker_empty_template_disables_configured_template_and_uses_settings_position(
+    tmp_path, monkeypatch
+):
+    from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
+
+    api_settings = _api_settings(tmp_path)
+    app_settings = _app_settings(
+        tmp_path,
+        signature_template="corporate",
+        signature_position="bottom_right",
+        default_visible=True,
+        signature_width_mm=55,
+        signature_height_mm=23,
+        qr_enabled=True,
+    )
+    _configure(monkeypatch, api_settings, app_settings)
+    service = SigningService(api_settings)
+    job_id, job = _make_job(service, tmp_path)
+    captured: dict = {}
+
+    class FakePDFSigner:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def sign_pdf(self, **kwargs):
+            captured["sign"] = kwargs
+            return _verified_result(kwargs)
+
+    monkeypatch.setattr(signing_service_module, "create_pkcs12_signer", lambda p, pw: object())
+    monkeypatch.setattr(signing_service_module, "PDFSigner", FakePDFSigner)
+
+    request = SignRequest(
+        visible_signature=True,
+        signature_template="",
+        signature_page="first",
+        embed_ltv=False,
+    )
+    asyncio.run(service.sign_pdf_background(job_id, request))
+
+    assert job.status == "completed"
+    appearance = captured["sign"]["appearance"]
+    assert appearance.template == ""
+    assert appearance.width_mm == 55
+    assert appearance.height_mm == 23
+    assert appearance.visible is True
+    assert appearance.page == "first"
+    assert appearance.position_preference is PositionPreference.BOTTOM_RIGHT
+    assert appearance.qr_enabled is True
+
+
+def test_worker_validates_template_existence_before_building_credentials(tmp_path, monkeypatch):
+    api_settings = _api_settings(tmp_path)
+    app_settings = _app_settings(tmp_path)
+    _configure(monkeypatch, api_settings, app_settings)
+    service = SigningService(api_settings)
+    job_id, job = _make_job(service, tmp_path)
+    calls: list[str] = []
+
+    def fake_p12(path, password):
+        calls.append("p12")
+        return object()
+
+    class ForbiddenPDFSigner:
+        def __init__(self, *args, **kwargs):
+            calls.append("signer")
+
+    monkeypatch.setattr(signing_service_module, "create_pkcs12_signer", fake_p12)
+    monkeypatch.setattr(signing_service_module, "PDFSigner", ForbiddenPDFSigner)
+
+    asyncio.run(
+        service.sign_pdf_background(
+            job_id,
+            SignRequest(signature_template="missing_template_xyz", embed_ltv=False),
+        )
+    )
+
+    assert job.status == "failed"
+    assert job.error_code == "invalid_template"
+    assert "template" in (job.error or "").lower()
+    assert job.verified is None
+    assert calls == []
+
+
+def test_worker_tsa_override_withholds_configured_credentials(tmp_path, monkeypatch):
+    api_settings = _api_settings(tmp_path)
+    app_settings = _app_settings(
+        tmp_path,
+        tsa_url="https://8.8.8.8/configured",
+        tsa_username="tsa-user",
+        tsa_password=SecretStr("tsa-secret-value"),
+    )
+    _configure(monkeypatch, api_settings, app_settings)
+    service = SigningService(api_settings)
+    job_id, job = _make_job(service, tmp_path)
+    captured: dict = {}
+
+    class FakePDFSigner:
+        def __init__(self, *args, **kwargs):
+            captured["init"] = kwargs
+
+        def sign_pdf(self, **kwargs):
+            return _verified_result(kwargs)
+
+    monkeypatch.setattr(signing_service_module, "create_pkcs12_signer", lambda p, pw: object())
+    monkeypatch.setattr(signing_service_module, "PDFSigner", FakePDFSigner)
+
+    asyncio.run(
+        service.sign_pdf_background(
+            job_id,
+            SignRequest(tsa_url="https://1.1.1.1/override", embed_ltv=False),
+        )
+    )
+
+    assert job.status == "completed"
+    handler = captured["init"]["lta_handler"]
+    assert handler.tsa_config.url == "https://1.1.1.1/override"
+    assert handler.tsa_config.username is None
+    assert handler.tsa_config.password is None
+    assert "tsa-secret-value" not in repr(job.__dict__)
+
+
 def test_tsa_override_same_url_attaches_credentials_but_different_url_does_not(
     tmp_path, monkeypatch
 ):

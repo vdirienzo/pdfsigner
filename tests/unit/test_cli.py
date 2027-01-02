@@ -116,6 +116,20 @@ class TestSignCommand:
                 main()
 
         assert exc_info.value.code == 0
+        output = capsys.readouterr().out
+        for flag in (
+            "--visible",
+            "--page",
+            "--template",
+            "--position",
+            "--tsa-url",
+            "--output-dir",
+            "--report",
+            "--no-ltv",
+            "--field",
+            "--qr-code",
+        ):
+            assert flag in output
 
     def test_sign_no_files_shows_error(self, capsys):
         """Test sign without files shows error."""
@@ -1344,6 +1358,594 @@ class TestCliPostSignVerification:
         assert (tmp_path / "dry_verify_signed.pdf").exists()
         out = capsys.readouterr().out
         assert out.count("Verification skipped: dry-run mode") == 1
+
+
+class TestCLISignParityOptions:
+    @staticmethod
+    def _patch_real_sign_dependencies(monkeypatch, *, result_factory, lta_factory):
+        class FakeHandler:
+            def __init__(self):
+                self.closed = False
+
+            def initialize(self):
+                pass
+
+            def connect_token(self):
+                pass
+
+            def get_available_tokens(self):
+                return ["Token"]
+
+            def authenticate(self, pin):
+                self.pin = pin
+
+            def close(self):
+                self.closed = True
+
+        class FakeSelector:
+            def __init__(self, handler):
+                pass
+
+            def get_valid_certificates(self):
+                return [
+                    SimpleNamespace(
+                        display_name="Signer",
+                        days_until_expiry=100,
+                        is_expiring_soon=False,
+                        info=SimpleNamespace(pkcs11_id=b"cert-id"),
+                    )
+                ]
+
+        captured: dict[str, object] = {}
+
+        class FakeBatchManager:
+            def __init__(self, handler, lta_handler):
+                captured["handler"] = handler
+                captured["lta_handler"] = lta_handler
+
+            def sign_batch(self, **kwargs):
+                captured.update(kwargs)
+                return result_factory(kwargs)
+
+        monkeypatch.setattr("pdfsigner.cli.sign.NSSHandler", FakeHandler)
+        monkeypatch.setattr("pdfsigner.cli.sign.CertificateSelector", FakeSelector)
+        monkeypatch.setattr("pdfsigner.cli.sign.BatchManager", FakeBatchManager)
+        monkeypatch.setattr("pdfsigner.cli.sign.get_pin_from_user", lambda: "1234")
+        monkeypatch.setattr(
+            "pdfsigner.cli.sign.collect_pdf_passwords",
+            lambda files, **kwargs: ({}, {}),
+        )
+        monkeypatch.setattr(
+            "pdfsigner.cli.sign.create_lta_handler_from_settings",
+            lta_factory,
+        )
+        return captured
+
+    @staticmethod
+    def _settings(**overrides):
+        values = {
+            "output_suffix": "_signed",
+            "output_overwrite": False,
+            "ltv_enabled": True,
+            "ltv_fail_open": True,
+            "ltv_ocsp_timeout": 10,
+            "ltv_crl_timeout": 30,
+            "ltv_prefer_ocsp": True,
+            "archive_ts_enabled": False,
+            "archive_ts_auto": False,
+            "tsa_url": "https://8.8.8.8/configured",
+            "archive_ts_tsa_urls": [],
+            "dry_run": False,
+            "default_visible": True,
+            "default_page": "last",
+            "signature_width_mm": 50,
+            "signature_height_mm": 20,
+            "signature_image_path": None,
+            "qr_enabled": False,
+            "qr_position": "left",
+            "signature_template": "corporate",
+            "signature_position": "auto",
+        }
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    def test_parser_exposes_defaults_and_forwards_all_parity_flags(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        captured: dict[str, object] = {}
+        out_arg = str(tmp_path / "out")
+        report_arg = str(tmp_path / "report.json")
+
+        def fake_cmd_sign(args):
+            captured["args"] = args
+            return 0
+
+        monkeypatch.setattr("pdfsigner.main.cmd_sign", fake_cmd_sign)
+        argv = [
+            "pdfsigner",
+            "sign",
+            "document.pdf",
+            "--template",
+            "minimal",
+            "--position",
+            "top_right",
+            "--page",
+            "all",
+            "--tsa-url",
+            "https://1.1.1.1/tsr",
+            "--output-dir",
+            out_arg,
+            "--report",
+            report_arg,
+            "--no-ltv",
+            "--visible",
+            "--qr-code",
+            "--field",
+            "Sig1",
+            "--reason",
+            "Approval",
+            "--location",
+            "CABA",
+            "--contact",
+            "a@b.c",
+        ]
+        with patch.object(sys, "argv", argv):
+            assert main() == 0
+
+        args = captured["args"]
+        assert args.template == "minimal"
+        assert args.position == "top_right"
+        assert args.page == "all"
+        assert args.tsa_url == "https://1.1.1.1/tsr"
+        assert args.output_dir == Path(out_arg)
+        assert args.report == Path(report_arg)
+        assert args.no_ltv is True
+        assert args.visible is True
+        assert args.qr_code is True
+        assert args.field == "Sig1"
+        assert args.reason == "Approval"
+        assert args.location == "CABA"
+        assert args.contact == "a@b.c"
+
+        defaults: dict[str, object] = {}
+
+        def capture_defaults(args):
+            defaults.update(vars(args))
+            return 0
+
+        monkeypatch.setattr("pdfsigner.main.cmd_sign", capture_defaults)
+        with patch.object(sys, "argv", ["pdfsigner", "sign", "document.pdf"]):
+            assert main() == 0
+        assert defaults["template"] is None
+        assert defaults["position"] is None
+        assert defaults["page"] is None
+        assert defaults["tsa_url"] is None
+        assert defaults["output_dir"] is None
+        assert defaults["report"] is None
+        assert defaults["no_ltv"] is False
+
+    def test_parser_rejects_empty_output_dir(self, monkeypatch):
+        def forbidden_cmd_sign(_args):
+            raise AssertionError("argparse must reject empty --output-dir before command")
+
+        monkeypatch.setattr("pdfsigner.main.cmd_sign", forbidden_cmd_sign)
+        with patch.object(
+            sys,
+            "argv",
+            ["pdfsigner", "sign", "document.pdf", "--output-dir", ""],
+        ):
+            with pytest.raises(SystemExit) as exc_info:
+                main()
+        assert exc_info.value.code == 2
+
+    def test_parse_page_all_is_preserved(self):
+        from pdfsigner.cli.sign import _parse_page
+
+        assert _parse_page("all") == "all"
+        assert _parse_page("first") == "first"
+        assert _parse_page("last") == "last"
+        assert _parse_page("2") == 1
+
+    def test_real_sign_forwards_template_position_tsa_output_dir_ltv_and_writes_report(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from pdfsigner.cli.sign import _sign_real
+        from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
+        from pdfsigner.core.validator.post_sign import SignedOutputVerification
+        from pdfsigner.core.validator.validator_types import PAdESLevel, SignatureStatus
+
+        pdf = _make_pdf(tmp_path / "source.pdf")
+        out_dir = tmp_path / "nested-out"
+        report_path = tmp_path / "reports" / "sign.json"
+        output_path = out_dir / "source_signed.pdf"
+        lta_calls: list[object] = []
+        sentinel_handler = object()
+
+        def lta_factory(*args, **kwargs):
+            lta_calls.append(kwargs.get("tsa_url_override"))
+            return sentinel_handler
+
+        def result_factory(_kwargs):
+            return BatchResult(
+                total=1,
+                successful=1,
+                failed=0,
+                results=[
+                    SigningResult(
+                        success=True,
+                        input_path=pdf,
+                        output_path=output_path,
+                        warnings=[
+                            "No TSA configured warning",
+                            "Signature intact, certificate untrusted",
+                        ],
+                        field_name="Sig1",
+                        pades_level=PAdESLevel.B_T,
+                        verification=SignedOutputVerification(
+                            checked=True,
+                            signature_field="Sig1",
+                            valid=True,
+                            trusted=False,
+                            pades_level=PAdESLevel.B_T,
+                            status=SignatureStatus.INTACT_UNTRUSTED,
+                            reasons=("self-signed",),
+                            error=None,
+                        ),
+                    )
+                ],
+            )
+
+        settings = self._settings()
+        monkeypatch.setattr("pdfsigner.cli.sign.get_settings", lambda: settings)
+        captured = self._patch_real_sign_dependencies(
+            monkeypatch,
+            result_factory=result_factory,
+            lta_factory=lta_factory,
+        )
+        args = SimpleNamespace(
+            cert=None,
+            page="all",
+            visible=None,
+            qr_code=True,
+            template="minimal",
+            position="top_right",
+            tsa_url="https://1.1.1.1/tsr",
+            output_dir=out_dir,
+            report=report_path,
+            no_ltv=True,
+            reason="Approval",
+            location="CABA",
+            contact="a@b.c",
+            overwrite=False,
+            field="Sig1",
+            scan_phi=False,
+        )
+
+        assert _sign_real(args, [pdf]) == 0
+        out = capsys.readouterr().out
+        assert "1 file(s) signed successfully" in out
+
+        appearance = captured["appearance"]
+        assert appearance.visible is True
+        assert appearance.template == "minimal"
+        assert appearance.width_mm == 60
+        assert appearance.height_mm == 12
+        assert appearance.page == "all"
+        assert appearance.qr_enabled is True
+        assert appearance.position_preference is PositionPreference.TOP_RIGHT
+        assert captured["template_override"] == "minimal"
+        assert captured["output_dir"] == out_dir
+        assert captured["embed_ltv"] is False
+        assert captured["field_name"] == "Sig1"
+        assert captured["lta_handler"] is sentinel_handler
+        assert lta_calls == ["https://1.1.1.1/tsr"]
+
+        report = __import__("json").loads(report_path.read_text(encoding="utf-8"))
+        assert report["command"] == "sign"
+        assert report["dry_run"] is False
+        assert report["total"] == 1
+        assert report["successful"] == 1
+        assert report["failed"] == 0
+        assert report["all_successful"] is True
+        assert report["files"] == report["results"]
+        entry = report["files"][0]
+        assert entry["input_path"] == str(pdf)
+        assert entry["input"] == str(pdf)
+        assert entry["output_path"] == str(output_path)
+        assert entry["output"] == str(output_path)
+        assert entry["success"] is True
+        assert entry["error"] is None
+        assert entry["error_code"] is None
+        assert entry["field_name"] == "Sig1"
+        assert entry["pades_level"] == "B-T"
+        assert entry["verification_skipped_reason"] is None
+        assert entry["warnings"] == [
+            "No TSA configured warning",
+            "Signature intact, certificate untrusted",
+        ]
+        verification = entry["verification"]
+        assert verification["checked"] is True
+        assert verification["signature_field"] == "Sig1"
+        assert verification["valid"] is True
+        assert verification["trusted"] is False
+        assert verification["pades_level"] == "B-T"
+        assert verification["status"] == "intact_untrusted"
+        assert verification["reasons"] == ["self-signed"]
+        assert verification["error"] is None
+
+    def test_real_sign_report_includes_failed_file_errors(self, tmp_path, monkeypatch):
+        from pdfsigner.cli.sign import _sign_real
+
+        pdf = _make_pdf(tmp_path / "failed.pdf")
+        report_path = tmp_path / "failed-report.json"
+
+        def result_factory(_kwargs):
+            return BatchResult(
+                total=1,
+                successful=0,
+                failed=1,
+                results=[
+                    SigningResult(
+                        success=False,
+                        input_path=pdf,
+                        output_path=None,
+                        error="TSA failed",
+                        error_code="tsa_failed",
+                        warnings=["Signature timestamp (TSA) failed"],
+                    )
+                ],
+            )
+
+        monkeypatch.setattr("pdfsigner.cli.sign.get_settings", lambda: self._settings())
+        captured = self._patch_real_sign_dependencies(
+            monkeypatch,
+            result_factory=result_factory,
+            lta_factory=lambda *args, **kwargs: None,
+        )
+        args = SimpleNamespace(
+            cert=None,
+            page=None,
+            visible=False,
+            qr_code=None,
+            reason=None,
+            location=None,
+            contact=None,
+            overwrite=False,
+            field=None,
+            scan_phi=False,
+            report=report_path,
+        )
+
+        assert _sign_real(args, [pdf]) == 1
+        assert captured["embed_ltv"] is None
+        report = __import__("json").loads(report_path.read_text(encoding="utf-8"))
+        entry = report["files"][0]
+        assert report["all_successful"] is False
+        assert report["failed"] == 1
+        assert entry["success"] is False
+        assert entry["output_path"] is None
+        assert entry["error"] == "TSA failed"
+        assert entry["error_code"] == "tsa_failed"
+        assert entry["warnings"] == ["Signature timestamp (TSA) failed"]
+
+    def test_real_sign_invalid_tsa_override_fails_before_signing(self, tmp_path, monkeypatch):
+        from pdfsigner.cli.sign import _sign_real
+
+        pdf = _make_pdf(tmp_path / "bad-tsa.pdf")
+        calls: list[str] = []
+
+        def failing_lta(*args, **kwargs):
+            raise ValueError("TSA URL host is not allowed")
+
+        def result_factory(_kwargs):
+            calls.append("sign")
+            raise AssertionError("signing must not start with an invalid TSA override")
+
+        monkeypatch.setattr("pdfsigner.cli.sign.get_settings", lambda: self._settings())
+        self._patch_real_sign_dependencies(
+            monkeypatch,
+            result_factory=result_factory,
+            lta_factory=failing_lta,
+        )
+        args = SimpleNamespace(
+            cert=None,
+            page=None,
+            visible=False,
+            qr_code=None,
+            tsa_url="ftp://bad.example/tsr",
+            reason=None,
+            location=None,
+            contact=None,
+            overwrite=False,
+            field=None,
+            scan_phi=False,
+        )
+
+        assert _sign_real(args, [pdf]) == 1
+        assert calls == []
+
+    def test_dry_run_forwards_parity_options_and_writes_report(self, tmp_path, monkeypatch):
+        from pdfsigner.cli.sign import _sign_dry_run
+        from pdfsigner.core.mock import MockBatchManager
+        from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
+
+        pdf = _make_pdf(tmp_path / "dry.pdf")
+        out_dir = tmp_path / "out"
+        report_path = tmp_path / "dry-report.json"
+        captured: dict[str, object] = {}
+        original_sign_batch = MockBatchManager.sign_batch
+
+        def spy_sign_batch(self, **kwargs):
+            captured.update(kwargs)
+            return original_sign_batch(self, **kwargs)
+
+        monkeypatch.setattr(MockBatchManager, "sign_batch", spy_sign_batch)
+        monkeypatch.setattr("pdfsigner.cli.sign.get_settings", lambda: self._settings())
+        monkeypatch.setattr("pdfsigner.cli.sign.get_pin_from_user", lambda: "1234")
+        monkeypatch.setattr("pdfsigner.core.mock.mock_batch.time.sleep", lambda _s: None)
+        args = SimpleNamespace(
+            page="all",
+            visible=None,
+            qr_code=None,
+            template="minimal",
+            position="bottom_left",
+            output_dir=out_dir,
+            report=report_path,
+            no_ltv=True,
+            overwrite=False,
+            field=None,
+        )
+
+        assert _sign_dry_run(args, [pdf]) == 0
+        appearance = captured["appearance"]
+        assert appearance.page == "all"
+        assert appearance.template == "minimal"
+        assert appearance.position_preference is PositionPreference.BOTTOM_LEFT
+        assert captured["template_override"] == "minimal"
+        assert captured["output_dir"] == out_dir
+        assert captured["embed_ltv"] is False
+        assert captured["page"] == "all"
+        output = out_dir / "dry_signed.pdf"
+        assert output.exists()
+        assert not (tmp_path / "dry_signed.pdf").exists()
+
+        report = __import__("json").loads(report_path.read_text(encoding="utf-8"))
+        assert report["dry_run"] is True
+        assert report["all_successful"] is True
+        entry = report["files"][0]
+        assert entry["output_path"] == str(output)
+        assert entry["success"] is True
+        assert entry["verification"] is None
+        assert entry["verification_skipped_reason"] == "dry_run"
+        assert "Verification skipped: dry-run mode" in entry["warnings"]
+
+    def test_report_path_cannot_overwrite_input_pdf(self, tmp_path, monkeypatch):
+        from pdfsigner.cli.sign import _sign_real
+
+        pdf = _make_pdf(tmp_path / "report-input.pdf")
+        original = pdf.read_bytes()
+
+        def forbidden_nss():
+            raise AssertionError("input/report collision must fail before token access")
+
+        monkeypatch.setattr("pdfsigner.cli.sign.NSSHandler", forbidden_nss)
+        args = SimpleNamespace(
+            cert=None,
+            page=None,
+            visible=False,
+            qr_code=None,
+            reason=None,
+            location=None,
+            contact=None,
+            overwrite=False,
+            field=None,
+            scan_phi=False,
+            report=pdf,
+        )
+
+        assert _sign_real(args, [pdf]) == 1
+        assert pdf.read_bytes() == original
+        assert not pdf.read_bytes().startswith(b"{")
+
+    def test_report_path_cannot_overwrite_generated_output(self, tmp_path, monkeypatch):
+        from pdfsigner.cli.sign import _sign_real
+
+        pdf = _make_pdf(tmp_path / "report-output.pdf")
+        original = pdf.read_bytes()
+        out_dir = tmp_path / "out"
+        output_path = out_dir / "report-output_signed.pdf"
+        signed_bytes = b"%PDF-1.4 signed output bytes"
+
+        def result_factory(_kwargs):
+            out_dir.mkdir(parents=True, exist_ok=True)
+            output_path.write_bytes(signed_bytes)
+            return BatchResult(
+                total=1,
+                successful=1,
+                failed=0,
+                results=[
+                    SigningResult(
+                        success=True,
+                        input_path=pdf,
+                        output_path=output_path,
+                    )
+                ],
+            )
+
+        monkeypatch.setattr("pdfsigner.cli.sign.get_settings", lambda: self._settings())
+        self._patch_real_sign_dependencies(
+            monkeypatch,
+            result_factory=result_factory,
+            lta_factory=lambda *args, **kwargs: None,
+        )
+        args = SimpleNamespace(
+            cert=None,
+            page=None,
+            visible=False,
+            qr_code=None,
+            reason=None,
+            location=None,
+            contact=None,
+            overwrite=False,
+            field=None,
+            scan_phi=False,
+            output_dir=out_dir,
+            report=output_path,
+        )
+
+        assert _sign_real(args, [pdf]) == 1
+        assert output_path.read_bytes() == signed_bytes
+        assert pdf.read_bytes() == original
+
+    def test_real_sign_invalid_tsa_fails_before_token_and_pin(self, tmp_path, monkeypatch):
+        from pdfsigner.cli.sign import _sign_real
+
+        pdf = _make_pdf(tmp_path / "early-tsa.pdf")
+
+        def forbidden_token():
+            raise AssertionError("invalid --tsa-url must fail before token/PIN")
+
+        def forbidden_pin():
+            raise AssertionError("invalid --tsa-url must fail before token/PIN")
+
+        monkeypatch.setattr("pdfsigner.cli.sign.NSSHandler", forbidden_token)
+        monkeypatch.setattr("pdfsigner.cli.sign.get_pin_from_user", forbidden_pin)
+        args = SimpleNamespace(
+            cert=None,
+            page=None,
+            visible=False,
+            qr_code=None,
+            tsa_url="ftp://bad.example/tsr",
+            reason=None,
+            location=None,
+            contact=None,
+            overwrite=False,
+            field=None,
+            scan_phi=False,
+        )
+
+        assert _sign_real(args, [pdf]) == 1
+
+    def test_dry_run_invalid_tsa_is_rejected(self, tmp_path, monkeypatch):
+        from pdfsigner.cli.sign import _sign_dry_run
+
+        pdf = _make_pdf(tmp_path / "dry-bad-tsa.pdf")
+
+        def forbidden_pin():
+            raise AssertionError("invalid --tsa-url must fail before prompt")
+
+        monkeypatch.setattr("pdfsigner.cli.sign.get_pin_from_user", forbidden_pin)
+        args = SimpleNamespace(
+            page=None,
+            visible=False,
+            qr_code=None,
+            tsa_url="https://user:secret@tsa.example.test/tsr",
+            overwrite=False,
+            field=None,
+        )
+
+        assert _sign_dry_run(args, [pdf]) == 1
+        assert not (tmp_path / "dry-bad-tsa_signed.pdf").exists()
 
 
 def test_spanish_skip_status_has_no_double_prefix_or_duplicate(capsys):

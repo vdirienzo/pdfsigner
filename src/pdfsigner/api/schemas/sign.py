@@ -12,6 +12,10 @@ import re
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
+from pdfsigner.core.signer.appearance_defaults import (
+    SUPPORTED_POSITIONS,
+    TEXT_STAMP_VALUE,
+)
 from pdfsigner.core.signer.lta_handler import validate_tsa_url
 
 _PAGE_KEYWORDS = {"first", "last", "all"}
@@ -31,6 +35,13 @@ class SignRequest(BaseModel):
             - "last": Last page (default)
             - "all": All pages
             - "<number>": Specific page number (1-indexed)
+        signature_template: Signature template name (empty disables the configured
+            template, None uses configured default)
+        signature_position: Visible signature position: auto, bottom_right,
+            bottom_left, bottom_center, top_right, top_left
+        qr_code: Whether to include an offline-verifiable QR code in the stamp.
+            QR codes require a visible stamp: qr_code=True with
+            visible_signature=False is rejected with 422.
         field_name: Existing signature field to fill instead of creating a new one
         width_mm: Explicit visible signature width override in millimetres
         height_mm: Explicit visible signature height override in millimetres
@@ -60,6 +71,28 @@ class SignRequest(BaseModel):
         max_length=64,
         description=(
             "Page for signature: first, last, all, or number (None uses configured default)"
+        ),
+    )
+    signature_template: str | None = Field(
+        None,
+        max_length=255,
+        description=(
+            "Signature template name (None uses configured default; empty disables template)"
+        ),
+    )
+    signature_position: str | None = Field(
+        None,
+        max_length=64,
+        description=(
+            "Visible signature position: auto, bottom_right, bottom_left, "
+            "bottom_center, top_right, or top_left (None uses configured default)"
+        ),
+    )
+    qr_code: bool | None = Field(
+        None,
+        description=(
+            "Include offline-verifiable QR code in visible stamp (None uses configured default; "
+            "rejected with visible_signature=false)"
         ),
     )
     field_name: str | None = Field(
@@ -96,6 +129,31 @@ class SignRequest(BaseModel):
             return None
         return validate_tsa_url(stripped)
 
+    @field_validator("signature_template", mode="after")
+    @classmethod
+    def normalize_signature_template_field(cls, value: str | None) -> str | None:
+        """Strip template names; empty/__text__ explicitly disable templating."""
+        if value is None:
+            return None
+        stripped = value.strip()
+        if stripped == TEXT_STAMP_VALUE:
+            return ""
+        return stripped
+
+    @field_validator("signature_position", mode="after")
+    @classmethod
+    def validate_signature_position_field(cls, value: str | None) -> str | None:
+        """Validate the named visible signature position enum."""
+        if value is None:
+            return None
+        normalized = value.strip().lower()
+        if not normalized:
+            return None
+        if normalized in SUPPORTED_POSITIONS:
+            return normalized
+        allowed = ", ".join(SUPPORTED_POSITIONS)
+        raise ValueError(f"signature_position must be one of: {allowed}")
+
     @field_validator("signature_page", mode="after")
     @classmethod
     def validate_signature_page_field(cls, value: str | None) -> str | None:
@@ -114,6 +172,13 @@ class SignRequest(BaseModel):
         """Archive timestamps require DSS/LTV embedding in the same signature."""
         if self.add_archive_ts and not self.embed_ltv:
             raise ValueError("add_archive_ts requires embed_ltv=True")
+        return self
+
+    @model_validator(mode="after")
+    def validate_qr_requires_visible(self) -> "SignRequest":
+        """QR codes require a visible stamp; reject contradictory requests."""
+        if self.qr_code is True and self.visible_signature is False:
+            raise ValueError("qr_code requires visible_signature=true")
         return self
 
 

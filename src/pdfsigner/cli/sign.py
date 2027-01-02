@@ -8,7 +8,10 @@ Supports real mode and dry-run.
 """
 
 import argparse
+import json
+import os
 from pathlib import Path
+from typing import Any
 
 from loguru import logger
 
@@ -16,9 +19,16 @@ from pdfsigner.cli.utils import collect_pdf_files, collect_pdf_passwords, get_pi
 from pdfsigner.config.settings import get_settings
 from pdfsigner.core.audit import AuditEventType, get_audit_logger
 from pdfsigner.core.phi import get_phi_scanner
-from pdfsigner.core.signer.appearance_defaults import appearance_from_settings
+from pdfsigner.core.signer.appearance_defaults import (
+    appearance_from_settings,
+    validate_template_name,
+)
 from pdfsigner.core.signer.batch_manager import BatchManager
-from pdfsigner.core.signer.lta_handler import create_lta_handler_from_settings
+from pdfsigner.core.signer.lta_handler import (
+    create_lta_handler_from_settings,
+    validate_tsa_url,
+)
+from pdfsigner.core.signer.output_paths import prepare_output_dir
 from pdfsigner.core.token.cert_selector import CertificateSelector
 from pdfsigner.core.token.nss_handler import NSSHandler
 from pdfsigner.core.validator.post_sign import (
@@ -49,6 +59,30 @@ def cmd_sign(args: argparse.Namespace) -> int:
 
         logger.info(f"Files to sign: {len(pdf_files)}")
 
+        if not _check_report_inputs(args, pdf_files):
+            return 1
+
+        _, tsa_error = _checked_tsa_url(args)
+        if tsa_error:
+            logger.error(f"Invalid TSA URL: {tsa_error}")
+            return 1
+
+        raw_template = getattr(args, "template", None)
+        if raw_template is not None:
+            try:
+                validate_template_name(raw_template)
+            except ValueError as exc:
+                logger.error(f"Invalid template: {exc}")
+                return 1
+
+        output_dir_error = _output_dir_error(args)
+        if output_dir_error:
+            logger.error(f"Invalid output directory: {output_dir_error}")
+            return 1
+        raw_output_dir = getattr(args, "output_dir", None)
+        if raw_output_dir is not None:
+            args.output_dir = prepare_output_dir(raw_output_dir)
+
         # Determine if we're in dry-run mode
         dry_run = _dry_run_mode or get_settings().dry_run
 
@@ -60,6 +94,9 @@ def cmd_sign(args: argparse.Namespace) -> int:
     except PDFSignerError as e:
         logger.error(f"Error: {e}")
         return 1
+    except ValueError as e:
+        logger.error(f"Error: {e}")
+        return 1
     except KeyboardInterrupt:
         print("\nCancelled")
         return 130
@@ -67,6 +104,17 @@ def cmd_sign(args: argparse.Namespace) -> int:
 
 def _sign_dry_run(args: argparse.Namespace, pdf_files: list[Path]) -> int:
     """Sign in simulation mode (dry-run)."""
+    if not _check_report_inputs(args, pdf_files):
+        return 1
+    _, tsa_error = _checked_tsa_url(args)
+    if tsa_error:
+        logger.error(f"Invalid TSA URL: {tsa_error}")
+        return 1
+    output_dir_error = _output_dir_error(args)
+    if output_dir_error:
+        logger.error(f"Invalid output directory: {output_dir_error}")
+        return 1
+
     from pdfsigner.core.mock import MockBatchManager, MockNSSHandler, create_mock_certificate
 
     print("\n" + "=" * 60)
@@ -125,6 +173,8 @@ def _sign_dry_run(args: argparse.Namespace, pdf_files: list[Path]) -> int:
         field_name=getattr(args, "field", None),
         passwords={},
         overwrite=overwrite,
+        output_dir=getattr(args, "output_dir", None),
+        embed_ltv=_resolve_embed_ltv(args),
     )
     print()
 
@@ -133,16 +183,18 @@ def _sign_dry_run(args: argparse.Namespace, pdf_files: list[Path]) -> int:
     print("\n" + "-" * 60)
     _print_result_verification(result)
     _print_result_warnings(result)
+    exit_code = 0 if result.all_successful else 1
+    if not _write_report_if_requested(args, result, dry_run=True, input_files=pdf_files):
+        exit_code = 1
     if result.all_successful:
         print(f"✓ [DRY-RUN] {result.successful} file(s) copied with _signed suffix")
         print("\n⚠️  Note: Files are NOT actually signed.")
         print("   Copies were created to simulate the process.")
-        return 0
     else:
         print(f"[DRY-RUN] {result.successful} copied, {result.failed} failed")
         for path, error in result.get_failed_files():
             print(f"  ✗ {path.name}: {error}")
-        return 1
+    return exit_code
 
 
 def _scan_phi_for_files(files: list[Path], skip_confirmation: bool = False) -> bool:
@@ -245,11 +297,28 @@ def _scan_phi_for_files(files: list[Path], skip_confirmation: bool = False) -> b
 
 def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
     """Real signing with USB token."""
+    if not _check_report_inputs(args, pdf_files):
+        return 1
+    tsa_override, tsa_error = _checked_tsa_url(args)
+    if tsa_error:
+        logger.error(f"Invalid TSA URL: {tsa_error}")
+        return 1
+    output_dir_error = _output_dir_error(args)
+    if output_dir_error:
+        logger.error(f"Invalid output directory: {output_dir_error}")
+        return 1
+
     # Check if PHI scanning is requested
     if getattr(args, "scan_phi", False):
         skip_confirmation = getattr(args, "yes", False)
         if not _scan_phi_for_files(pdf_files, skip_confirmation):
             return 130  # User cancelled
+
+    try:
+        appearance = _resolve_cli_appearance(args)
+    except ValueError as exc:
+        logger.error(f"Invalid signing options: {exc}")
+        return 1
 
     logger.info("Connecting to USB token...")
     nss_handler = NSSHandler()
@@ -288,12 +357,18 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
     logger.info(f"Using certificate: {cert.display_name}")
 
     try:
-        lta_handler = create_lta_handler_from_settings()
+        if tsa_override:
+            lta_handler = create_lta_handler_from_settings(tsa_url_override=tsa_override)
+        else:
+            lta_handler = create_lta_handler_from_settings()
     except Exception as e:
+        if tsa_override:
+            logger.error(f"Invalid TSA URL: {e}")
+            nss_handler.close()
+            return 1
         logger.warning(f"TSA not available: {e}")
         lta_handler = None
 
-    appearance = _resolve_cli_appearance(args)
     if getattr(args, "qr_code", None) and not getattr(args, "visible", None):
         logger.info("QR code requires visible signature, enabling --visible")
 
@@ -324,6 +399,7 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
         pdf_files=signable_files,
         appearance=appearance,
         cert_id=cert.info.pkcs11_id,
+        template_override=appearance.template,
         progress_callback=progress_callback,
         reason=reason,
         location=location,
@@ -331,6 +407,8 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
         field_name=field_name,
         passwords=passwords,
         overwrite=overwrite,
+        output_dir=getattr(args, "output_dir", None),
+        embed_ltv=_resolve_embed_ltv(args),
     )
     _merge_password_failures(result, password_failures)
     print()
@@ -339,14 +417,16 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
 
     _print_result_verification(result)
     _print_result_warnings(result)
+    exit_code = 0 if result.all_successful else 1
+    if not _write_report_if_requested(args, result, dry_run=False, input_files=pdf_files):
+        exit_code = 1
     if result.all_successful:
         print(f"\n✓ {result.successful} file(s) signed successfully")
-        return 0
     else:
         print(f"\n{result.successful} successful, {result.failed} failed")
         for path, error in result.get_failed_files():
             print(f"  ✗ {path.name}: {error}")
-        return 1
+    return exit_code
 
 
 def _structured_skip_reason(item) -> str | None:
@@ -494,13 +574,19 @@ def _merge_password_failures(result, failures: dict[Path, str]) -> None:
 
 
 def _parse_page(page: str) -> str | int:
-    """Parse page argument."""
-    if page in ("last", "first"):
-        return page
+    """Parse page argument (last/first/all or 1-based numeric page)."""
+    if not isinstance(page, str):
+        return "last"
+    normalized = page.strip().lower()
+    if normalized in ("last", "first", "all"):
+        return normalized
     try:
-        return int(page) - 1
+        number = int(normalized)
     except ValueError:
         return "last"
+    if number < 1:
+        return "last"
+    return number - 1
 
 
 def _resolve_cli_appearance(args: argparse.Namespace):
@@ -516,4 +602,218 @@ def _resolve_cli_appearance(args: argparse.Namespace):
         visible=visible,
         page=page,
         qr_enabled=qr_enabled,
+        template=getattr(args, "template", None),
+        position=getattr(args, "position", None),
     )
+
+
+def _resolve_embed_ltv(args: argparse.Namespace) -> bool | None:
+    """Return explicit LTV embedding override from --no-ltv (None = settings)."""
+    explicit = getattr(args, "embed_ltv", None)
+    if isinstance(explicit, bool):
+        return explicit
+    if getattr(args, "no_ltv", None):
+        return False
+    return None
+
+
+def _json_level(value: Any) -> str | None:
+    """Normalize enum-like PAdES/status values for JSON serialization."""
+    if value is None:
+        return None
+    raw = getattr(value, "value", value)
+    if isinstance(raw, str):
+        return raw
+    return str(raw)
+
+
+def _json_verification(item: Any) -> dict[str, Any] | None:
+    """Serialize a SignedOutputVerification without leaking secrets."""
+    verification = getattr(item, "verification", None)
+    if verification is None:
+        return None
+    raw_reasons = getattr(verification, "reasons", None)
+    if isinstance(raw_reasons, (list, tuple)):
+        reasons = [str(reason) for reason in raw_reasons if str(reason).strip()]
+    elif raw_reasons:
+        reasons = [str(raw_reasons)]
+    else:
+        reasons = []
+    raw_error = getattr(verification, "error", None)
+    return {
+        "checked": bool(getattr(verification, "checked", False)),
+        "signature_field": getattr(verification, "signature_field", None),
+        "valid": bool(getattr(verification, "valid", False)),
+        "trusted": bool(getattr(verification, "trusted", False)),
+        "pades_level": _json_level(getattr(verification, "pades_level", None)),
+        "status": _json_level(getattr(verification, "status", None)),
+        "reasons": reasons,
+        "error": str(raw_error) if raw_error is not None else None,
+    }
+
+
+def _serialize_signing_result(item: Any) -> dict[str, Any]:
+    """Build one per-file report entry from a real or mock signing result."""
+    raw_input = getattr(item, "input_path", None)
+    raw_output = getattr(item, "output_path", None)
+    input_path = str(raw_input) if raw_input is not None else None
+    output_path = str(raw_output) if raw_output is not None else None
+    raw_warnings = getattr(item, "warnings", None)
+    warnings = (
+        [str(warning).strip() for warning in raw_warnings if str(warning).strip()]
+        if isinstance(raw_warnings, (list, tuple))
+        else []
+    )
+    verification = _json_verification(item)
+    pades_level = _json_level(getattr(item, "pades_level", None))
+    if pades_level is None and verification is not None and verification.get("checked"):
+        pades_level = verification.get("pades_level")
+    raw_error = getattr(item, "error", None)
+    raw_error_code = getattr(item, "error_code", None)
+    return {
+        "input": input_path,
+        "output": output_path,
+        "input_path": input_path,
+        "output_path": output_path,
+        "success": bool(getattr(item, "success", False)),
+        "error": str(raw_error) if raw_error is not None else None,
+        "error_code": str(raw_error_code) if raw_error_code is not None else None,
+        "warnings": warnings,
+        "verification": verification,
+        "verification_skipped_reason": _structured_skip_reason(item),
+        "pades_level": pades_level,
+        "field_name": getattr(item, "field_name", None),
+    }
+
+
+def _build_report(result: Any, *, dry_run: bool) -> dict[str, Any]:
+    """Build the JSON report payload for a signing batch."""
+    raw_results = getattr(result, "results", None) or []
+    files = [_serialize_signing_result(item) for item in raw_results]
+    total = getattr(result, "total", None)
+    if not isinstance(total, int):
+        total = len(files)
+    successful = int(getattr(result, "successful", 0) or 0)
+    failed = int(getattr(result, "failed", 0) or 0)
+    all_successful = getattr(result, "all_successful", failed == 0)
+    return {
+        "command": "sign",
+        "dry_run": bool(dry_run),
+        "total": total,
+        "successful": successful,
+        "failed": failed,
+        "all_successful": bool(all_successful),
+        "files": files,
+        "results": files,
+    }
+
+
+def _paths_collide(first: Path, second: Path) -> bool:
+    """Return True when two paths refer to the same location."""
+    first = Path(first)
+    second = Path(second)
+    try:
+        if first.resolve(strict=False) == second.resolve(strict=False):
+            return True
+    except OSError:
+        pass
+    if os.path.abspath(os.fspath(first)) == os.path.abspath(os.fspath(second)):
+        return True
+    try:
+        if first.exists() and second.exists() and os.path.samefile(first, second):
+            return True
+    except OSError:
+        pass
+    try:
+        norm_first = os.path.normcase(os.path.abspath(os.fspath(first))).casefold()
+        norm_second = os.path.normcase(os.path.abspath(os.fspath(second))).casefold()
+        return norm_first == norm_second
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def _checked_tsa_url(args: argparse.Namespace) -> tuple[str | None, str | None]:
+    """Validate an optional CLI --tsa-url override early (before token/PIN)."""
+    raw = getattr(args, "tsa_url", None)
+    if not raw:
+        return None, None
+    try:
+        return validate_tsa_url(str(raw)), None
+    except ValueError as exc:
+        return None, str(exc)
+
+
+def _output_dir_error(args: argparse.Namespace) -> str | None:
+    """Return an output-dir validation error message, or None when valid."""
+    raw = getattr(args, "output_dir", None)
+    if raw is None:
+        return None
+    try:
+        prepare_output_dir(raw)
+    except (OSError, ValueError) as exc:
+        return str(exc)
+    return None
+
+
+def _check_report_inputs(args: argparse.Namespace, pdf_files: list[Path]) -> bool:
+    """Reject a --report path that would overwrite one of the input PDFs."""
+    raw_report = getattr(args, "report", None)
+    if raw_report is None:
+        return True
+    report_path = Path(raw_report)
+    for pdf in pdf_files:
+        if _paths_collide(report_path, Path(pdf)):
+            logger.error(
+                f"Report path {report_path} collides with input file {pdf}; refusing to overwrite"
+            )
+            return False
+    return True
+
+
+def _report_collision(
+    report_path: Path,
+    result: Any,
+    input_files: list[Path] | None,
+) -> str | None:
+    """Return a description of any input/output collision for report_path."""
+    candidates: list[tuple[str, Path]] = [("input", Path(path)) for path in (input_files or [])]
+    for item in getattr(result, "results", None) or []:
+        raw_input = getattr(item, "input_path", None)
+        raw_output = getattr(item, "output_path", None)
+        if raw_input is not None:
+            candidates.append(("input", Path(raw_input)))
+        if raw_output is not None:
+            candidates.append(("output", Path(raw_output)))
+    for label, candidate in candidates:
+        if _paths_collide(report_path, candidate):
+            return f"Report path {report_path} collides with {label} file {candidate}"
+    return None
+
+
+def _write_report_if_requested(
+    args: argparse.Namespace,
+    result: Any,
+    *,
+    dry_run: bool,
+    input_files: list[Path] | None = None,
+) -> bool:
+    """Write the JSON results report when --report was provided."""
+    report_path = getattr(args, "report", None)
+    if report_path is None:
+        return True
+    path = Path(report_path)
+    collision = _report_collision(path, result, input_files)
+    if collision is not None:
+        logger.error(f"{collision}; refusing to overwrite")
+        return False
+    try:
+        if path.parent != Path("."):
+            path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(_build_report(result, dry_run=dry_run), ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    except (OSError, TypeError, ValueError) as exc:
+        logger.error(f"Could not write signing report: {exc}")
+        return False
+    return True

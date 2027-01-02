@@ -190,8 +190,12 @@ class MockBatchManager:
         field_name: str | None = None,
         passwords: dict[Path, str] | None = None,
         overwrite: bool | None = None,
+        output_dir: Path | None = None,
+        embed_ltv: bool | None = None,
+        add_archive_ts: bool | None = None,
         *,
         delay: float | None = None,
+        **kwargs: object,
     ) -> MockBatchResult:
         """
         Simulates batch file signing.
@@ -213,7 +217,11 @@ class MockBatchManager:
             field_name: Existing field name (ignored in mock)
             passwords: PDF passwords mapping (ignored in mock)
             overwrite: Whether to replace existing outputs (None = setting default)
+            output_dir: Optional directory for simulated outputs (created if missing)
+            embed_ltv: Real-signing option accepted for CLI/API parity (ignored)
+            add_archive_ts: Real-signing option accepted for parity (ignored)
             delay: Optional override for the simulated per-file delay in seconds
+            **kwargs: Future real-signing options accepted for dry-run parity
 
         Returns:
             Simulated signing result
@@ -224,7 +232,7 @@ class MockBatchManager:
         if not file_list:
             return MockBatchResult(successful=0, failed=0, all_successful=True, errors={})
 
-        _ = (field_name, passwords)
+        _ = (field_name, passwords, embed_ltv, add_archive_ts, kwargs)
         suffix, default_overwrite = _output_naming_settings()
         effective_overwrite = default_overwrite if overwrite is None else bool(overwrite)
         reserved: set[str] = set()
@@ -314,6 +322,7 @@ class MockBatchManager:
                     suffix,
                     overwrite=effective_overwrite,
                     reserved=reserved,
+                    output_dir=output_dir,
                 )
                 temp_output = make_temp_output_path(output_path)
                 warnings: list[str] = []

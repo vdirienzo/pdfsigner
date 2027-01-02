@@ -332,13 +332,13 @@ class PDFSigner:
         except Exception as e:
             raise PDFCorruptedError(pdf_path.name) from e
 
-    def _get_output_path(self, input_path: Path) -> Path:
+    def _get_output_path(self, input_path: Path, output_dir: Path | None = None) -> Path:
         """Generates a collision-safe output path for the signed PDF."""
         settings = get_settings()
         suffix = getattr(settings, "output_suffix", "_signed")
         if not isinstance(suffix, str) or not suffix:
             suffix = "_signed"
-        return resolve_output_path(input_path, suffix)
+        return resolve_output_path(input_path, suffix, output_dir=output_dir)
 
     # -- Thin wrappers for backward compatibility with tests --
 
@@ -675,6 +675,7 @@ class PDFSigner:
         reserved: set[str] | None = None,
         add_archive_ts: bool | None = None,
         archive_ts_tsa_urls: list[str] | None = None,
+        output_dir: Path | None = None,
     ) -> SigningResult:
         """Signs a PDF with PAdES-LTV. Main public API."""
         input_path = Path(input_path)
@@ -727,6 +728,7 @@ class PDFSigner:
                     suffix,
                     overwrite=overwrite,
                     reserved=reserved,
+                    output_dir=output_dir,
                 )
             target_path = final_path
 
