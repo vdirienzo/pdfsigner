@@ -112,8 +112,29 @@ def main() -> int:
         default=False,
         help="Do not embed DSS/LTV validation information",
     )
-    sign_parser.add_argument("--cert", type=int, help="Certificate number to use")
+    sign_credentials_group = sign_parser.add_mutually_exclusive_group()
+    sign_credentials_group.add_argument(
+        "--p12",
+        type=_non_empty_path,
+        default=None,
+        metavar="FILE",
+        help="Sign with a PKCS#12 (.p12/.pfx) certificate file instead of a token",
+    )
+    sign_credentials_group.add_argument("--cert", type=int, help="Certificate number to use")
     sign_parser.add_argument("-r", "--recursive", action="store_true", help="Search in subfolders")
+    p12_password_group = sign_parser.add_mutually_exclusive_group()
+    p12_password_group.add_argument(
+        "--password-file",
+        type=_non_empty_path,
+        default=None,
+        metavar="PATH",
+        help="Read the PKCS#12 password from PATH (never from argv)",
+    )
+    p12_password_group.add_argument(
+        "--password-stdin",
+        action="store_true",
+        help="Read the PKCS#12 password from standard input (one line) instead of prompting",
+    )
     sign_parser.add_argument(
         "--qr-code",
         action="store_true",

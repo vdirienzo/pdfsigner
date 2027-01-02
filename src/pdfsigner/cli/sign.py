@@ -15,9 +15,15 @@ from typing import Any
 
 from loguru import logger
 
-from pdfsigner.cli.utils import collect_pdf_files, collect_pdf_passwords, get_pin_from_user
+from pdfsigner.cli.utils import (
+    collect_pdf_files,
+    collect_pdf_passwords,
+    get_pin_from_user,
+    resolve_pkcs12_password,
+)
 from pdfsigner.config.settings import get_settings
 from pdfsigner.core.audit import AuditEventType, get_audit_logger
+from pdfsigner.core.certificate.pkcs12_certificate import create_pkcs12_signer
 from pdfsigner.core.phi import get_phi_scanner
 from pdfsigner.core.signer.appearance_defaults import (
     appearance_from_settings,
@@ -86,6 +92,24 @@ def cmd_sign(args: argparse.Namespace) -> int:
         # Determine if we're in dry-run mode
         dry_run = _dry_run_mode or get_settings().dry_run
 
+        p12_value = getattr(args, "p12", None)
+        has_password_source = bool(
+            getattr(args, "password_file", None) is not None
+            or getattr(args, "password_stdin", False)
+        )
+        if p12_value is not None and dry_run:
+            logger.error("PKCS#12 signing is unavailable in dry-run simulation mode")
+            return 1
+        if p12_value is None and has_password_source:
+            logger.error("--password-file and --password-stdin require --p12")
+            return 1
+        if p12_value is not None and getattr(args, "cert", None) is not None:
+            logger.error("--cert cannot be used with --p12")
+            return 1
+        if p12_value is not None and not Path(p12_value).is_file():
+            logger.error(f"PKCS#12 file not found: {Path(p12_value).name}")
+            return 1
+
         if dry_run:
             return _sign_dry_run(args, pdf_files)
         else:
@@ -104,6 +128,12 @@ def cmd_sign(args: argparse.Namespace) -> int:
 
 def _sign_dry_run(args: argparse.Namespace, pdf_files: list[Path]) -> int:
     """Sign in simulation mode (dry-run)."""
+    if getattr(args, "p12", None) is not None:
+        logger.error("PKCS#12 signing is unavailable in dry-run simulation mode")
+        return 1
+    if getattr(args, "password_file", None) is not None or getattr(args, "password_stdin", False):
+        logger.error("--password-file and --password-stdin require --p12")
+        return 1
     if not _check_report_inputs(args, pdf_files):
         return 1
     _, tsa_error = _checked_tsa_url(args)
@@ -296,7 +326,12 @@ def _scan_phi_for_files(files: list[Path], skip_confirmation: bool = False) -> b
 
 
 def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
-    """Real signing with USB token."""
+    """Real signing with USB token or a PKCS#12 certificate file."""
+    if getattr(args, "p12", None) is None and (
+        getattr(args, "password_file", None) is not None or getattr(args, "password_stdin", False)
+    ):
+        logger.error("--password-file and --password-stdin require --p12")
+        return 1
     if not _check_report_inputs(args, pdf_files):
         return 1
     tsa_override, tsa_error = _checked_tsa_url(args)
@@ -319,6 +354,9 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
     except ValueError as exc:
         logger.error(f"Invalid signing options: {exc}")
         return 1
+
+    if getattr(args, "p12", None) is not None:
+        return _sign_real_pkcs12(args, pdf_files, appearance, tsa_override)
 
     logger.info("Connecting to USB token...")
     nss_handler = NSSHandler()
@@ -415,6 +453,91 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
 
     nss_handler.close()
 
+    return _finish_real_signing(args, result, pdf_files)
+
+
+def _sign_real_pkcs12(
+    args: argparse.Namespace,
+    pdf_files: list[Path],
+    appearance,
+    tsa_override: str | None,
+) -> int:
+    """Real signing with an unlocked PKCS#12 certificate (one unlock per batch)."""
+    if getattr(args, "cert", None) is not None:
+        logger.error("--cert cannot be used with --p12")
+        return 1
+    p12_path = Path(args.p12)
+    password: str | None = None
+    try:
+        password = resolve_pkcs12_password(args, p12_path)
+        signer = create_pkcs12_signer(p12_path, password)
+    except PDFSignerError as exc:
+        logger.error(f"Error: {exc}")
+        return 1
+    except (OSError, ValueError) as exc:
+        logger.error(f"PKCS#12 password error: {exc}")
+        return 1
+    finally:
+        password = None
+
+    if tsa_override:
+        try:
+            lta_handler = create_lta_handler_from_settings(tsa_url_override=tsa_override)
+        except Exception as e:
+            logger.error(f"Invalid TSA URL: {e}")
+            return 1
+    else:
+        try:
+            lta_handler = create_lta_handler_from_settings()
+        except Exception as e:
+            logger.warning(f"TSA not available: {e}")
+            lta_handler = None
+
+    if getattr(args, "qr_code", None) and not getattr(args, "visible", None):
+        logger.info("QR code requires visible signature, enabling --visible")
+
+    reason = getattr(args, "reason", None)
+    location = getattr(args, "location", None)
+    contact_info = getattr(args, "contact", None)
+    batch_manager = BatchManager(signer=signer, lta_handler=lta_handler)
+
+    def progress_callback(progress):
+        pct = progress.percentage
+        current = progress.current_file or "Completed"
+        print(f"\r[{pct:5.1f}%] {current:<50}", end="", flush=True)
+
+    overwrite = True if getattr(args, "overwrite", False) else None
+    field_name = getattr(args, "field", None)
+    passwords, password_failures = collect_pdf_passwords(
+        pdf_files,
+        create_new_field=field_name is None,
+    )
+    signable_files = [
+        path for path in pdf_files if _canonical_pdf_path(path) not in password_failures
+    ]
+
+    print()
+    result = batch_manager.sign_batch(
+        pdf_files=signable_files,
+        appearance=appearance,
+        template_override=appearance.template,
+        progress_callback=progress_callback,
+        reason=reason,
+        location=location,
+        contact_info=contact_info,
+        field_name=field_name,
+        passwords=passwords,
+        overwrite=overwrite,
+        output_dir=getattr(args, "output_dir", None),
+        embed_ltv=_resolve_embed_ltv(args),
+    )
+    _merge_password_failures(result, password_failures)
+    print()
+    return _finish_real_signing(args, result, pdf_files)
+
+
+def _finish_real_signing(args: argparse.Namespace, result, pdf_files: list[Path]) -> int:
+    """Print verification/results, write optional report and return exit code."""
     _print_result_verification(result)
     _print_result_warnings(result)
     exit_code = 0 if result.all_successful else 1

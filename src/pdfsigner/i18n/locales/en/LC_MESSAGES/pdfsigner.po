@@ -1508,3 +1508,52 @@ msgstr "invalid PDF structure"
 
 msgid "unsupported security handler"
 msgstr "unsupported security handler"
+
+msgid "Recent PKCS#12 profiles"
+msgstr "Recent PKCS#12 profiles"
+
+msgid "Choose a remembered PKCS#12 file to unlock and use again"
+msgstr "Choose a remembered PKCS#12 file to unlock and use again"
+
+msgid "Remove this PKCS#12 profile from the recent list"
+msgstr "Remove this PKCS#12 profile from the recent list"
+
+msgid "Remove recent PKCS#12 profile"
+msgstr "Remove recent PKCS#12 profile"
+
+msgid "Remove the selected PKCS#12 file from the recent list; the file is not deleted"
+msgstr "Remove the selected PKCS#12 file from the recent list; the file is not deleted"
+
+msgid "Recent PKCS#12…"
+msgstr "Recent PKCS#12…"
+
+msgid "Recent PKCS#12 file is missing or changed"
+msgstr "Recent PKCS#12 file is missing or changed"
+
+msgid "Recent PKCS#12 profile removed"
+msgstr "Recent PKCS#12 profile removed"
+
+msgid "PKCS#12 Credentials"
+msgstr "PKCS#12 Credentials"
+
+msgid "Remember recent PKCS#12 profiles"
+msgstr "Remember recent PKCS#12 profiles"
+
+msgid "Save recent PKCS#12 paths with label, fingerprint, serial and modification time in an owner-only file; passwords are never saved"
+msgstr "Save recent PKCS#12 paths with label, fingerprint, serial and modification time in an owner-only file; passwords are never saved"
+
+msgid "Cache PKCS#12 password in memory"
+msgstr "Cache PKCS#12 password in memory"
+
+msgid "Reuse the PKCS#12 password across signing batches until the timeout; kept in process memory only, never on disk or in the keyring"
+msgstr "Reuse the PKCS#12 password across signing batches until the timeout; kept in process memory only, never on disk or in the keyring"
+
+msgid "Password cache timeout (seconds)"
+msgstr "Password cache timeout (seconds)"
+
+msgid "Seconds before the in-memory PKCS#12 password expires (1-86400)"
+msgstr "Seconds before the in-memory PKCS#12 password expires (1-86400)"
+
+msgid "Enter the PKCS#12 password for {}:"
+msgstr "Enter the PKCS#12 password for {}:"
+

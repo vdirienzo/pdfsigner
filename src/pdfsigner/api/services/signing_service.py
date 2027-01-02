@@ -271,6 +271,8 @@ class SigningService:
         self,
         job_id: str,
         request: SignRequest,
+        *,
+        uploaded_p12_path: Path | None = None,
     ) -> None:
         """
         Background task to sign PDF.
@@ -287,6 +289,8 @@ class SigningService:
             job = self._jobs.get(job_id)
         if not job:
             logger.error(f"Job {job_id} not found")
+            self._cleanup_uploaded_p12(uploaded_p12_path)
+            self._clear_request_secrets(request)
             return
 
         try:
@@ -297,7 +301,13 @@ class SigningService:
             # Run credential setup, pyHanko signing and offline verification in
             # one worker thread: pyHanko uses asyncio.run() internally, which
             # cannot run inside the active API event loop.
-            await asyncio.to_thread(self._run_signing_job_sync, job_id, job, request)
+            await asyncio.to_thread(
+                self._run_signing_job_sync,
+                job_id,
+                job,
+                request,
+                uploaded_p12_path,
+            )
 
         except Exception:
             self._fail_job(job, "signing_failed", "Signing failed")
@@ -306,28 +316,41 @@ class SigningService:
         finally:
             # Never retain per-request secrets after the job completes.
             self._clear_request_secrets(request)
-            # Clean up input file (keep output for download only on success)
+            # Clean up input files (keep output for download only on success)
             self._cleanup_input_file(job)
+            self._cleanup_uploaded_p12(uploaded_p12_path)
 
     def _run_signing_job_sync(
         self,
         job_id: str,
         job: SigningJob,
         request: SignRequest,
+        uploaded_p12_path: Path | None = None,
     ) -> None:
         """Acquire a bounded signing slot and execute the job synchronously."""
         with self._get_semaphore():
-            self._execute_signing_job(job_id, job, request)
+            self._execute_signing_job(job_id, job, request, uploaded_p12_path)
 
     def _execute_signing_job(
         self,
         job_id: str,
         job: SigningJob,
         request: SignRequest,
+        uploaded_p12_path: Path | None = None,
     ) -> None:
         """Build credentials, sign and verify inside the worker thread."""
         api_settings = self._api_settings()
-        if not signing_status(api_settings)["configured"]:
+        backend = getattr(api_settings, "signing_backend", "pkcs11")
+        uploaded_p12 = uploaded_p12_path is not None
+        if uploaded_p12 and backend == "pkcs11":
+            self._fail_job(
+                job,
+                "conflicting_credentials",
+                "Uploaded PKCS#12 cannot be combined with the token backend",
+            )
+            logger.error(f"Job {job_id} failed: conflicting_credentials")
+            return
+        if not uploaded_p12 and not signing_status(api_settings)["configured"]:
             self._fail_job(job, "signing_not_configured", "Signing is not configured")
             logger.error(f"Job {job_id} failed: signing_not_configured")
             return
@@ -342,12 +365,14 @@ class SigningService:
         app_settings = get_settings()
         pdf_password = _secret_value(getattr(request, "pdf_password", None))
         request_pin = _secret_value(getattr(request, "pin", None))
-        p12_password = _secret_value(getattr(api_settings, "pkcs12_password", None))
+        request_p12_password = _secret_value(getattr(request, "p12_password", None))
+        configured_p12_password = _secret_value(getattr(api_settings, "pkcs12_password", None))
         tsa_password = _secret_value(getattr(app_settings, "tsa_password", None))
         secrets_to_redact: list[str | None] = [
             pdf_password,
             request_pin,
-            p12_password,
+            request_p12_password,
+            configured_p12_password,
             tsa_password,
         ]
         nss_handler: NSSHandler | None = None
@@ -366,11 +391,24 @@ class SigningService:
                 )
             appearance = resolve_request_appearance(app_settings, request)
 
-            backend = getattr(api_settings, "signing_backend", "pkcs11")
             cert_id: bytes | None = None
-            if backend == "pkcs12":
+            if uploaded_p12:
+                if uploaded_p12_path is None or request_p12_password is None:
+                    self._fail_job(
+                        job,
+                        "p12_password_required",
+                        "A password is required for the uploaded PKCS#12 file",
+                    )
+                    logger.error(f"Job {job_id} failed: p12_password_required")
+                    return
+                signer = create_pkcs12_signer(
+                    Path(uploaded_p12_path),
+                    request_p12_password,
+                )
+                signer_obj = PDFSigner(signer=signer, lta_handler=lta_handler)
+            elif backend == "pkcs12":
                 pkcs12_path = getattr(api_settings, "pkcs12_path", None)
-                if not pkcs12_path or p12_password is None:
+                if not pkcs12_path or configured_p12_password is None:
                     self._fail_job(
                         job,
                         "signing_not_configured",
@@ -378,7 +416,7 @@ class SigningService:
                     )
                     logger.error(f"Job {job_id} failed: signing_not_configured")
                     return
-                signer = create_pkcs12_signer(Path(pkcs12_path), p12_password)
+                signer = create_pkcs12_signer(Path(pkcs12_path), configured_p12_password)
                 signer_obj = PDFSigner(signer=signer, lta_handler=lta_handler)
             elif backend == "pkcs11":
                 pin = self._resolve_pkcs11_pin(api_settings, request_pin)
@@ -445,7 +483,8 @@ class SigningService:
                     )
             pdf_password = None
             request_pin = None
-            p12_password = None
+            request_p12_password = None
+            configured_p12_password = None
             tsa_password = None
             secrets_to_redact.clear()
 
@@ -773,9 +812,20 @@ class SigningService:
             logger.warning(f"Could not delete unverified output for job {job_id}: {cleanup_error}")
 
     @staticmethod
+    def _cleanup_uploaded_p12(path: Path | None) -> None:
+        """Delete a temporary per-request PKCS#12 upload after the job."""
+        if path is None:
+            return
+        try:
+            candidate = Path(path)
+            candidate.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning(f"Could not clean up uploaded PKCS#12 file: {exc}")
+
+    @staticmethod
     def _clear_request_secrets(request: SignRequest) -> None:
         """Drop secret fields from the transient request object."""
-        for attribute in ("pdf_password", "pin"):
+        for attribute in ("pdf_password", "pin", "p12_password"):
             if hasattr(request, attribute):
                 try:
                     setattr(request, attribute, None)

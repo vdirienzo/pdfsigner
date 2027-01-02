@@ -1138,6 +1138,61 @@ class SettingsDialog(QDialog):
         )
         layout.addWidget(pin_group)
 
+        p12_group, p12_form = self._form_group(_("PKCS#12 Credentials"), "pkcs12CredentialsGroup")
+        self.remember_pkcs12_profiles_check = QCheckBox(_("Remember recent PKCS#12 profiles"))
+        self.remember_pkcs12_profiles_check.setObjectName("rememberPkcs12ProfilesCheck")
+        self.remember_pkcs12_profiles_check.setChecked(
+            bool(getattr(settings, "remember_pkcs12_profiles", False))
+        )
+        self.remember_pkcs12_profiles_check.setAccessibleDescription(
+            _(
+                "Save recent PKCS#12 paths with label, fingerprint, serial and modification "
+                "time in an owner-only file; passwords are never saved"
+            )
+        )
+        self._add_check(
+            p12_form,
+            self.remember_pkcs12_profiles_check,
+            _(
+                "Save recent PKCS#12 paths with label, fingerprint, serial and modification "
+                "time in an owner-only file; passwords are never saved"
+            ),
+        )
+        self.p12_password_cache_check = QCheckBox(_("Cache PKCS#12 password in memory"))
+        self.p12_password_cache_check.setObjectName("p12PasswordCacheCheck")
+        self.p12_password_cache_check.setChecked(
+            bool(getattr(settings, "p12_password_cache_enabled", False))
+        )
+        self.p12_password_cache_check.setAccessibleDescription(
+            _(
+                "Reuse the PKCS#12 password across signing batches until the timeout; "
+                "kept in process memory only, never on disk or in the keyring"
+            )
+        )
+        self._add_check(
+            p12_form,
+            self.p12_password_cache_check,
+            _(
+                "Reuse the PKCS#12 password across signing batches until the timeout; "
+                "kept in process memory only, never on disk or in the keyring"
+            ),
+        )
+        self.p12_password_cache_timeout_spin = self._make_spin(
+            1,
+            86400,
+            int(getattr(settings, "p12_password_cache_timeout_seconds", 300)),
+            step=30,
+            suffix=" s",
+            object_name="p12PasswordCacheTimeoutSpin",
+        )
+        self._add_row(
+            p12_form,
+            _("Password cache timeout (seconds)"),
+            self.p12_password_cache_timeout_spin,
+            _("Seconds before the in-memory PKCS#12 password expires (1-86400)"),
+        )
+        layout.addWidget(p12_group)
+
         trust_group, trust_form = self._form_group(_("Validation trust"), "validationTrustGroup")
         self.validation_use_system_trust_check = QCheckBox(_("Use system trust store"))
         self.validation_use_system_trust_check.setObjectName("validationUseSystemTrustCheck")
@@ -1663,6 +1718,7 @@ class SettingsDialog(QDialog):
         for master in (
             self.recent_files_check,
             self.pin_cache_check,
+            self.p12_password_cache_check,
             self.validation_allow_network_check,
             self.ltv_enabled_check,
             self.archive_ts_enabled_check,
@@ -2232,6 +2288,9 @@ class SettingsDialog(QDialog):
             "default_signature_contact": self.signature_contact_edit,
             "pin_cache_enabled": self.pin_cache_check,
             "pin_cache_timeout_seconds": self.pin_cache_timeout_spin,
+            "remember_pkcs12_profiles": self.remember_pkcs12_profiles_check,
+            "p12_password_cache_enabled": self.p12_password_cache_check,
+            "p12_password_cache_timeout_seconds": self.p12_password_cache_timeout_spin,
             "validation_use_system_trust_store": self.validation_use_system_trust_check,
             "validation_allow_network": self.validation_allow_network_check,
             "validation_revocation_mode": self.validation_revocation_mode_combo,
@@ -2310,6 +2369,9 @@ class SettingsDialog(QDialog):
             (
                 "pin_cache_enabled",
                 "pin_cache_timeout_seconds",
+                "remember_pkcs12_profiles",
+                "p12_password_cache_enabled",
+                "p12_password_cache_timeout_seconds",
                 "validation_use_system_trust_store",
                 "validation_allow_network",
                 "validation_revocation_mode",
@@ -2387,6 +2449,10 @@ class SettingsDialog(QDialog):
 
         self._set_control_enabled(self.recent_files_limit_spin, self.recent_files_check.isChecked())
         self._set_control_enabled(self.pin_cache_timeout_spin, self.pin_cache_check.isChecked())
+        self._set_control_enabled(
+            self.p12_password_cache_timeout_spin,
+            self.p12_password_cache_check.isChecked(),
+        )
 
         self._set_control_enabled(
             self.validation_network_timeout_spin,
@@ -2639,6 +2705,9 @@ class SettingsDialog(QDialog):
             "default_signature_contact": self.signature_contact_edit.text(),
             "pin_cache_enabled": self.pin_cache_check.isChecked(),
             "pin_cache_timeout_seconds": int(self.pin_cache_timeout_spin.value()),
+            "remember_pkcs12_profiles": self.remember_pkcs12_profiles_check.isChecked(),
+            "p12_password_cache_enabled": self.p12_password_cache_check.isChecked(),
+            "p12_password_cache_timeout_seconds": int(self.p12_password_cache_timeout_spin.value()),
             "log_level": self._combo_value(self.log_level_combo, "INFO"),
             "theme": self._combo_value(self.theme_combo, "system"),
             "language": self._combo_value(self.language_combo, ""),

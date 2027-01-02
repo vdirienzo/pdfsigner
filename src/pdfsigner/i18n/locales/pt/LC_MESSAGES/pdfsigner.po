@@ -1509,3 +1509,52 @@ msgstr "estrutura de PDF inválida"
 
 msgid "unsupported security handler"
 msgstr "manipulador de segurança não suportado"
+
+msgid "Recent PKCS#12 profiles"
+msgstr "Perfis PKCS#12 recentes"
+
+msgid "Choose a remembered PKCS#12 file to unlock and use again"
+msgstr "Escolher um ficheiro PKCS#12 memorizado para desbloquear e reutilizar"
+
+msgid "Remove this PKCS#12 profile from the recent list"
+msgstr "Remover este perfil PKCS#12 da lista recente"
+
+msgid "Remove recent PKCS#12 profile"
+msgstr "Remover perfil PKCS#12 recente"
+
+msgid "Remove the selected PKCS#12 file from the recent list; the file is not deleted"
+msgstr "Remover o ficheiro PKCS#12 selecionado da lista recente; o ficheiro não é eliminado"
+
+msgid "Recent PKCS#12…"
+msgstr "PKCS#12 recentes…"
+
+msgid "Recent PKCS#12 file is missing or changed"
+msgstr "O ficheiro PKCS#12 recente está ausente ou foi alterado"
+
+msgid "Recent PKCS#12 profile removed"
+msgstr "Perfil PKCS#12 recente removido"
+
+msgid "PKCS#12 Credentials"
+msgstr "Credenciais PKCS#12"
+
+msgid "Remember recent PKCS#12 profiles"
+msgstr "Memorizar perfis PKCS#12 recentes"
+
+msgid "Save recent PKCS#12 paths with label, fingerprint, serial and modification time in an owner-only file; passwords are never saved"
+msgstr "Guardar caminhos PKCS#12 recentes com etiqueta, impressão digital, número de série e data de modificação num ficheiro apenas do proprietário; as palavras-passe nunca são guardadas"
+
+msgid "Cache PKCS#12 password in memory"
+msgstr "Colocar em cache a palavra-passe PKCS#12 na memória"
+
+msgid "Reuse the PKCS#12 password across signing batches until the timeout; kept in process memory only, never on disk or in the keyring"
+msgstr "Reutilizar a palavra-passe PKCS#12 entre lotes de assinatura até ao tempo limite; apenas na memória do processo, nunca em disco ou no chaveiro"
+
+msgid "Password cache timeout (seconds)"
+msgstr "Tempo limite da cache de palavra-passe (segundos)"
+
+msgid "Seconds before the in-memory PKCS#12 password expires (1-86400)"
+msgstr "Segundos antes de a palavra-passe PKCS#12 na memória expirar (1-86400)"
+
+msgid "Enter the PKCS#12 password for {}:"
+msgstr "Introduza a palavra-passe PKCS#12 para {}:"
+

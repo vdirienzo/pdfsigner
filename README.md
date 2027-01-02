@@ -385,6 +385,12 @@ uv run pdfsigner sign signed.pdf --overwrite
 uv run pdfsigner sign document.pdf --tsa-url https://freetsa.org/tsr
 uv run pdfsigner sign document.pdf --no-ltv
 
+# Sign with a PKCS#12 file; password from file, stdin, or an interactive prompt
+uv run pdfsigner sign document.pdf --p12 signer.p12 --password-file /run/secrets/p12
+printf '%s\n' "$P12_PASSWORD" | uv run pdfsigner sign document.pdf \
+  --p12 signer.p12 --password-stdin
+uv run pdfsigner sign document.pdf --p12 signer.p12  # tty getpass prompt
+
 # Validate existing signatures; encrypted PDFs prompt via getpass
 uv run pdfsigner validate document_signed.pdf
 printf '%s\n' "$PDF_PASSWORD" | uv run pdfsigner validate --password-stdin \
@@ -495,13 +501,21 @@ Multipart form fields:
 - `embed_ltv` (default `true`), `add_archive_ts` (default `false`; requires
   `embed_ltv=true`, otherwise 422 `archive_requires_ltv`)
 - `pdf_password` (password for encrypted input PDFs; `SecretStr`)
+- `p12_file` (optional per-request PKCS#12 `.p12`/`.pfx` upload, max 5 MB;
+  requires `PDFSIGNER_API_SIGNING_BACKEND=pkcs12`, uses only that uploaded
+  credential for the job and is deleted after signing; mutually exclusive with
+  the token/PKCS#11 backend and per-request `pin`)
+- `p12_password` (password for `p12_file`; `SecretStr`, memory only, required
+  with `p12_file` and rejected without it)
 - `pin` (only accepted when `allow_request_pin` is enabled)
 
 Invalid input returns 422 with stable error codes (`invalid_page`,
 `invalid_position`, `invalid_dimensions`, `invalid_tsa_url`,
 `qr_requires_visible`, `archive_requires_ltv`, `password_required`,
 `password_incorrect`, `owner_password_required`, `unsupported_encryption`,
-`request_pin_not_allowed`); an unknown signature template returns 400
+`request_pin_not_allowed`, `p12_password_required`, `p12_file_required`,
+`conflicting_credentials`, `p12_too_large`, `signing_credentials_invalid`);
+an unknown signature template returns 400
 `invalid_template`. The job response returns
 `job_id`; `GET /api/v1/sign/{id}/status` reports `status`, `warnings`,
 `error_code`, `verified`, `trusted` and the verified `pades_level`
@@ -566,6 +580,11 @@ archive_ts_enabled = false
 archive_ts_auto = false
 auto_verify_after_signing = true
 
+# PKCS#12 friction controls (password is never written to disk/keyring)
+remember_pkcs12_profiles = false       # opt-in recent profiles file (0600)
+p12_password_cache_enabled = false     # opt-in in-memory reuse across batches
+p12_password_cache_timeout_seconds = 300
+
 # Validation trust (offline DSS by default; network opt-in)
 # Native OS roots are loaded from Windows certificate stores, macOS keychains
 # and Linux bundles/p11-kit with a 5-minute cache. "Trust Issuer…" in the
@@ -605,7 +624,9 @@ and [`docs/argentina/NORMATIVA-ARG.md`](docs/argentina/NORMATIVA-ARG.md).
   fingerprint-confirmed "Trust Issuer…" action, OCSP/CRL/DSS revocation
   checking (`soft-fail`/`hard-fail`/`require`), always passing explicit roots.
 - **Credentials**: PKCS#11/NSS hardware tokens (GUI, CLI, API) and PKCS#12
-  `.p12`/`.pfx` software certificates (GUI and API server-side backend).
+  `.p12`/`.pfx` software certificates (GUI, CLI `--p12` with
+  `--password-file`/`--password-stdin`/tty `getpass`, API server-side or
+  per-request uploaded `p12_file`).
 - **PDFs**: encrypted/password-protected PDFs for signing and validation
   (permissions respected, encryption preserved, password prompt/`--password-stdin`/
   API password), existing AcroForm `/Sig` fields (appearance/seed/lock
