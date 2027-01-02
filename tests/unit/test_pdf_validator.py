@@ -12,6 +12,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from pdfsigner.core.validator.pdf_validator import (
+    LTVInfo,
+    PAdESLevel,
     PDFValidator,
     SignatureInfo,
     SignatureStatus,
@@ -818,3 +820,53 @@ class TestValidateSignatureWithTimestamp:
         assert info.integrity_ok is True
         assert info.revocation_status == "revoked"
         assert "revoked" in info.status_message.lower()
+
+
+class TestPAdESAssessmentFields:
+    """Tests for the per-signature PAdES assessment fields on LTVInfo."""
+
+    def test_ltv_info_exposes_assessment_fields_with_safe_defaults(self):
+        info = LTVInfo()
+        assert info.reasons == []
+        assert info.has_vri_for_signature is False
+        assert info.has_complete_revinfo is False
+        assert info.archive_timestamp_valid is False
+        assert info.archive_timestamp_covers_dss is False
+        assert info.pades_level == PAdESLevel.UNKNOWN
+
+    def test_create_error_info_reports_unknown_pades_reason(self):
+        validator = PDFValidator()
+        info = validator._create_error_info("Signature1", "broken signature")
+        assert info.ltv_info is not None
+        assert info.ltv_info.pades_level == PAdESLevel.UNKNOWN
+        assert any("broken signature" in reason for reason in info.ltv_info.reasons)
+
+    def test_assess_pades_level_tampered_status_is_unknown(self):
+        from pdfsigner.core.validator.pades_assessment import assess_pades_level
+
+        status = SimpleNamespace(intact=False, valid=False, timestamp_validity=None)
+        info = assess_pades_level(
+            Path("tampered.pdf"),
+            MagicMock(),
+            MagicMock(),
+            status=status,
+            doc_timestamps=[],
+        )
+        assert info.pades_level == PAdESLevel.UNKNOWN
+        assert info.has_vri_for_signature is False
+        assert info.has_complete_revinfo is False
+        assert info.reasons
+        assert "unknown" in info.reasons[0].lower()
+
+    def test_detect_pades_level_legacy_uses_assessment_without_dss(self):
+        from pdfsigner.core.validator.signature_validation import detect_pades_level
+
+        reader = MagicMock()
+        sig = MagicMock()
+        sig.pkcs7_content = b"signature-contents"
+        reader.embedded_regular_signatures = [sig]
+        reader.root = {}
+        reader.embedded_timestamp_signatures = []
+        info = detect_pades_level(Path("legacy.pdf"), reader, False)
+        assert info.pades_level == PAdESLevel.B_B
+        assert info.has_vri_for_signature is False

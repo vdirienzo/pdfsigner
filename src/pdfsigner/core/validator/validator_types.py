@@ -54,7 +54,7 @@ class PAdESLevel(str, Enum):
 
 @dataclass
 class LTVInfo:
-    """LTV validation information for a signature."""
+    """Per-signature long-term validation evidence and PAdES format level."""
 
     has_dss: bool = False
     has_ocsp_in_dss: bool = False
@@ -62,6 +62,12 @@ class LTVInfo:
     has_archive_timestamp: bool = False
     pades_level: PAdESLevel = PAdESLevel.UNKNOWN
     archive_timestamps: list[ArchiveTimestampInfo] = field(default_factory=list)
+    # Authoritative per-signature assessment fields
+    reasons: list[str] = field(default_factory=list)
+    has_vri_for_signature: bool = False
+    has_complete_revinfo: bool = False
+    archive_timestamp_valid: bool = False
+    archive_timestamp_covers_dss: bool = False
 
 
 @dataclass

@@ -32,12 +32,12 @@ from pdfsigner.core.certificate.revocation_checker import (
     RevocationChecker,
     RevocationStatus,
 )
+from pdfsigner.core.validator.pades_assessment import assess_pades_level
 from pdfsigner.core.validator.signature_validation import (
     check_dss_present,
     check_eidas_qualification,
     create_error_info,
     create_hybrid_pdf_info,
-    detect_pades_level,
     extract_cn,
     extract_email,
     extract_page_number,
@@ -243,7 +243,12 @@ class PDFValidator:
                     )
 
                 for field_name in sig_fields:
-                    sig_info = self._validate_signature(reader, field_name, pdf_path)
+                    sig_info = self._validate_signature(
+                        reader,
+                        field_name,
+                        pdf_path,
+                        doc_timestamps=document_timestamps,
+                    )
                     signatures.append(sig_info)
 
                 all_valid = all(sig.status == SignatureStatus.VALID for sig in signatures)
@@ -378,7 +383,12 @@ class PDFValidator:
             return None
 
     def _validate_signature(
-        self, reader: PdfFileReader, field_name: str, pdf_path: Path
+        self,
+        reader: PdfFileReader,
+        field_name: str,
+        pdf_path: Path,
+        *,
+        doc_timestamps: list[DocumentTimestampValidation] | None = None,
     ) -> SignatureInfo:
         """Validate a specific regular signature field."""
         sig = None
@@ -416,10 +426,16 @@ class PDFValidator:
                     status=SignatureStatus.UNKNOWN,
                     trust_problem="DSS_PARSE_ERROR",
                     message_prefix="Embedded DSS could not be parsed",
+                    doc_timestamps=doc_timestamps,
                 )
             except RevocationInfoUnavailableError as exc:
                 return self._revocation_unavailable_info(
-                    field_name, sig, reader, pdf_path, str(exc)
+                    field_name,
+                    sig,
+                    reader,
+                    pdf_path,
+                    str(exc),
+                    doc_timestamps=doc_timestamps,
                 )
 
             timestamp_trusted = _timestamp_is_trusted(getattr(status, "timestamp_validity", None))
@@ -453,10 +469,16 @@ class PDFValidator:
                             status=SignatureStatus.UNKNOWN,
                             trust_problem="DSS_PARSE_ERROR",
                             message_prefix="Embedded DSS could not be parsed",
+                            doc_timestamps=doc_timestamps,
                         )
                     except RevocationInfoUnavailableError as exc:
                         return self._revocation_unavailable_info(
-                            field_name, sig, reader, pdf_path, str(exc)
+                            field_name,
+                            sig,
+                            reader,
+                            pdf_path,
+                            str(exc),
+                            doc_timestamps=doc_timestamps,
                         )
             if not isinstance(validation_time, datetime):
                 validation_time = datetime.now(UTC)
@@ -470,6 +492,7 @@ class PDFValidator:
                 timestamp_trusted=timestamp_trusted,
                 timestamp_time=timestamp_time,
                 validation_time=validation_time,
+                doc_timestamps=doc_timestamps,
             )
 
         except Exception as e:
@@ -492,6 +515,7 @@ class PDFValidator:
         timestamp_trusted: bool,
         timestamp_time: datetime | None,
         validation_time: datetime,
+        doc_timestamps: list[DocumentTimestampValidation] | None = None,
     ) -> SignatureInfo:
         cert = sig.signer_cert
         signer_name = extract_cn(cert.subject.human_friendly)
@@ -547,7 +571,13 @@ class PDFValidator:
         coverage = getattr(status, "coverage", None)
         coverage_value = getattr(coverage, "value", 0) if coverage is not None else 0
         page_number = extract_page_number(reader, sig)
-        ltv_info = detect_pades_level(pdf_path, reader, timestamp_trusted)
+        ltv_info = assess_pades_level(
+            pdf_path,
+            reader,
+            sig,
+            status=status,
+            doc_timestamps=doc_timestamps,
+        )
 
         return SignatureInfo(
             signer_name=signer_name,
@@ -592,6 +622,7 @@ class PDFValidator:
         status: SignatureStatus = SignatureStatus.INDETERMINATE,
         trust_problem: str | None = None,
         message_prefix: str = "Revocation information unavailable",
+        doc_timestamps: list[DocumentTimestampValidation] | None = None,
     ) -> SignatureInfo:
         cert = getattr(sig, "signer_cert", None)
         signer_name = "Unknown"
@@ -619,7 +650,13 @@ class PDFValidator:
         ltv_info = None
         try:
             page_number = extract_page_number(reader, sig)
-            ltv_info = detect_pades_level(pdf_path, reader, False)
+            ltv_info = assess_pades_level(
+                pdf_path,
+                reader,
+                sig,
+                status=status,
+                doc_timestamps=doc_timestamps,
+            )
         except Exception as exc:
             logger.debug(f"Could not extract additional information for {field_name}: {exc}")
         return SignatureInfo(

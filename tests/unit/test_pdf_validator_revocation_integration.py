@@ -399,6 +399,9 @@ class TestValidateSignaturesWithNewTrustPath:
         assert result.signatures[0].status == SignatureStatus.VALID
         assert result.signatures[0].trusted is True
         assert result.signatures[0].revocation_status is None
+        assert result.signatures[0].ltv_info is not None
+        assert result.signatures[0].ltv_info.pades_level.value == "B-B"
+        assert result.signatures[0].ltv_info.reasons
         assert result.all_trusted is True
 
     def test_validate_reports_revoked_from_pyhanko_details(self, validator, temp_dir: Path):

@@ -90,6 +90,7 @@ class DSSManager:
                 )
 
         # Obtener información de revocación para cada certificado
+        missing_revocation: list[int] = []
         for i, cert in enumerate(cert_chain[:-1]):  # Excluir root
             issuer_cert = cert_chain[i + 1] if i + 1 < len(cert_chain) else None
 
@@ -107,7 +108,22 @@ class DSSManager:
                 validation_info.crls.append(crl_bytes)
                 logger.debug(f"CRL obtenida para certificado {i}")
             else:
+                missing_revocation.append(i)
                 logger.warning(f"No se pudo obtener información de revocación para certificado {i}")
+
+        if missing_revocation:
+            logger.warning(
+                "Información de revocación incompleta para PAdES B-LT: "
+                f"faltan OCSP/CRL para {len(missing_revocation)} certificado(s) "
+                f"(índices {missing_revocation}); el DSS no acreditará B-LT completo"
+            )
+        elif cert_chain and not validation_info.ocsp_responses and not validation_info.crls:
+            # Single self-signed certificate chain: there is no issuer to check
+            # revocation against, but the DSS still lacks revocation material.
+            logger.warning(
+                "Información de revocación incompleta para PAdES B-LT: "
+                "no se recopilaron respuestas OCSP ni CRLs"
+            )
 
         logger.info(
             f"Información recopilada: {len(validation_info.ocsp_responses)} OCSP, "
@@ -177,6 +193,7 @@ class DSSManager:
         pdf_path: Path,
         validation_info: ValidationInfo,
         output_path: Path | None = None,
+        sig_contents: bytes | str | None = None,
     ) -> Path:
         """Embebe el DSS dictionary en un PDF firmado.
 
@@ -184,6 +201,9 @@ class DSSManager:
             pdf_path: Ruta al PDF firmado
             validation_info: Información de validación a embeber
             output_path: Ruta de salida (por defecto sobrescribe el original)
+            sig_contents: Contenido /Contents de la firma (bytes crudos o
+                cadena hexadecimal) para registrar la entrada /VRI. Si es
+                ``None`` se intenta usar la última firma regular del PDF.
 
         Returns:
             Ruta al PDF con DSS embebido
@@ -196,12 +216,24 @@ class DSSManager:
         self._validate_embed_inputs(pdf_path, validation_info)
         if output_path is None:
             output_path = pdf_path
+        if not validation_info.ocsp_responses and not validation_info.crls:
+            logger.warning(
+                "DSS sin OCSP/CRL: el PDF solo tendrá certificados; "
+                "no acredita PAdES B-LT completo sin información de revocación"
+            )
+        if not validation_info.certificates:
+            logger.warning("DSS sin certificados: no se embebe cadena de certificados en el DSS")
 
+        resolved_sig_contents = self._resolve_sig_contents(pdf_path, sig_contents)
         logger.info(f"Embebiendo DSS en {pdf_path}")
 
         try:
             tmp_path = self._prepare_temp_pdf(pdf_path)
-            self._apply_dss_to_file(tmp_path, validation_info)
+            try:
+                self._apply_dss_to_file(tmp_path, validation_info, resolved_sig_contents)
+            except Exception:
+                tmp_path.unlink(missing_ok=True)
+                raise
             self._finalize_output(tmp_path, output_path)
 
             logger.info(f"DSS embebido exitosamente en {output_path}")
@@ -210,6 +242,59 @@ class DSSManager:
         except Exception as e:
             logger.error(f"Error embebiendo DSS: {e}")
             raise RuntimeError(f"Fallo al embeber DSS: {str(e)}") from e
+
+    @staticmethod
+    def _normalize_sig_contents(sig_contents: bytes | str) -> bytes:
+        """Return uppercase ASCII for hex text or raw bytes for binary contents."""
+        if isinstance(sig_contents, str):
+            raw = sig_contents.strip().encode("ascii")
+        else:
+            raw = bytes(sig_contents)
+        hex_digits = b"0123456789abcdefABCDEF"
+        if raw and len(raw) % 2 == 0 and all(byte in hex_digits for byte in raw):
+            return raw.upper()
+        return raw
+
+    @staticmethod
+    def _resolve_sig_contents(pdf_path: Path, sig_contents: bytes | str | None) -> bytes | None:
+        """Normalize explicit signature contents or derive the latest signature."""
+        if sig_contents is not None:
+            try:
+                return DSSManager._normalize_sig_contents(sig_contents)
+            except (TypeError, ValueError, UnicodeEncodeError) as exc:
+                logger.debug(f"Could not normalize explicit sig_contents: {exc}")
+                return None
+        try:
+            from pyhanko.pdf_utils.reader import PdfFileReader
+
+            with open(pdf_path, "rb") as stream:
+                reader = PdfFileReader(stream, strict=False)
+                signatures = list(reader.embedded_regular_signatures)
+                if not signatures:
+                    return None
+                # pyHanko exposes signatures in signing order; pick the highest
+                # signed_revision explicitly so an older signature cannot be
+                # bound by mistake.
+                latest = signatures[-1]
+                best_revision = -1
+                for candidate in signatures:
+                    revision = getattr(candidate, "signed_revision", None)
+                    if isinstance(revision, int) and revision >= best_revision:
+                        best_revision = revision
+                        latest = candidate
+                if len(signatures) > 1:
+                    field_name = getattr(latest, "field_name", None)
+                    logger.info(
+                        f"Auto-binding DSS VRI to latest signature field {field_name!r} "
+                        f"({len(signatures)} signatures present); pass sig_contents "
+                        "explicitly to target another signature"
+                    )
+                contents = getattr(latest, "pkcs7_content", None)
+                if isinstance(contents, (bytes, bytearray)):
+                    return bytes(contents)
+        except Exception as exc:
+            logger.debug(f"Could not derive signature contents for VRI: {exc}")
+        return None
 
     @staticmethod
     def _validate_embed_inputs(pdf_path: Path, validation_info: ValidationInfo) -> None:
@@ -231,21 +316,46 @@ class DSSManager:
         return tmp_path
 
     @staticmethod
-    def _apply_dss_to_file(tmp_path: Path, validation_info: ValidationInfo) -> None:
+    def _apply_dss_to_file(
+        tmp_path: Path,
+        validation_info: ValidationInfo,
+        sig_contents: bytes | None = None,
+    ) -> None:
         """Apply DSS dictionary to the temporary PDF file."""
+        from asn1crypto import crl as asn1_crl
+        from asn1crypto import ocsp as asn1_ocsp
         from asn1crypto import x509 as asn1_x509
+        from asn1crypto.core import Asn1Value
 
         certs_as_objects = [
             asn1_x509.Certificate.load(cert_der) for cert_der in validation_info.certificates
         ]
+        ocsps: list = []
+        for response in validation_info.ocsp_responses:
+            if isinstance(response, Asn1Value):
+                ocsps.append(response)
+                continue
+            try:
+                ocsps.append(asn1_ocsp.OCSPResponse.load(response))
+            except Exception:
+                ocsps.append(response)
+        crls: list = []
+        for crl in validation_info.crls:
+            if isinstance(crl, Asn1Value):
+                crls.append(crl)
+                continue
+            try:
+                crls.append(asn1_crl.CertificateList.load(crl))
+            except Exception:
+                crls.append(crl)
 
         with open(tmp_path, "rb+") as f:
             DocumentSecurityStore.add_dss(
                 output_stream=f,
-                sig_contents=None,
+                sig_contents=sig_contents,
                 certs=certs_as_objects,
-                ocsps=validation_info.ocsp_responses,
-                crls=validation_info.crls,
+                ocsps=ocsps,
+                crls=crls,
                 force_write=True,
                 strict=False,
             )

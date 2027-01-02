@@ -282,10 +282,11 @@ def _build_algo_section(algo_assessment: AlgorithmAssessment | None) -> dict[str
 def _collect_issues_and_recommendations(
     sig: SignatureInfo,
     algo_assessment: AlgorithmAssessment | None,
-) -> tuple[list[str], list[str], str]:
-    """Collect issues, recommendations, and PAdES level from a signature."""
+) -> tuple[list[str], list[str], str, list[str]]:
+    """Collect issues, recommendations, PAdES level and reasons from a signature."""
     issues: list[str] = []
     recommendations: list[str] = []
+    pades_reasons: list[str] = []
 
     if sig.status == SignatureStatus.INTACT_UNTRUSTED:
         recommendations.append(
@@ -317,6 +318,7 @@ def _collect_issues_and_recommendations(
     pades_level = PAdESLevel.UNKNOWN.value
     if sig.ltv_info:
         pades_level = sig.ltv_info.pades_level.value
+        pades_reasons.extend(sig.ltv_info.reasons)
         pades_recommendations = {
             PAdESLevel.B_B: "Add timestamp for PAdES B-T long-term validity",
             PAdESLevel.B_T: "Add DSS with OCSP/CRL for PAdES B-LT long-term validation",
@@ -331,7 +333,7 @@ def _collect_issues_and_recommendations(
     if sig_quality == QualificationLevel.BASIC.value:
         recommendations.append("Use a Qualified Certificate from an EU TSP for eIDAS compliance")
 
-    return issues, recommendations, pades_level
+    return issues, recommendations, pades_level, pades_reasons
 
 
 def build_signature_report(sig: SignatureInfo) -> dict[str, Any]:
@@ -347,7 +349,9 @@ def build_signature_report(sig: SignatureInfo) -> dict[str, Any]:
     algo_assessment = _extract_algorithm_info(sig, cert)
     main_indication = _determine_main_indication(sig)
     sub_indication = _determine_sub_indication(sig, algo_assessment)
-    issues, recommendations, pades_level = _collect_issues_and_recommendations(sig, algo_assessment)
+    issues, recommendations, pades_level, pades_reasons = _collect_issues_and_recommendations(
+        sig, algo_assessment
+    )
 
     return {
         "field_name": sig.field_name,
@@ -355,6 +359,8 @@ def build_signature_report(sig: SignatureInfo) -> dict[str, Any]:
         "sub_indication": sub_indication.value if sub_indication else None,
         "signature_quality": _determine_signature_quality(sig),
         "status": sig.status.value,
+        "pades_level": pades_level,
+        "pades_reasons": pades_reasons,
         "trusted": sig.trusted,
         "integrity_ok": sig.integrity_ok,
         "trust_anchor": sig.trust_anchor,
@@ -369,6 +375,7 @@ def build_signature_report(sig: SignatureInfo) -> dict[str, Any]:
         "signature_attributes": {
             "signing_time": sig.signing_time.isoformat() if sig.signing_time else None,
             "pades_level": pades_level,
+            "pades_reasons": pades_reasons,
             "covers_whole_document": sig.covers_whole_document,
             "has_timestamp": sig.timestamp_trusted,
             "timestamp_trusted": sig.timestamp_trusted,

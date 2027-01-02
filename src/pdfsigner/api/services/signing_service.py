@@ -177,7 +177,9 @@ class SigningService:
                     job.status = "completed"
                     job.completed_at = datetime.now(UTC)
                     job.output_path = result.output_path
-                    job.pades_level = self._determine_pades_level(request)
+                    # Do not derive an optimistic PAdES level from request flags;
+                    # it must be assessed from the signed output (post-sign).
+                    job.pades_level = None
                 logger.info(f"Job {job_id} completed successfully")
             else:
                 with self._lock:
@@ -272,31 +274,6 @@ class SigningService:
             if safe_name:
                 source = input_path.parent / safe_name
         return resolve_output_path(source, suffix, overwrite=False)
-
-    def _determine_pades_level(self, request: SignRequest) -> str:
-        """
-        Determine PAdES conformance level from request.
-
-        Args:
-            request: Signing request
-
-        Returns:
-            PAdES level string (B-B, B-T, B-LT, B-LTA)
-        """
-        # B-LTA: Archive timestamp (requires LTV)
-        if request.add_archive_ts:
-            return "B-LTA"
-
-        # B-LT: Long-term validation with DSS
-        if request.embed_ltv:
-            return "B-LT"
-
-        # B-T: Basic signature with timestamp
-        if request.tsa_url:
-            return "B-T"
-
-        # B-B: Basic signature
-        return "B-B"
 
     def _cleanup_input_file(self, job: SigningJob) -> None:
         """
