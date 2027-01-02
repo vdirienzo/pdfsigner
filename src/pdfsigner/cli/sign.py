@@ -1026,6 +1026,8 @@ def _generate_receipts_for_result(
     if result is None or not getattr(args, "receipt", False):
         return
     results = list(getattr(result, "results", None) or [])
+    raw_report = getattr(args, "report", None)
+    report_path = Path(raw_report) if raw_report is not None else None
     protected: list[Path] = [Path(path) for path in (input_files or [])]
     for item in results:
         for attribute in ("input_path", "output_path"):
@@ -1057,6 +1059,12 @@ def _generate_receipts_for_result(
             )
             continue
         receipt_path = output_path.with_name(f"{output_path.stem}_receipt.pdf")
+        if report_path is not None and _paths_collide(receipt_path, report_path):
+            _add_receipt_warning(
+                item,
+                translate("Verification receipt not generated: path collides with the report path"),
+            )
+            continue
         if any(_paths_collide(receipt_path, candidate) for candidate in protected):
             _add_receipt_warning(
                 item,
@@ -1407,15 +1415,18 @@ def _report_collision(
     result: Any,
     input_files: list[Path] | None,
 ) -> str | None:
-    """Return a description of any input/output collision for report_path."""
+    """Return a description of any input/output/receipt collision for report_path."""
     candidates: list[tuple[str, Path]] = [("input", Path(path)) for path in (input_files or [])]
     for item in getattr(result, "results", None) or []:
         raw_input = getattr(item, "input_path", None)
         raw_output = getattr(item, "output_path", None)
+        raw_receipt = getattr(item, "receipt_path", None)
         if raw_input is not None:
             candidates.append(("input", Path(raw_input)))
         if raw_output is not None:
             candidates.append(("output", Path(raw_output)))
+        if raw_receipt is not None:
+            candidates.append(("receipt", Path(raw_receipt)))
     for label, candidate in candidates:
         if _paths_collide(report_path, candidate):
             return f"Report path {report_path} collides with {label} file {candidate}"

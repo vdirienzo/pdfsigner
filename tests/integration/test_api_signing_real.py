@@ -1179,3 +1179,63 @@ async def test_receipt_not_generated_on_verification_failure(
     receipt = await client.get(f"/api/v1/sign/{job_id}/receipt", headers=auth_headers)
     assert receipt.status_code == status.HTTP_400_BAD_REQUEST
     assert not list(configured_signing.temp_dir.glob("*receipt*"))
+
+
+async def test_untrusted_receipt_reflects_not_trusted_state_honestly(
+    client, auth_headers, configured_signing: SimpleNamespace, tmp_path: Path
+):
+    response = await client.post(
+        "/api/v1/sign/",
+        files={"file": ("document.pdf", _make_pdf_bytes(), "application/pdf")},
+        data={"embed_ltv": "false", "receipt": "true"},
+        headers=auth_headers,
+    )
+    assert response.status_code == status.HTTP_200_OK, response.text
+    job_id = response.json()["job_id"]
+    job_status = await _wait_for_status(client, auth_headers, job_id)
+    assert job_status["status"] == "completed", job_status
+    assert job_status["verified"] is True
+    assert job_status["trusted"] is False
+    assert job_status["receipt_available"] is True
+    assert any("not trusted" in warning.lower() for warning in job_status["warnings"])
+
+    signed_response = await client.get(job_status["download_url"], headers=auth_headers)
+    receipt_response = await client.get(job_status["receipt_url"], headers=auth_headers)
+    assert receipt_response.status_code == status.HTTP_200_OK
+    assert P12_PASSWORD.encode() not in receipt_response.content
+    receipt_path = tmp_path / "untrusted_receipt.pdf"
+    receipt_path.write_bytes(receipt_response.content)
+    signed_path = tmp_path / "untrusted_signed.pdf"
+    signed_path.write_bytes(signed_response.content)
+
+    import fitz
+
+    with fitz.open(receipt_path) as doc:
+        flat = " ".join(" ".join(page.get_text() for page in doc).split())
+    compact = "".join(flat.split())
+    assert "NOT TRUSTED" in flat
+    assert "NOT VERIFIED" in flat
+    assert "TRUSTED" not in flat.replace("NOT TRUSTED", "")
+    assert "VERIFIED" not in flat.replace("NOT VERIFIED", "")
+    assert "Signer certificate is not trusted" in flat
+    assert hashlib.sha256(signed_response.content).hexdigest() in compact.lower()
+
+    payload_uri = extract_receipt_qr_payload(receipt_path)
+    assert payload_uri is not None
+    payload = parse_qr_payload(payload_uri)
+    assert isinstance(payload, QRPayload)
+    assert payload.scope == "file"
+    report = await asyncio.to_thread(
+        verify_qr_payload,
+        signed_path,
+        payload,
+        None,
+        policy=ValidationPolicy(use_system_roots=False, allow_network=False),
+    )
+    assert report.scope == "file"
+    assert report.file_hash_matches is True
+    assert report.qr_matches_signature is True
+    assert report.signature_intact is True
+    assert report.signature_trusted is False
+    assert report.signature_valid is False
+    assert report.verified is False

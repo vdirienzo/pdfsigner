@@ -221,6 +221,7 @@ def test_receipt_ui_strings_present_in_all_locale_catalogs() -> None:
         "Verification receipt saved: {}",
         "Verification receipt skipped: signature was not verified",
         "Verification receipt not generated: path collides with another PDF",
+        "Verification receipt not generated: path collides with the report path",
         "Verification receipt could not be generated: {}",
         "Verification receipt skipped: dry-run mode",
     ]

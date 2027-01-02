@@ -13,7 +13,7 @@ import pytest
 
 from pdfsigner.cli.sign import _generate_receipts_for_result, _sign_dry_run, _sign_real
 from pdfsigner.core.reports.verification_receipt import extract_receipt_qr_payload
-from pdfsigner.core.signer.pdf_signer import PDFSigner
+from pdfsigner.core.signer.pdf_signer import PDFSigner, SigningResult
 from pdfsigner.core.signer.qr_verify import verify_qr_payload
 from pdfsigner.core.stamp.qr_payload import QRPayload, parse_qr_payload
 from pdfsigner.core.validator.post_sign import SignedOutputVerification
@@ -359,3 +359,68 @@ def test_parser_forwards_receipt_flag(monkeypatch, tmp_path: Path) -> None:
     ):
         assert main() == 0
     assert captured["receipt"] is True
+
+
+def test_report_path_cannot_overwrite_generated_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    from pdfsigner.cli.sign import _report_collision, _write_report_if_requested
+    from pdfsigner.core.signer.batch_manager import BatchResult
+
+    pdf = _make_pdf(tmp_path / "document.pdf")
+    output = tmp_path / "document_signed.pdf"
+    receipt = tmp_path / "document_signed_receipt.pdf"
+    output.write_bytes(b"%PDF-1.4 signed")
+    receipt_bytes = b"%PDF-1.4 generated receipt bytes"
+    receipt.write_bytes(receipt_bytes)
+    result = BatchResult(
+        total=1,
+        successful=1,
+        failed=0,
+        results=[
+            SigningResult(
+                success=True,
+                input_path=pdf,
+                output_path=output,
+                receipt_path=receipt,
+            )
+        ],
+    )
+    assert _report_collision(receipt, result, [pdf]) == (
+        f"Report path {receipt} collides with receipt file {receipt}"
+    )
+    errors: list[str] = []
+    monkeypatch.setattr(
+        "pdfsigner.cli.sign.logger.error",
+        lambda message: errors.append(str(message)),
+    )
+    args = SimpleNamespace(report=receipt)
+    assert _write_report_if_requested(args, result, dry_run=False, input_files=[pdf]) is False
+    assert errors and "receipt" in errors[0]
+    assert receipt.read_bytes() == receipt_bytes
+    capsys.readouterr()
+
+
+def test_receipt_path_cannot_overwrite_report_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, p12_bundle
+) -> None:
+    p12_path, password_file, _password = p12_bundle
+    pdf = _make_pdf(tmp_path / "document.pdf")
+    report_path = tmp_path / "document_signed_receipt.pdf"
+    _patch_environment(monkeypatch)
+
+    args = _args(p12_path, password_file, receipt=True, report=report_path)
+    assert _sign_real(args, [pdf]) == 0
+
+    output = tmp_path / "document_signed.pdf"
+    assert output.is_file()
+    assert report_path.is_file()
+    data = json.loads(report_path.read_text(encoding="utf-8"))
+    entry = data["files"][0]
+    assert entry["success"] is True
+    assert entry["receipt_path"] is None
+    assert entry["receipt"] is None
+    assert any("path collides with the report path" in warning for warning in entry["warnings"])
+    out = capsys.readouterr().out
+    assert "report path" in out
+    assert output.read_bytes().startswith(b"%PDF")

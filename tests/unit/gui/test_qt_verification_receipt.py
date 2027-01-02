@@ -26,6 +26,7 @@ from pdfsigner.core.validator.pdf_validator import PDFValidator
 from pdfsigner.core.validator.post_sign import verify_signed_output
 from pdfsigner.core.validator.validation_context import ValidationPolicy
 from pdfsigner.core.validator.validator_types import (
+    PAdESLevel,
     SignatureInfo,
     SignatureStatus,
     ValidationResult,
@@ -145,6 +146,26 @@ def _receipt_text(path: Path) -> str:
     with fitz.open(path) as document:
         assert document.page_count == 1
         return " ".join(" ".join(page.get_text() for page in document).split())
+
+
+def _sign_plain_pdf(source: Path, output: Path, signer, *, field_name: str) -> Path:
+    from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
+    from pyhanko.sign import signers
+    from pyhanko.sign.fields import SigFieldSpec, SigSeedSubFilter
+
+    with source.open("rb") as stream:
+        writer = IncrementalPdfFileWriter(stream)
+        result = signers.sign_pdf(
+            writer,
+            signers.PdfSignatureMetadata(
+                field_name=field_name,
+                subfilter=SigSeedSubFilter.PADES,
+            ),
+            signer=signer,
+            new_field_spec=SigFieldSpec(sig_field_name=field_name),
+        )
+        output.write_bytes(result.getbuffer())
+    return output
 
 
 @pytest.fixture(scope="module")
@@ -691,3 +712,169 @@ class TestValidationDialogReceipt:
             assert report.verified is True
         finally:
             dialog.deleteLater()
+
+
+class TestReceiptReviewFixes:
+    def test_multi_signature_validation_dialog_saves_receipt_for_selected_signature(
+        self,
+        qapp,
+        tmp_path: Path,
+        p12_signer,
+        trusted_ca: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _patch_signer(monkeypatch, tmp_path)
+        _patch_validator_trust(monkeypatch, trusted_ca)
+        source = _make_pdf(tmp_path / "multi_source.pdf")
+        first = _sign_plain_pdf(
+            source,
+            tmp_path / "multi_first.pdf",
+            p12_signer,
+            field_name="Sig1",
+        )
+        multi = _sign_plain_pdf(
+            first,
+            tmp_path / "multi_signed.pdf",
+            p12_signer,
+            field_name="Sig2",
+        )
+        result = PDFValidator(policy=OFFLINE_POLICY).validate(multi)
+        assert len(result.signatures) == 2
+        assert all(sig.trusted for sig in result.signatures)
+        target_field = result.signatures[0].field_name
+
+        dialog = ValidationDialog(result=result)
+        try:
+            assert dialog.receipt_button is not None
+            chosen = tmp_path / "multi_receipt.pdf"
+            monkeypatch.setattr(
+                validation_module.QFileDialog,
+                "getSaveFileName",
+                lambda *args, **kwargs: (str(chosen), "PDF files (*.pdf)"),
+            )
+            signed_bytes = multi.read_bytes()
+            dialog.receipt_button.click()
+            assert chosen.is_file()
+            assert dialog.last_saved_receipt == chosen
+            assert multi.read_bytes() == signed_bytes
+            text = _receipt_text(chosen)
+            assert target_field in text
+            assert "TRUSTED" in text
+            payload_uri = extract_receipt_qr_payload(chosen)
+            assert payload_uri is not None
+            payload = parse_qr_payload(payload_uri)
+            assert isinstance(payload, QRPayload)
+            assert payload.field_name == target_field
+            assert payload.scope == "file"
+            report = verify_qr_payload(
+                multi,
+                payload,
+                policy=OFFLINE_POLICY,
+            )
+            assert report.scope == "file"
+            assert report.field_name == target_field
+            assert report.file_hash_matches is True
+            assert report.qr_matches_signature is True
+            assert report.signature_valid is True
+            assert report.verified is True
+        finally:
+            dialog.deleteLater()
+
+    def test_untrusted_verified_signing_receipt_is_honest(
+        self,
+        window: MainWindow,
+        signed_document: SimpleNamespace,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        _patch_validator_trust(monkeypatch, None)
+        verification = verify_signed_output(signed_document.output)
+        assert verification.valid is True
+        assert verification.trusted is False
+        assert verification.status == SignatureStatus.INTACT_UNTRUSTED
+        untrusted_document = SimpleNamespace(
+            source=signed_document.source,
+            output=signed_document.output,
+            verification=verification,
+        )
+        _finish_signing(
+            window,
+            untrusted_document,
+            warnings=["Signature intact, certificate untrusted"],
+        )
+        assert window.job_panel.receipt_available is True
+        assert window.save_receipt_action.isEnabled()
+        chosen = tmp_path / "untrusted_gui_receipt.pdf"
+        monkeypatch.setattr(
+            main_window_module.QFileDialog,
+            "getSaveFileName",
+            lambda *args, **kwargs: (str(chosen), "PDF files (*.pdf)"),
+        )
+        signed_bytes = signed_document.output.read_bytes()
+        window.job_panel.save_receipt_button.click()
+        assert chosen.is_file()
+        assert signed_document.output.read_bytes() == signed_bytes
+        text = _receipt_text(chosen)
+        assert "NOT TRUSTED" in text
+        assert "NOT VERIFIED" in text
+        assert "TRUSTED" not in text.replace("NOT TRUSTED", "")
+        assert "VERIFIED" not in text.replace("NOT VERIFIED", "")
+        assert "Signature intact, certificate untrusted" in text
+        payload_uri = extract_receipt_qr_payload(chosen)
+        assert payload_uri is not None
+        report = verify_qr_payload(
+            signed_document.output,
+            payload_uri,
+            policy=OFFLINE_POLICY,
+        )
+        assert report.scope == "file"
+        assert report.file_hash_matches is True
+        assert report.qr_matches_signature is True
+        assert report.signature_valid is False
+        assert report.verified is False
+
+    def test_receipt_context_cleared_on_cancel_and_file_removal(
+        self,
+        window: MainWindow,
+        encrypted_signed_document: SimpleNamespace,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        _finish_signing(
+            window,
+            encrypted_signed_document,
+            password=PDF_USER_PASSWORD,
+        )
+        assert window.job_panel.receipt_available is True
+        assert window._last_receipt_password == PDF_USER_PASSWORD
+        window._on_cancel_signing()
+        assert window._last_verified_output is None
+        assert window._last_receipt_verification is None
+        assert window._last_receipt_password is None
+        assert window.job_panel.receipt_available is False
+        assert window.job_panel.save_receipt_button.isHidden()
+        assert not window.save_receipt_action.isEnabled()
+
+        source = _make_pdf(tmp_path / "removed_source.pdf")
+        output = tmp_path / "removed_signed.pdf"
+        output.write_bytes(b"%PDF-1.4 signed")
+        verification = SimpleNamespace(
+            checked=True,
+            signature_field=None,
+            valid=True,
+            trusted=True,
+            pades_level=PAdESLevel.B_B,
+            status=SignatureStatus.VALID,
+            reasons=(),
+            error=None,
+            warnings=(),
+        )
+        new_doc = SimpleNamespace(source=source, output=output, verification=verification)
+        _finish_signing(window, new_doc)
+        assert window.job_panel.receipt_available is True
+        assert output in window.file_list.get_files()
+        window.file_list.remove_file(output)
+        assert window._last_verified_output is None
+        assert window._last_receipt_password is None
+        assert window.job_panel.receipt_available is False
+        assert not window.save_receipt_action.isEnabled()

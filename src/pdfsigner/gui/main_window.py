@@ -700,6 +700,11 @@ class MainWindow(QMainWindow):
         self._validation_cache = {
             path: result for path, result in self._validation_cache.items() if path in current
         }
+        if self._last_verified_output is not None and (
+            normalize_pdf_path(self._last_verified_output) not in current_canonical
+            or not self._last_verified_output.is_file()
+        ):
+            self._clear_receipt_context()
         self._update_signing_summary()
         self._update_action_states()
 
@@ -1777,6 +1782,7 @@ class MainWindow(QMainWindow):
         self._p12_cache_timer.stop()
         self._pdf_passwords.clear()
         self._preflight_failed.clear()
+        self._clear_receipt_context()
         if self._sign_worker is not None:
             self._sign_worker.cancel()
             self.job_panel.set_progress(
@@ -2035,6 +2041,7 @@ class MainWindow(QMainWindow):
         result_paths: set[Path] = set()
         output_paths: list[Path] = []
         warnings = list(outcome.warnings)
+        cancelled_batch = bool(outcome.cancelled)
         successful_results: list[SignFileResult] = []
         last_verified_output: Path | None = None
         last_receipt_verification: object | None = None
@@ -2059,7 +2066,7 @@ class MainWindow(QMainWindow):
             if result.output_path:
                 output_path = Path(result.output_path)
                 output_paths.append(output_path)
-                if result.verified is True:
+                if result.verified is True and not cancelled_batch:
                     last_verified_output = output_path
                     last_receipt_verification = (
                         result.verification

@@ -1775,3 +1775,6 @@ msgstr "After a verified signature, use Save verification receipt… in the sign
 
 msgid "In the CLI pass --receipt to pdfsigner sign to create <output>_receipt.pdf next to each verified output; dry-run skips receipts with a warning. In the REST API set receipt=true and download GET /api/v1/sign/{id}/receipt when receipt_available is true. Receipt failures are warnings and never invalidate the signature."
 msgstr "In the CLI pass --receipt to pdfsigner sign to create <output>_receipt.pdf next to each verified output; dry-run skips receipts with a warning. In the REST API set receipt=true and download GET /api/v1/sign/{id}/receipt when receipt_available is true. Receipt failures are warnings and never invalidate the signature."
+
+msgid "Verification receipt not generated: path collides with the report path"
+msgstr "Verification receipt not generated: path collides with the report path"

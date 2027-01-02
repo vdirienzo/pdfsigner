@@ -364,6 +364,32 @@ class ValidationDialog(QDialog):
         self._update_receipt_button(result)
 
     @staticmethod
+    def _receipt_target_signature(result: ValidationResult | None) -> SignatureInfo | None:
+        """Choose a single signature for the receipt (multi-signed PDFs included)."""
+        if result is None or result.error or not result.is_signed or not result.signatures:
+            return None
+        trusted_valid = [
+            sig
+            for sig in result.signatures
+            if bool(getattr(sig, "trusted", False))
+            and getattr(sig, "status", None) == SignatureStatus.VALID
+        ]
+        if trusted_valid:
+            return trusted_valid[0]
+        trusted = [sig for sig in result.signatures if bool(getattr(sig, "trusted", False))]
+        if trusted:
+            return trusted[0]
+        with_trust_info = [
+            sig
+            for sig in result.signatures
+            if getattr(sig, "trust_anchor", None)
+            or getattr(sig, "chain_validation_result", None) is not None
+        ]
+        if with_trust_info:
+            return with_trust_info[0]
+        return result.signatures[0]
+
+    @staticmethod
     def _can_save_receipt(result: ValidationResult | None) -> bool:
         """True for a signed result that exposes trust information."""
         if result is None or result.error or not result.is_signed or not result.signatures:
@@ -1135,10 +1161,13 @@ class ValidationDialog(QDialog):
         )
         if not filename:
             return
+        verification = self._receipt_target_signature(result)
+        if verification is None:
+            return
         password = self._validation_password
         try:
             receipt_path = build_verification_receipt(
-                result,
+                verification,
                 pdf_path,
                 Path(filename),
                 password=password,

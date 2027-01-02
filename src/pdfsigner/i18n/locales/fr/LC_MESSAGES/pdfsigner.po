@@ -1776,3 +1776,6 @@ msgstr "Après une signature vérifiée, utilisez Enregistrer le reçu de vérif
 
 msgid "In the CLI pass --receipt to pdfsigner sign to create <output>_receipt.pdf next to each verified output; dry-run skips receipts with a warning. In the REST API set receipt=true and download GET /api/v1/sign/{id}/receipt when receipt_available is true. Receipt failures are warnings and never invalidate the signature."
 msgstr "En CLI, passez --receipt à pdfsigner sign pour créer <output>_receipt.pdf à côté de chaque sortie vérifiée ; le mode simulation ignore les reçus avec un avertissement. Dans l'API REST, définissez receipt=true et téléchargez GET /api/v1/sign/{id}/receipt lorsque receipt_available est vrai. Les échecs de reçu sont des avertissements et n'invalident jamais la signature."
+
+msgid "Verification receipt not generated: path collides with the report path"
+msgstr "Reçu de vérification non généré : le chemin entre en conflit avec le chemin du rapport"
