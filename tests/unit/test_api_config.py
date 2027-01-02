@@ -4,10 +4,17 @@ test_api_config.py - Tests for API configuration security
 Tests JWT secret validation and other security-critical configuration.
 """
 
+import sys
+
 import pytest
 from pydantic import SecretStr, ValidationError
 
 from pdfsigner.api.config import APISettings, signing_status
+
+posix_permissions_only = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX mode bits are not enforced on Windows",
+)
 
 
 class TestJwtSecretValidation:
@@ -161,6 +168,7 @@ class TestSigningConfiguration:
         assert settings.allow_request_pin is False
         assert signing_status(settings) == {"backend": "pkcs11", "configured": False}
 
+    @posix_permissions_only
     def test_pkcs12_secret_file_permissions_rejected_when_group_world_readable(self, tmp_path):
         p12 = tmp_path / "signer.p12"
         p12.write_bytes(b"dummy")
@@ -170,6 +178,9 @@ class TestSigningConfiguration:
         assert "insecure permissions" in str(exc_info.value)
         assert "super-secret-p12" not in str(exc_info.value)
 
+    def test_pkcs12_secret_file_accepted_and_redacted(self, tmp_path):
+        p12 = tmp_path / "signer.p12"
+        p12.write_bytes(b"dummy")
         p12.chmod(0o600)
         settings = APISettings(
             signing_backend="pkcs12",
@@ -179,13 +190,17 @@ class TestSigningConfiguration:
         assert signing_status(settings) == {"backend": "pkcs12", "configured": True}
         assert "super-secret-p12" not in repr(settings)
 
-    def test_pkcs11_pin_file_permissions_and_config(self, tmp_path):
+    @posix_permissions_only
+    def test_pkcs11_pin_file_permissions_rejected_when_group_readable(self, tmp_path):
         pin_file = tmp_path / "pin.txt"
         pin_file.write_text("1234", encoding="utf-8")
         pin_file.chmod(0o640)
         with pytest.raises(ValidationError):
             APISettings(pkcs11_pin_file=pin_file)
 
+    def test_pkcs11_pin_file_configured(self, tmp_path):
+        pin_file = tmp_path / "pin.txt"
+        pin_file.write_text("1234", encoding="utf-8")
         pin_file.chmod(0o600)
         settings = APISettings(
             pkcs11_pin_file=pin_file,
@@ -207,7 +222,7 @@ class TestSigningConfiguration:
             tls_enabled=True,
         ).allow_request_pin
 
-    def test_signing_status_requires_nonempty_pin_file_and_safe_permissions(self, tmp_path):
+    def test_signing_status_requires_nonempty_pin_file(self, tmp_path):
         empty_pin = APISettings(pkcs11_pin=SecretStr(""))
         assert signing_status(empty_pin)["configured"] is False
 
@@ -221,5 +236,11 @@ class TestSigningConfiguration:
         ready = APISettings(pkcs11_pin_file=pin_file)
         assert signing_status(ready)["configured"] is True
 
+    @posix_permissions_only
+    def test_signing_status_rejects_insecure_pin_file_permissions(self, tmp_path):
+        pin_file = tmp_path / "pin.txt"
+        pin_file.write_text("1234", encoding="utf-8")
+        pin_file.chmod(0o600)
+        ready = APISettings(pkcs11_pin_file=pin_file)
         pin_file.chmod(0o644)
         assert signing_status(ready)["configured"] is False

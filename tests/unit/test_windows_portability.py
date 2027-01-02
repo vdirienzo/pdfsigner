@@ -527,6 +527,7 @@ class TestApiPortability:
 
         from pdfsigner.api.services.signing_service import SigningService
 
+        _set_platform(monkeypatch, "linux")
         fake_magic = types.ModuleType("magic")
         fake_magic.from_buffer = lambda content, mime=True: "text/html"  # type: ignore[attr-defined]
         monkeypatch.setitem(sys.modules, "magic", fake_magic)
@@ -534,6 +535,46 @@ class TestApiPortability:
 
         with pytest.raises(ValueError, match="MIME type"):
             SigningService.validate_pdf_file(content, "spoofed.pdf")
+
+    def test_validate_pdf_skips_libmagic_probe_on_windows(self, monkeypatch) -> None:
+        import builtins
+
+        from pdfsigner.api.services.signing_service import SigningService
+
+        _set_platform(monkeypatch, "win32")
+        attempted_imports: list[str] = []
+        real_import = builtins.__import__
+
+        def guard_import(name, *args, **kwargs):
+            if name == "magic":
+                attempted_imports.append(name)
+                raise AssertionError("python-magic must not be imported on Windows")
+            return real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", guard_import)
+        content = b"%PDF-1.4\n" + b" " * 200
+
+        SigningService.validate_pdf_file(content, "valid.pdf")
+
+        assert attempted_imports == []
+
+    def test_validate_pdf_falls_back_when_libmagic_load_fails(self, monkeypatch) -> None:
+        import builtins
+
+        from pdfsigner.api.services.signing_service import SigningService
+
+        _set_platform(monkeypatch, "linux")
+        real_import = builtins.__import__
+
+        def fail_magic_import(name, *args, **kwargs):
+            if name == "magic":
+                raise OSError("libmagic could not be loaded")
+            return real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", fail_magic_import)
+        content = b"%PDF-1.4\n" + b" " * 200
+
+        SigningService.validate_pdf_file(content, "valid.pdf")
 
     def test_signing_service_works_without_python_magic(self) -> None:
         repo_root = Path(__file__).resolve().parents[2]

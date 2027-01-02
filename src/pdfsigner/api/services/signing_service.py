@@ -21,6 +21,7 @@ from pdfsigner.api.config import get_api_settings, signing_status
 from pdfsigner.api.schemas.sign import SignRequest
 from pdfsigner.config.settings import get_settings
 from pdfsigner.core.certificate.pkcs12_certificate import create_pkcs12_signer
+from pdfsigner.core.platform import Platform, get_platform
 from pdfsigner.core.reports.verification_receipt import build_verification_receipt
 from pdfsigner.core.signer.appearance_defaults import (
     appearance_from_settings,
@@ -1128,13 +1129,19 @@ class SigningService:
         if not file_content.startswith(b"%PDF-"):
             raise ValueError("File is not a valid PDF (invalid magic bytes)")
 
-        # Validate MIME type using python-magic (deep inspection). Imported
-        # lazily because python-magic needs an external libmagic DLL on
-        # Windows; without it the basic %PDF- check above still applies.
+        # Validate MIME type using python-magic (deep inspection). Skip the
+        # probe on Windows: python-magic does not bundle libmagic and its
+        # import-time DLL search can pick up the incompatible MSYS/Cygwin
+        # libmagic DLL from Git for Windows, hanging or crashing the process.
+        # The PDF header checks above still apply there.
+        if get_platform() == Platform.WINDOWS:
+            logger.debug("python-magic disabled on Windows; relying on PDF header checks")
+            return
+
         try:
             import magic
-        except ImportError:
-            logger.debug("python-magic not available; skipping deep MIME inspection")
+        except Exception as exc:
+            logger.debug(f"python-magic not available; skipping deep MIME inspection: {exc}")
             return
 
         try:

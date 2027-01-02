@@ -24,9 +24,10 @@ jobs:
 
       - name: Run Windows portability tests
         shell: pwsh
+        timeout-minutes: 15
         run: |
           uv sync --frozen --python 3.12
-          uv run --frozen pytest -q tests/unit/test_windows_portability.py tests/unit/test_nss_checker.py tests/unit/test_nss_setup.py tests/unit/test_api_config.py tests/unit/test_file_validation.py
+          uv run --frozen --python 3.12 pytest -q tests/unit/test_windows_portability.py tests/unit/test_nss_checker.py tests/unit/test_nss_setup.py tests/unit/test_api_config.py tests/unit/test_file_validation.py
 
       - name: Build Windows bundle
         shell: pwsh
