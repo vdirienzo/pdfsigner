@@ -1320,7 +1320,7 @@ async def test_sign_auto_field_unambiguous_resolves_before_job_creation(
     )
     captured: dict[str, object] = {}
 
-    async def fake_background(self, job_id, request):
+    async def fake_background(self, job_id, request, *, uploaded_p12_path=None):
         captured["job_id"] = job_id
         captured["field_name"] = request.field_name
 
@@ -1448,7 +1448,7 @@ async def test_sign_explicit_field_keeps_existing_behavior_with_multiple_fields(
     )
     captured: dict[str, object] = {}
 
-    async def fake_background(self, job_id, request):
+    async def fake_background(self, job_id, request, *, uploaded_p12_path=None):
         captured["field_name"] = request.field_name
 
     monkeypatch.setattr(SigningService, "sign_pdf_background", fake_background)
@@ -1483,7 +1483,7 @@ async def test_sign_auto_field_encrypted_with_password_resolves(
     )
     captured: dict[str, object] = {}
 
-    async def fake_background(self, job_id, request):
+    async def fake_background(self, job_id, request, *, uploaded_p12_path=None):
         captured["field_name"] = request.field_name
 
     monkeypatch.setattr(SigningService, "sign_pdf_background", fake_background)

@@ -310,13 +310,16 @@ class TestDryRunSigningFlow:
         assert "sample_signed.pdf" in window.file_list.get_message(sample_pdf)
         assert window.findChild(ProgressDialog) is None
         assert not hasattr(window, "_progress_dialog")
+        assert window.file_list.get_status(output) == "warning"
         assert window.job_panel.busy is False
-        assert window.job_panel.status == "done"
-        assert window.job_panel.message_label.text() == "Signed 1 file(s) successfully"
+        assert window.job_panel.status == "warning"
+        assert window.job_panel.message_label.text() == "Signed 1 file(s); verification skipped"
+        assert "Verification skipped: dry-run mode" in window.job_panel.warnings_label.text()
+        assert not window.job_panel.warnings_label.isHidden()
         assert not window.job_panel.open_folder_button.isHidden()
-        assert "Signed 1 file(s) successfully" in window.statusBar().currentMessage()
-        assert window.toast.message_label.text() == "Signed 1 file(s) successfully"
-        assert window.toast.property("tone") == "success"
+        assert "Signed 1 file(s); verification skipped" in window.statusBar().currentMessage()
+        assert window.toast.message_label.text() == "Signed 1 file(s); verification skipped"
+        assert window.toast.property("tone") == "warning"
         assert errors == []
 
     def test_dry_run_signing_batch(
@@ -338,10 +341,13 @@ class TestDryRunSigningFlow:
             assert (pdf.parent / f"{pdf.stem}_signed.pdf").exists()
             assert window.file_list.get_status(pdf) == "signed"
         assert window.job_panel.busy is False
-        assert window.job_panel.status == "done"
-        assert window.job_panel.message_label.text() == "Signed 3 file(s) successfully"
+        assert window.job_panel.status == "warning"
+        assert window.job_panel.message_label.text() == "Signed 3 file(s); verification skipped"
+        assert "Verification skipped: dry-run mode" in window.job_panel.warnings_label.text()
+        assert not window.job_panel.warnings_label.isHidden()
+        assert window.toast.property("tone") == "warning"
         assert not window.job_panel.open_folder_button.isHidden()
-        assert "Signed 3 file(s) successfully" in window.statusBar().currentMessage()
+        assert "Signed 3 file(s); verification skipped" in window.statusBar().currentMessage()
 
     def test_signing_passes_options_and_metadata_to_core_request(
         self, window, mock_settings, sample_pdf, qapp, monkeypatch
