@@ -16,9 +16,10 @@ from loguru import logger
 from pdfsigner.api.config import get_api_settings
 from pdfsigner.api.schemas.sign import SignRequest
 from pdfsigner.config.settings import get_settings
+from pdfsigner.core.signer.appearance_defaults import appearance_from_settings
 from pdfsigner.core.signer.lta_handler import LTAHandler
 from pdfsigner.core.signer.output_paths import resolve_output_path
-from pdfsigner.core.signer.pdf_signer import PDFSigner, SignatureAppearance
+from pdfsigner.core.signer.pdf_signer import PDFSigner
 from pdfsigner.core.token.nss_handler import NSSHandler
 from pdfsigner.exceptions import PDFCorruptedError, PDFProtectedError
 
@@ -152,8 +153,9 @@ class SigningService:
             # Create PDFSigner
             signer = PDFSigner(nss_handler=nss_handler, lta_handler=lta_handler)
 
-            # Build appearance from request
-            appearance = SignatureAppearance(
+            # Build appearance from settings plus only explicit request values.
+            appearance = appearance_from_settings(
+                get_settings(),
                 visible=request.visible_signature,
                 page=request.signature_page,
             )

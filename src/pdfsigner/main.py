@@ -53,12 +53,24 @@ def main() -> int:
     # Command: sign
     sign_parser = subparsers.add_parser("sign", help="Sign PDFs")
     sign_parser.add_argument("files", nargs="+", type=Path, help="Files or folders")
-    sign_parser.add_argument("--visible", action="store_true", help="Visible signature")
-    sign_parser.add_argument("--page", default="last", help="Page (last/first/N)")
+    sign_parser.add_argument(
+        "--visible",
+        action="store_true",
+        default=None,
+        help="Visible signature (defaults to configured preference)",
+    )
+    sign_parser.add_argument(
+        "--page",
+        default=None,
+        help="Page (last/first/N); defaults to configured preference when omitted",
+    )
     sign_parser.add_argument("--cert", type=int, help="Certificate number to use")
     sign_parser.add_argument("-r", "--recursive", action="store_true", help="Search in subfolders")
     sign_parser.add_argument(
-        "--qr-code", action="store_true", help="Include QR verification code in stamp"
+        "--qr-code",
+        action="store_true",
+        default=None,
+        help="Include QR verification code in stamp",
     )
     sign_parser.add_argument(
         "--reason", type=str, help="Signature reason (e.g., 'I approve this document')"

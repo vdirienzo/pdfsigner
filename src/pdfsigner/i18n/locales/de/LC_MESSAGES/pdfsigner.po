@@ -716,3 +716,30 @@ msgstr "Seite {page} von {total} · Feld {name}"
 
 msgid "Page {page} · field {name}"
 msgstr "Seite {page} · Feld {name}"
+
+msgid "Text stamp (no template)"
+msgstr "Textstempel (ohne Vorlage)"
+
+msgid "Text-only signature stamp"
+msgstr "Nur-Text-Signaturstempel"
+
+msgid "Invisible (metadata only)"
+msgstr "Unsichtbar (nur Metadaten)"
+
+msgid "Visible stamp ({width} × {height} mm). Use Preview to place it manually on a page."
+msgstr "Sichtbarer Stempel ({width} × {height} mm). Verwenden Sie Vorschau, um ihn manuell auf einer Seite zu platzieren."
+
+msgid "Signatures are invisible by default. Enable \"Visible signature by default\" to use this stamp."
+msgstr "Signaturen sind standardmäßig unsichtbar. Aktivieren Sie \"Sichtbare Signatur standardmäßig\", um diesen Stempel zu verwenden."
+
+msgid "The selected template controls the stamp layout, size, image and QR code."
+msgstr "Die ausgewählte Vorlage steuert Layout, Größe, Bild und QR-Code des Stempels."
+
+msgid "No template selected: a visible text stamp uses the width, height, image and QR settings below."
+msgstr "Keine Vorlage ausgewählt: Ein sichtbarer Textstempel verwendet die Einstellungen für Breite, Höhe, Bild und QR unten."
+
+msgid "Master switch for visible signatures. When disabled, the selected stamp style is not rendered."
+msgstr "Hauptschalter für sichtbare Signaturen. Wenn deaktiviert, wird der ausgewählte Stempelstil nicht dargestellt."
+
+msgid "The selected template controls the stamp layout, size and image. Enable the QR code option to overlay a QR code."
+msgstr "Die ausgewählte Vorlage steuert Layout, Größe und Bild des Stempels. Aktivieren Sie die QR-Code-Option, um einen QR-Code zu überlagern."

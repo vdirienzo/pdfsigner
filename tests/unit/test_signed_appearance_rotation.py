@@ -363,16 +363,7 @@ def test_unrotated_real_signing_preview_and_dryrun_geometry_parity(
             assert actual == pytest.approx(expected_value, abs=3.0)
 
 
-def test_text_only_stamp_unchanged_at_rotation_zero_and_pre_rotated_when_rotated(
-    monkeypatch,
-) -> None:
-    from pdfsigner.core.signer import stamp_builder
-
-    monkeypatch.setattr(
-        stamp_builder,
-        "get_settings",
-        lambda: SimpleNamespace(signature_template=""),
-    )
+def test_text_only_stamp_unchanged_at_rotation_zero_and_pre_rotated_when_rotated() -> None:
     appearance = SignatureAppearance(visible=True, width_mm=50, height_mm=20)
 
     unrotated = build_stamp_style(appearance)

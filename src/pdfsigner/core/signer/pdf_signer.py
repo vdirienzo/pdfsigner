@@ -23,6 +23,10 @@ from pdfsigner.core.pdf_security import (
     count_regular_signatures,
     is_encrypted_pdf,
 )
+from pdfsigner.core.signer.appearance_defaults import (
+    TEXT_STAMP_VALUE,
+    appearance_from_settings,
+)
 from pdfsigner.core.signer.archive_ts_manager import ArchiveTimestampManager
 from pdfsigner.core.signer.dss_manager import DSSManager
 from pdfsigner.core.signer.lta_handler import LTAHandler
@@ -69,8 +73,11 @@ class SignatureAppearance:
     qr_position: str = "left"
     custom_position: CustomPosition | None = None
     replace_field_appearance: bool = False
+    template: str = ""
 
     def __post_init__(self) -> None:
+        if self.template == TEXT_STAMP_VALUE:
+            self.template = ""
         if not self.visible:
             self.custom_position = None
             return
@@ -342,8 +349,9 @@ class PDFSigner:
     ) -> SigningResult:
         """Signs a PDF with PAdES-LTV. Main public API."""
         input_path = Path(input_path)
-        appearance = appearance or SignatureAppearance()
         settings = get_settings()
+        if appearance is None:
+            appearance = appearance_from_settings(settings)
 
         if overwrite is None:
             configured_overwrite = getattr(settings, "output_overwrite", False)
@@ -574,12 +582,18 @@ class PDFSigner:
             logger.info(f"PDF signed successfully: {target_path.name}")
 
             try:
+                if not getattr(appearance, "visible", False):
+                    resolved_template = ""
+                elif template_override is not None:
+                    resolved_template = template_override
+                else:
+                    resolved_template = getattr(appearance, "template", "")
                 self._log_signing_success(
                     signer,
                     signer_name,
                     input_path,
                     target_path,
-                    template_override,
+                    resolved_template,
                     reason,
                     location,
                 )

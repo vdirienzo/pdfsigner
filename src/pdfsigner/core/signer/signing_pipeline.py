@@ -54,6 +54,7 @@ from pdfsigner.core.signer.signature_fields import (
 from pdfsigner.core.signer.stamp_builder import (
     add_visual_stamps_to_pdf,
     build_stamp_style,
+    render_raw_stamp,
     render_template_stamp,
 )
 from pdfsigner.exceptions import PDFCorruptedError, SigningError
@@ -99,29 +100,51 @@ def preprocess_pdf_with_stamps(
     import os
     import tempfile
 
-    template_name = template_override or get_settings().signature_template or "default"
-    stamp_image_path = render_template_stamp(
-        template_name,
-        signer_name,
-        input_path,
-        appearance,
-        organization=organization,
-    )
+    if template_override is not None:
+        template_name = template_override
+    else:
+        template_name = getattr(appearance, "template", "") or ""
+    if isinstance(template_name, str) and template_name:
+        stamp_image_path = render_template_stamp(
+            template_name,
+            signer_name,
+            input_path,
+            appearance,
+            organization=organization,
+        )
+    else:
+        stamp_image_path = render_raw_stamp(
+            appearance,
+            input_path=input_path,
+            signer_name=signer_name,
+            organization=organization,
+        )
 
     if not stamp_image_path:
         return input_path, None
 
-    temp_fd, temp_pdf_str = tempfile.mkstemp(suffix=".pdf")
-    temp_pdf_path = Path(temp_pdf_str)
-    os.close(temp_fd)
+    stamp_path = Path(stamp_image_path)
+    temp_pdf_path: Path | None = None
+    try:
+        temp_fd, temp_pdf_str = tempfile.mkstemp(suffix=".pdf")
+        temp_pdf_path = Path(temp_pdf_str)
+        os.close(temp_fd)
 
-    add_visual_stamps_to_pdf(
-        input_path,
-        temp_pdf_path,
-        visual_stamps,
-        stamp_image_path,
-    )
+        add_visual_stamps_to_pdf(
+            input_path,
+            temp_pdf_path,
+            visual_stamps,
+            stamp_path,
+        )
+    except BaseException:
+        if temp_pdf_path is not None:
+            temp_pdf_path.unlink(missing_ok=True)
+        raise
+    finally:
+        stamp_path.unlink(missing_ok=True)
 
+    if temp_pdf_path is None:  # pragma: no cover - defensive
+        return input_path, None
     logger.debug(f"Added visual stamps to {len(visual_stamps)} additional page(s)")
     return temp_pdf_path, temp_pdf_path
 
@@ -802,7 +825,7 @@ def log_signing_success(
         user_cn=signer_name,
         success=True,
         details={
-            "template": template_override or get_settings().signature_template or "none",
+            "template": template_override or "none",
             "output": str(output_path),
             "reason": reason,
             "location": location,

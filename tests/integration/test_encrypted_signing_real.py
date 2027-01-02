@@ -57,10 +57,6 @@ def _patch_settings(monkeypatch, **overrides):
         "pdfsigner.core.signer.pdf_signer.get_settings",
         lambda: settings,
     )
-    monkeypatch.setattr(
-        "pdfsigner.core.signer.stamp_builder.get_settings",
-        lambda: settings,
-    )
     return settings
 
 

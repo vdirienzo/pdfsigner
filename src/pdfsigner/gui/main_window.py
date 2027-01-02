@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from pdfsigner.config.settings import Settings, get_settings
+from pdfsigner.core.signer.appearance_defaults import appearance_from_settings
 from pdfsigner.core.token.pin_cache import clear_global_cache, get_pin_cache
 from pdfsigner.core.validator.pdf_validator import (
     PAdESLevel,
@@ -1155,6 +1156,7 @@ class MainWindow(QMainWindow):
         dialog = SignatureOptionsDialog(
             self,
             preview_files=files,
+            default_appearance=appearance_from_settings(self.settings),
             settings=self.settings,
             pdf_passwords=dict(self._pdf_passwords),
         )

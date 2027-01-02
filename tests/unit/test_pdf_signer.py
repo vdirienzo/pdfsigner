@@ -28,6 +28,7 @@ class TestSignatureAppearance:
         appearance = SignatureAppearance()
 
         assert appearance.visible is False
+        assert appearance.template == ""
         assert appearance.page == "last"
         assert appearance.width_mm == 50
         assert appearance.height_mm == 20
@@ -443,15 +444,8 @@ class TestPDFSignerStampWithImage:
             image_path=image_path,
         )
 
-        # Mock settings to ensure no template is configured
-        mock_settings = MagicMock()
-        mock_settings.signature_template = ""
-
         # Mock the PdfImage class from pyhanko.pdf_utils.images
-        with (
-            patch("pdfsigner.core.signer.stamp_builder.get_settings", return_value=mock_settings),
-            patch("pyhanko.pdf_utils.images.PdfImage") as mock_img,
-        ):
+        with patch("pyhanko.pdf_utils.images.PdfImage") as mock_img:
             mock_img.return_value = MagicMock()
             style = signer._build_stamp_style(appearance)
 
@@ -1429,3 +1423,141 @@ class TestExistingSignatureFieldSigning:
         assert result.successful == 1
         call_kwargs = mock_signer.sign_pdf.call_args.kwargs
         assert call_kwargs["field_name"] == "ExistingSig"
+
+
+class TestPDFSignerAppearanceSettings:
+    def _settings(self, **overrides):
+        values = {
+            "output_suffix": "_signed",
+            "output_overwrite": False,
+            "ltv_enabled": False,
+            "ltv_fail_open": True,
+            "ltv_ocsp_timeout": 30,
+            "ltv_crl_timeout": 30,
+            "ltv_prefer_ocsp": True,
+            "archive_ts_enabled": False,
+            "archive_ts_auto": False,
+            "tsa_url": "",
+            "archive_ts_tsa_urls": [],
+            "default_visible": True,
+            "default_page": "first",
+            "signature_width_mm": 90,
+            "signature_height_mm": 40,
+            "signature_image_path": None,
+            "qr_enabled": False,
+            "qr_position": "left",
+            "signature_template": "corporate",
+        }
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    def _patch_flow(self, monkeypatch, signer, sample_pdf, settings, captured):
+        signer._validate_pdf = lambda *args, **kwargs: None
+        monkeypatch.setattr("pdfsigner.core.signer.pdf_signer.get_settings", lambda: settings)
+        monkeypatch.setattr(
+            signer,
+            "_prepare_signing_context",
+            lambda input_path, cert_id, password=None, **kwargs: (
+                MagicMock(signing_cert=None),
+                None,
+                "Signer",
+                "Org",
+                0,
+            ),
+        )
+
+        def fake_create_field(*args, **kwargs):
+            captured["field_args"] = args
+            captured["field_kwargs"] = kwargs
+            return MagicMock(field_spec=None, visual_stamps=[])
+
+        monkeypatch.setattr(
+            "pdfsigner.core.signer.signature_field.create_signature_field_with_stamps",
+            fake_create_field,
+        )
+
+        def fake_preprocess(*args, **kwargs):
+            captured["preprocess_args"] = args
+            return sample_pdf, None
+
+        monkeypatch.setattr(signer, "_preprocess_pdf_with_stamps", fake_preprocess)
+
+        def fake_execute(*args, **kwargs):
+            captured["execute_args"] = args
+            Path(args[1]).write_bytes(b"%PDF-1.4 signed")
+
+        monkeypatch.setattr(signer, "_execute_signing", fake_execute)
+        monkeypatch.setattr(signer, "_log_signing_success", lambda *args, **kwargs: None)
+        monkeypatch.setattr(signer, "_log_signing_failure", lambda *args, **kwargs: None)
+
+    def test_sign_pdf_without_appearance_uses_resolved_settings_defaults(
+        self, mock_nss_handler, sample_pdf: Path, tmp_path: Path, monkeypatch
+    ):
+        signer = PDFSigner(mock_nss_handler)
+        settings = self._settings()
+        captured: dict[str, object] = {"output_path": tmp_path / "signed.pdf"}
+        self._patch_flow(monkeypatch, signer, sample_pdf, settings, captured)
+
+        result = signer.sign_pdf(
+            sample_pdf,
+            output_path=captured["output_path"],
+            embed_ltv=False,
+        )
+
+        assert result.success is True, result.error
+        field_args = captured["field_args"]
+        assert field_args[1] is True  # visible
+        assert field_args[2] == "first"
+        assert field_args[3] == 60  # template dimensions win over raw settings
+        assert field_args[4] == 25
+        appearance = captured["preprocess_args"][4]
+        assert appearance.visible is True
+        assert appearance.template == "corporate"
+        assert appearance.page == "first"
+        assert appearance.width_mm == 60
+        assert appearance.height_mm == 25
+        assert captured["execute_args"][6] is appearance
+
+    def test_sign_pdf_default_visible_false_signs_invisible_with_template_kept(
+        self, mock_nss_handler, sample_pdf: Path, tmp_path: Path, monkeypatch
+    ):
+        signer = PDFSigner(mock_nss_handler)
+        settings = self._settings(default_visible=False)
+        captured: dict[str, object] = {"output_path": tmp_path / "signed.pdf"}
+        self._patch_flow(monkeypatch, signer, sample_pdf, settings, captured)
+
+        result = signer.sign_pdf(
+            sample_pdf,
+            output_path=captured["output_path"],
+            embed_ltv=False,
+        )
+
+        assert result.success is True, result.error
+        field_args = captured["field_args"]
+        assert field_args[1] is False
+        appearance = captured["preprocess_args"][4]
+        assert appearance.visible is False
+        assert appearance.template == "corporate"
+
+    def test_invisible_signature_audit_does_not_log_template(
+        self, mock_nss_handler, sample_pdf: Path, tmp_path: Path, monkeypatch
+    ):
+        signer = PDFSigner(mock_nss_handler)
+        settings = self._settings(default_visible=False)
+        captured: dict[str, object] = {"output_path": tmp_path / "signed.pdf"}
+        self._patch_flow(monkeypatch, signer, sample_pdf, settings, captured)
+        audit_args: list[object] = []
+
+        def capture_audit(*args, **kwargs):
+            audit_args.extend(args)
+
+        monkeypatch.setattr(signer, "_log_signing_success", capture_audit)
+
+        result = signer.sign_pdf(
+            sample_pdf,
+            output_path=captured["output_path"],
+            embed_ltv=False,
+        )
+
+        assert result.success is True, result.error
+        assert audit_args[4] == ""

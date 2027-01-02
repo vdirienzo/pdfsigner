@@ -1741,3 +1741,132 @@ class TestValidationTrustSettings:
             assert parsed["validation_network_timeout"] == 15
         finally:
             dialog.deleteLater()
+
+
+class TestSettingsSignatureVisibilitySync:
+    def test_initial_template_and_invisible_helper(self, qapp, monkeypatch, tmp_path):
+        settings = _isolated_settings(default_visible=False, signature_template="corporate")
+        dialog = _make_dialog(monkeypatch, tmp_path, settings=settings)
+        try:
+            assert dialog.default_visible_check.isChecked() is False
+            assert dialog.template_combo.currentData() == "corporate"
+            assert "invisible" in dialog.template_hint.text().lower()
+        finally:
+            dialog.deleteLater()
+
+    def test_selecting_template_enables_visible_and_updates_helper(
+        self, qapp, monkeypatch, tmp_path
+    ):
+        dialog = _make_dialog(monkeypatch, tmp_path)
+        try:
+            assert dialog.default_visible_check.isChecked() is False
+            assert dialog.template_combo.currentData() == ""
+
+            dialog.template_combo.setCurrentIndex(dialog.template_combo.findData("default"))
+
+            assert dialog.default_visible_check.isChecked() is True
+            assert "template" in dialog.template_hint.text().lower()
+            assert "qr" in dialog.template_hint.text().lower()
+            assert dialog.signature_width_spin.isEnabled() is False
+            assert dialog.signature_height_spin.isEnabled() is False
+            assert dialog.signature_image_edit.isEnabled() is False
+            assert dialog.signature_image_browse_button.isEnabled() is False
+            assert dialog.qr_enabled_check.isEnabled() is True
+            assert dialog.qr_position_combo.isEnabled() is False
+            dialog.qr_enabled_check.setChecked(True)
+            assert dialog.qr_position_combo.isEnabled() is True
+            updates = dialog.collect_updates()
+            assert updates["default_visible"] is True
+            assert updates["signature_template"] == "default"
+        finally:
+            dialog.deleteLater()
+
+    def test_selecting_text_stamp_enables_visible_text_stamp(
+        self, qapp, monkeypatch, tmp_path
+    ):
+        settings = _isolated_settings(default_visible=True, signature_template="corporate")
+        dialog = _make_dialog(monkeypatch, tmp_path, settings=settings)
+        try:
+            dialog.template_combo.setCurrentIndex(dialog.template_combo.findData(""))
+
+            assert dialog.default_visible_check.isChecked() is True
+            assert dialog.template_combo.currentData() == ""
+            assert "text stamp" in dialog.template_hint.text().lower()
+            updates = dialog.collect_updates()
+            assert updates["default_visible"] is True
+            assert updates["signature_template"] == ""
+        finally:
+            dialog.deleteLater()
+
+    def test_unchecking_visible_keeps_template_and_explains_invisible(
+        self, qapp, monkeypatch, tmp_path
+    ):
+        settings = _isolated_settings(default_visible=True, signature_template="corporate")
+        dialog = _make_dialog(monkeypatch, tmp_path, settings=settings)
+        try:
+            dialog.default_visible_check.setChecked(False)
+
+            assert dialog.template_combo.currentData() == "corporate"
+            assert "invisible" in dialog.template_hint.text().lower()
+            updates = dialog.collect_updates()
+            assert updates["default_visible"] is False
+            assert updates["signature_template"] == "corporate"
+        finally:
+            dialog.deleteLater()
+
+    def test_reset_signature_page_keeps_default_visible_false(
+        self, qapp, monkeypatch, tmp_path
+    ):
+        settings = _isolated_settings(default_visible=True, signature_template="corporate")
+        dialog = _make_dialog(monkeypatch, tmp_path, settings=settings)
+        try:
+            dialog.nav_list.setCurrentRow(1)
+            dialog.reset_button.click()
+
+            assert dialog.default_visible_check.isChecked() is False
+            assert dialog.template_combo.currentData() == ""
+            assert "invisible" in dialog.template_hint.text().lower()
+        finally:
+            dialog.deleteLater()
+
+    def test_template_with_qr_disables_qr_overlay_and_owns_all_controls(
+        self, qapp, monkeypatch, tmp_path
+    ):
+        dialog = _make_dialog(monkeypatch, tmp_path)
+        try:
+            template_has_qr = dialog.template_combo.findData("with_qr")
+            assert template_has_qr >= 0
+            dialog.template_combo.setCurrentIndex(template_has_qr)
+
+            assert dialog.signature_width_spin.isEnabled() is False
+            assert dialog.signature_height_spin.isEnabled() is False
+            assert dialog.signature_image_edit.isEnabled() is False
+            assert dialog.qr_enabled_check.isEnabled() is False
+            assert dialog.qr_position_combo.isEnabled() is False
+            helper = dialog.template_hint.text().lower()
+            assert "template" in helper
+            assert "qr code" in helper
+        finally:
+            dialog.deleteLater()
+
+    def test_switching_back_to_text_stamp_reenables_raw_controls(
+        self, qapp, monkeypatch, tmp_path
+    ):
+        settings = _isolated_settings(default_visible=True, signature_template="corporate")
+        dialog = _make_dialog(monkeypatch, tmp_path, settings=settings)
+        try:
+            assert dialog.signature_width_spin.isEnabled() is False
+            dialog.template_combo.setCurrentIndex(dialog.template_combo.findData(""))
+            assert dialog.signature_width_spin.isEnabled() is True
+            assert dialog.signature_height_spin.isEnabled() is True
+            assert dialog.signature_image_edit.isEnabled() is True
+            assert dialog.signature_image_browse_button.isEnabled() is True
+            assert dialog.qr_enabled_check.isEnabled() is True
+            assert "text stamp" in dialog.template_hint.text().lower()
+
+            dialog.qr_enabled_check.setChecked(True)
+            assert dialog.qr_position_combo.isEnabled() is True
+            dialog.qr_enabled_check.setChecked(False)
+            assert dialog.qr_position_combo.isEnabled() is False
+        finally:
+            dialog.deleteLater()

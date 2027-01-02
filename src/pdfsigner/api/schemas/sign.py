@@ -37,9 +37,17 @@ class SignRequest(BaseModel):
     reason: str | None = Field(None, max_length=255, description="Reason for signing")
     location: str | None = Field(None, max_length=255, description="Signing location")
     contact_info: str | None = Field(None, max_length=255, description="Signer contact info")
-    visible_signature: bool = Field(False, description="Add visible signature stamp")
-    signature_page: str = Field(
-        "last", max_length=64, description="Page for signature: first, last, all, or number"
+    visible_signature: bool | None = Field(
+        None,
+        description="Add visible signature stamp (None uses configured default)",
+    )
+    signature_page: str | None = Field(
+        None,
+        max_length=64,
+        description=(
+            "Page for signature: first, last, all, or number "
+            "(None uses configured default)"
+        ),
     )
     tsa_url: str | None = Field(
         None, max_length=1024, description="Custom TSA URL (uses default if not set)"

@@ -864,3 +864,30 @@ msgstr "Página {page} de {total} · campo {name}"
 
 msgid "Page {page} · field {name}"
 msgstr "Página {page} · campo {name}"
+
+msgid "Text stamp (no template)"
+msgstr "Sello de texto (sin plantilla)"
+
+msgid "Text-only signature stamp"
+msgstr "Sello de firma solo de texto"
+
+msgid "Invisible (metadata only)"
+msgstr "Invisible (solo metadatos)"
+
+msgid "Visible stamp ({width} × {height} mm). Use Preview to place it manually on a page."
+msgstr "Sello visible ({width} × {height} mm). Usa Vista previa para colocarlo manualmente en una página."
+
+msgid "Signatures are invisible by default. Enable \"Visible signature by default\" to use this stamp."
+msgstr "Las firmas son invisibles por defecto. Activa \"Firma visible por defecto\" para usar este sello."
+
+msgid "The selected template controls the stamp layout, size, image and QR code."
+msgstr "La plantilla seleccionada controla el diseño, tamaño, imagen y código QR del sello."
+
+msgid "No template selected: a visible text stamp uses the width, height, image and QR settings below."
+msgstr "Sin plantilla seleccionada: un sello de texto visible usa la configuración de ancho, alto, imagen y QR de abajo."
+
+msgid "Master switch for visible signatures. When disabled, the selected stamp style is not rendered."
+msgstr "Interruptor principal para firmas visibles. Si está desactivado, no se renderiza el estilo de sello seleccionado."
+
+msgid "The selected template controls the stamp layout, size and image. Enable the QR code option to overlay a QR code."
+msgstr "La plantilla seleccionada controla el diseño, tamaño e imagen del sello. Activa la opción de código QR para superponer uno."

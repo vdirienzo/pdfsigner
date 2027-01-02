@@ -763,7 +763,6 @@ class TestSignCommandFieldOption:
             lambda files, **kwargs: ({}, {}),
         )
         monkeypatch.setattr("pdfsigner.core.signer.pdf_signer.get_settings", lambda: settings)
-        monkeypatch.setattr("pdfsigner.core.signer.stamp_builder.get_settings", lambda: settings)
         monkeypatch.setattr(PDFSigner, "_log_signing_success", lambda self, *a, **k: None)
         monkeypatch.setattr(PDFSigner, "_log_signing_failure", lambda self, *a, **k: None)
 
@@ -863,3 +862,246 @@ class TestSignCommandFieldOption:
         assert "missing_field.pdf" in stdout
         assert "NoSuchField" in stdout
         assert "not found" in stdout.lower()
+
+
+class TestCLISignAppearanceDefaults:
+    def _settings(self, **overrides):
+        values = {
+            "output_suffix": "_signed",
+            "output_overwrite": False,
+            "ltv_enabled": False,
+            "ltv_fail_open": True,
+            "ltv_ocsp_timeout": 10,
+            "ltv_crl_timeout": 30,
+            "ltv_prefer_ocsp": True,
+            "archive_ts_enabled": False,
+            "archive_ts_auto": False,
+            "tsa_url": "",
+            "archive_ts_tsa_urls": [],
+            "dry_run": False,
+            "default_visible": True,
+            "default_page": "first",
+            "signature_width_mm": 50,
+            "signature_height_mm": 20,
+            "signature_image_path": None,
+            "qr_enabled": False,
+            "qr_position": "left",
+            "signature_template": "corporate",
+        }
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    def test_parser_leaves_page_visible_and_qr_unset_by_default(self, monkeypatch, tmp_path):
+        pdf = _make_pdf(tmp_path / "doc.pdf")
+        captured: dict[str, object] = {}
+
+        def fake_cmd_sign(args):
+            captured["args"] = args
+            return 0
+
+        monkeypatch.setattr("pdfsigner.main.cmd_sign", fake_cmd_sign)
+        with patch.object(sys, "argv", ["pdfsigner", "sign", str(pdf)]):
+            assert main() == 0
+
+        args = captured["args"]
+        assert args.page is None
+        assert args.visible is None
+        assert args.qr_code is None
+
+    def test_real_sign_omitted_flags_apply_settings_defaults(self, tmp_path, monkeypatch):
+        pdf = _make_pdf(tmp_path / "defaults.pdf")
+        captured: dict[str, object] = {}
+
+        class FakeHandler:
+            def initialize(self):
+                pass
+
+            def connect_token(self):
+                pass
+
+            def get_available_tokens(self):
+                return ["Token"]
+
+            def authenticate(self, pin):
+                self.pin = pin
+
+            def close(self):
+                pass
+
+        class FakeSelector:
+            def __init__(self, handler):
+                pass
+
+            def get_valid_certificates(self):
+                return [
+                    SimpleNamespace(
+                        display_name="Signer",
+                        days_until_expiry=100,
+                        is_expiring_soon=False,
+                        info=SimpleNamespace(pkcs11_id=b"cert-id"),
+                    )
+                ]
+
+        class FakeBatchManager:
+            def __init__(self, handler, lta_handler):
+                pass
+
+            def sign_batch(self, **kwargs):
+                captured.update(kwargs)
+                return BatchResult(total=1, successful=1, failed=0, results=[])
+
+        settings = self._settings()
+        monkeypatch.setattr("pdfsigner.cli.sign.get_settings", lambda: settings)
+        monkeypatch.setattr("pdfsigner.cli.sign.NSSHandler", FakeHandler)
+        monkeypatch.setattr("pdfsigner.cli.sign.CertificateSelector", FakeSelector)
+        monkeypatch.setattr("pdfsigner.cli.sign.BatchManager", FakeBatchManager)
+        monkeypatch.setattr("pdfsigner.cli.sign.create_lta_handler_from_settings", lambda: None)
+        monkeypatch.setattr("pdfsigner.cli.sign.get_pin_from_user", lambda: "1234")
+        monkeypatch.setattr(
+            "pdfsigner.cli.sign.collect_pdf_passwords",
+            lambda files, **kwargs: ({}, {}),
+        )
+        args = SimpleNamespace(
+            cert=None,
+            page=None,
+            visible=None,
+            qr_code=None,
+            reason=None,
+            location=None,
+            contact=None,
+            overwrite=False,
+            field=None,
+            scan_phi=False,
+        )
+
+        result = _sign_real(args, [pdf])
+
+        assert result == 0
+        appearance = captured["appearance"]
+        assert appearance.visible is True
+        assert appearance.page == "first"
+        assert appearance.template == "corporate"
+        assert appearance.width_mm == 60
+        assert appearance.height_mm == 25
+
+    def test_real_sign_explicit_flags_override_settings(self, tmp_path, monkeypatch):
+        pdf = _make_pdf(tmp_path / "override.pdf")
+        captured: dict[str, object] = {}
+
+        class FakeHandler:
+            def initialize(self):
+                pass
+
+            def connect_token(self):
+                pass
+
+            def get_available_tokens(self):
+                return ["Token"]
+
+            def authenticate(self, pin):
+                self.pin = pin
+
+            def close(self):
+                pass
+
+        class FakeSelector:
+            def __init__(self, handler):
+                pass
+
+            def get_valid_certificates(self):
+                return [
+                    SimpleNamespace(
+                        display_name="Signer",
+                        days_until_expiry=100,
+                        is_expiring_soon=False,
+                        info=SimpleNamespace(pkcs11_id=b"cert-id"),
+                    )
+                ]
+
+        class FakeBatchManager:
+            def __init__(self, handler, lta_handler):
+                pass
+
+            def sign_batch(self, **kwargs):
+                captured.update(kwargs)
+                return BatchResult(total=1, successful=1, failed=0, results=[])
+
+        settings = self._settings(
+            default_page="all",
+            signature_template="",
+            signature_width_mm=55,
+            signature_height_mm=24,
+            qr_enabled=False,
+        )
+        monkeypatch.setattr("pdfsigner.cli.sign.get_settings", lambda: settings)
+        monkeypatch.setattr("pdfsigner.cli.sign.NSSHandler", FakeHandler)
+        monkeypatch.setattr("pdfsigner.cli.sign.CertificateSelector", FakeSelector)
+        monkeypatch.setattr("pdfsigner.cli.sign.BatchManager", FakeBatchManager)
+        monkeypatch.setattr("pdfsigner.cli.sign.create_lta_handler_from_settings", lambda: None)
+        monkeypatch.setattr("pdfsigner.cli.sign.get_pin_from_user", lambda: "1234")
+        monkeypatch.setattr(
+            "pdfsigner.cli.sign.collect_pdf_passwords",
+            lambda files, **kwargs: ({}, {}),
+        )
+        args = SimpleNamespace(
+            cert=None,
+            page="2",
+            visible=None,
+            qr_code=True,
+            reason=None,
+            location=None,
+            contact=None,
+            overwrite=False,
+            field=None,
+            scan_phi=False,
+        )
+
+        result = _sign_real(args, [pdf])
+
+        assert result == 0
+        appearance = captured["appearance"]
+        assert appearance.visible is True
+        assert appearance.page == 1
+        assert appearance.template == ""
+        assert appearance.width_mm == 55
+        assert appearance.height_mm == 24
+        assert appearance.qr_enabled is True
+
+    def test_dry_run_uses_resolved_appearance_defaults(self, tmp_path, monkeypatch):
+        pdf = _make_pdf(tmp_path / "dry.pdf")
+        captured: dict[str, object] = {}
+
+        class FakeMockBatchManager:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def sign_batch(self, **kwargs):
+                captured.update(kwargs)
+                return MockBatchResult(
+                    successful=1,
+                    failed=0,
+                    all_successful=True,
+                    errors={},
+                    results=[],
+                )
+
+        settings = self._settings(default_page="first", signature_template="")
+        monkeypatch.setattr("pdfsigner.cli.sign.get_settings", lambda: settings)
+        monkeypatch.setattr("pdfsigner.core.mock.MockBatchManager", FakeMockBatchManager)
+        monkeypatch.setattr("pdfsigner.cli.sign.get_pin_from_user", lambda: "1234")
+        args = SimpleNamespace(
+            page=None,
+            visible=None,
+            qr_code=None,
+            overwrite=False,
+            field=None,
+        )
+
+        result = _sign_dry_run(args, [pdf])
+
+        assert result == 0
+        appearance = captured["appearance"]
+        assert appearance.visible is True
+        assert appearance.page == "first"
+        assert appearance.template == ""
+        assert captured["page"] == "first"
