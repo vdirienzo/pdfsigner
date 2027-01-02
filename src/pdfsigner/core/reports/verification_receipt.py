@@ -63,29 +63,13 @@ __all__ = [
     "get_receipt_qr_payload",
 ]
 
-_INTACT_STATUSES = frozenset(
-    {
-        SignatureStatus.VALID,
-        SignatureStatus.INTACT_UNTRUSTED,
-        SignatureStatus.EXPIRED,
-        SignatureStatus.REVOKED,
-    }
-)
-_FAILED_STATUSES = frozenset(
-    {
-        SignatureStatus.INVALID,
-        SignatureStatus.UNKNOWN,
-        SignatureStatus.INDETERMINATE,
-    }
-)
-
 _PAGE_WIDTH, _PAGE_HEIGHT = A4
 _MARGIN = 34.0
 _CONTENT_WIDTH = _PAGE_WIDTH - 2 * _MARGIN
 _CONTENT_HEIGHT = _PAGE_HEIGHT - 2 * _MARGIN
 _PAYLOAD_URI_RE = re.compile(
-    r"pdfsigner://verify/1\?f=[^&]+&fp=[A-Za-z0-9_-]{43}(?:&n=[0-9]+)?"
-    r"&h=[A-Za-z0-9_-]{43}&scope=(?:file|prefix)"
+    r"pdfsigner://verify/1\?f=[^&]+&fp=[A-Za-z0-9_-]{43}"
+    r"&h=[A-Za-z0-9_-]{43}&scope=file"
 )
 
 
@@ -423,10 +407,19 @@ def _extract_signature_metadata(
                     "Multiple signatures found in the signed PDF "
                     f"({names}); specify a signature field for the receipt"
                 )
-            return _ExtractedMetadata(encrypted=encrypted)
+            if field_name is not None:
+                raise _ExtractionError(
+                    f"Signature field '{field_name}' was not found as a signed signature "
+                    "in the signed PDF"
+                )
+            raise _ExtractionError("No signed signature was found in the signed PDF")
 
         cert = getattr(signature, "signer_cert", None)
         cert_der = _certificate_der(cert)
+        if cert_der is None:
+            raise _ExtractionError(
+                "Embedded signer certificate could not be read from the signed PDF"
+            )
         signing_time = getattr(signature, "self_reported_timestamp", None)
         if not isinstance(signing_time, datetime):
             signing_time = None
@@ -530,21 +523,23 @@ def collect_receipt_details(
             pades_value = _lookup(ltv, "pades_level")
     pades_level = _normalize_pades(pades_value)
 
-    valid_raw = _first_present(source, verification, names=("valid", "verified"))
-    if isinstance(valid_raw, bool):
-        valid = valid_raw
-    else:
-        integrity_ok = bool(_lookup(source, "integrity_ok"))
-        if status in _INTACT_STATUSES:
-            valid = True
-        elif status in _FAILED_STATUSES:
-            valid = False
-        else:
-            valid = integrity_ok
     trusted_raw = _first_present(source, verification, names=("trusted", "all_trusted"))
     trusted = bool(trusted_raw) if isinstance(trusted_raw, bool) else bool(trusted_raw)
     checked_raw = _first_present(source, verification, names=("checked",))
     checked = checked_raw if isinstance(checked_raw, bool) else True
+
+    # Match qr_verify semantics: only a VALID signature status counts as verified.
+    # An intact signature without a trusted certificate is projected to
+    # INTACT_UNTRUSTED, and unchecked verifications are never treated as valid.
+    if checked and status == SignatureStatus.VALID and not trusted:
+        status = SignatureStatus.INTACT_UNTRUSTED
+    valid_raw = _first_present(source, verification, names=("valid", "verified"))
+    if not checked:
+        valid = False
+    elif status != SignatureStatus.VALID:
+        valid = False
+    else:
+        valid = valid_raw is not False
 
     field_name = _as_text(
         _first_present(source, verification, names=("signature_field", "field_name", "field"))
@@ -570,19 +565,36 @@ def collect_receipt_details(
         "pades" in reason.lower() for reason in reasons
     ):
         reasons.append(f"PAdES level: {pades_level.value}")
-    if not trusted and not any("trust" in reason.lower() for reason in reasons):
+    if checked and not trusted and not any("trust" in reason.lower() for reason in reasons):
         reasons.append("Signer certificate is not trusted")
     reasons = list(_dedupe(reasons))
     warnings = list(_dedupe(warnings))
 
     error = _as_text(_first_present(source, verification, names=("error",)))
 
-    extracted: _ExtractedMetadata | None = None
-    extraction_error: _ExtractionError | None = None
     try:
         extracted = _extract_signature_metadata(path, field_name, password)
     except _ExtractionError as exc:
-        extraction_error = exc
+        raise VerificationReceiptError(str(exc)) from None
+
+    extracted_field = extracted.field_name
+    if extracted_field is None:
+        raise VerificationReceiptError(
+            "Signed signature field name could not be read from the signed PDF"
+        )
+    if field_name is not None and field_name != extracted_field:
+        raise VerificationReceiptError(
+            f"Signature field '{field_name}' does not match the signed signature field "
+            f"'{extracted_field}' in the signed PDF"
+        )
+    field_name = extracted_field
+
+    embedded_cert_der = extracted.certificate_bytes
+    if not embedded_cert_der:
+        raise VerificationReceiptError(
+            "Embedded signer certificate could not be read from the signed PDF"
+        )
+    embedded_fingerprint = hashlib.sha256(embedded_cert_der).digest()
 
     explicit_der = _certificate_der(
         _first_present(
@@ -596,39 +608,29 @@ def collect_receipt_details(
         verification,
         names=("certificate_fingerprint", "cert_fingerprint", "signer_fingerprint"),
     )
-    explicit_fp = _fingerprint_bytes(explicit_fp_raw)
+    explicit_fp = _fingerprint_bytes(explicit_fp_raw) if explicit_fp_raw is not None else None
 
-    if extraction_error is not None and explicit_fp is None and explicit_der is None:
-        raise VerificationReceiptError(str(extraction_error)) from None
-
-    if field_name is None and extracted is not None:
-        field_name = extracted.field_name
-    if field_name is None:
+    if explicit_der is not None and explicit_der != embedded_cert_der:
         raise VerificationReceiptError(
-            "Signature field name could not be determined from the verification or signed PDF"
+            "Explicit signer certificate does not match the certificate embedded in the signed PDF"
+        )
+    if explicit_fp_raw is not None and explicit_fp is None:
+        raise VerificationReceiptError(
+            "Explicit signer certificate fingerprint is not a valid SHA-256 fingerprint"
+        )
+    if explicit_fp is not None and explicit_fp != embedded_fingerprint:
+        raise VerificationReceiptError(
+            "Explicit signer certificate fingerprint does not match the embedded signature "
+            "certificate in the signed PDF"
         )
 
-    cert_der = explicit_der or (extracted.certificate_bytes if extracted else None)
-    fingerprint_bytes: bytes | None = None
-    if cert_der:
-        fingerprint_bytes = hashlib.sha256(cert_der).digest()
-    elif explicit_fp is not None:
-        fingerprint_bytes = explicit_fp
-    elif extracted is not None and extracted.certificate_bytes:
-        fingerprint_bytes = hashlib.sha256(extracted.certificate_bytes).digest()
-    if fingerprint_bytes is None:
-        raise VerificationReceiptError(
-            "Signer certificate fingerprint could not be determined from the signed PDF"
-        )
+    fingerprint_bytes = embedded_fingerprint
 
-    signer_name = _as_text(
-        _first_present(source, verification, names=("signer_name", "signer"))
-    ) or (extracted.signer_name if extracted else None)
-    signing_time = _resolve_signing_time(
-        source,
-        verification,
-        extracted or _ExtractedMetadata(),
+    signer_name = (
+        _as_text(_first_present(source, verification, names=("signer_name", "signer")))
+        or extracted.signer_name
     )
+    signing_time = _resolve_signing_time(source, verification, extracted)
     timestamp_raw = _first_present(
         source,
         verification,
@@ -636,20 +638,26 @@ def collect_receipt_details(
     )
     timestamp_trusted = timestamp_raw if isinstance(timestamp_raw, bool) else None
 
-    certificate_issuer = _as_text(
-        _first_present(
-            source,
-            verification,
-            names=("certificate_issuer", "issuer"),
+    certificate_issuer = (
+        _as_text(
+            _first_present(
+                source,
+                verification,
+                names=("certificate_issuer", "issuer"),
+            )
         )
-    ) or (extracted.certificate_issuer if extracted else None)
-    certificate_serial = _as_text(
-        _first_present(
-            source,
-            verification,
-            names=("certificate_serial", "serial"),
+        or extracted.certificate_issuer
+    )
+    certificate_serial = (
+        _as_text(
+            _first_present(
+                source,
+                verification,
+                names=("certificate_serial", "serial"),
+            )
         )
-    ) or (extracted.certificate_serial if extracted else None)
+        or extracted.certificate_serial
+    )
 
     anchor_value = _first_present(
         source,
@@ -673,11 +681,7 @@ def collect_receipt_details(
         anchor_fingerprint = derived_anchor_fp
 
     encrypted_raw = _first_present(source, verification, names=("encrypted",))
-    encrypted = (
-        encrypted_raw
-        if isinstance(encrypted_raw, bool)
-        else bool(extracted.encrypted if extracted else False)
-    )
+    encrypted = encrypted_raw if isinstance(encrypted_raw, bool) else extracted.encrypted
 
     try:
         document_size, document_digest = hash_full_file(path)
@@ -764,21 +768,30 @@ def extract_receipt_qr_payload(receipt_path: Path | str) -> str | None:
 def _status_labels(
     details: ReceiptDetails,
 ) -> tuple[str, colors.HexColor, colors.HexColor, str, colors.HexColor, colors.HexColor]:
-    if details.checked and details.valid:
-        verification_label = "VERIFIED"
-        verification_color = colors.HexColor("#1b5e20")
-        verification_background = colors.HexColor("#e8f5e9")
-    elif not details.checked:
+    if not details.checked:
         verification_label = "NOT CHECKED"
         verification_color = colors.HexColor("#8a5a00")
         verification_background = colors.HexColor("#fff8e1")
+        trust_label = "NOT CHECKED"
+        trust_color = colors.HexColor("#8a5a00")
+        trust_background = colors.HexColor("#fff8e1")
     else:
-        verification_label = "NOT VERIFIED"
-        verification_color = colors.HexColor("#b71c1c")
-        verification_background = colors.HexColor("#ffebee")
-    trust_label = "TRUSTED" if details.trusted else "NOT TRUSTED"
-    trust_color = colors.HexColor("#1b5e20") if details.trusted else colors.HexColor("#b71c1c")
-    trust_background = colors.HexColor("#e8f5e9") if details.trusted else colors.HexColor("#ffebee")
+        if details.valid:
+            verification_label = "VERIFIED"
+            verification_color = colors.HexColor("#1b5e20")
+            verification_background = colors.HexColor("#e8f5e9")
+        else:
+            verification_label = "NOT VERIFIED"
+            verification_color = colors.HexColor("#b71c1c")
+            verification_background = colors.HexColor("#ffebee")
+        if details.trusted:
+            trust_label = "TRUSTED"
+            trust_color = colors.HexColor("#1b5e20")
+            trust_background = colors.HexColor("#e8f5e9")
+        else:
+            trust_label = "NOT TRUSTED"
+            trust_color = colors.HexColor("#b71c1c")
+            trust_background = colors.HexColor("#ffebee")
     return (
         verification_label,
         verification_color,
@@ -906,6 +919,10 @@ def _warnings_entries(
     if not entries:
         return ["None reported."]
     if max_chars is not None:
+        if max_chars <= 0:
+            return [
+                f"({len(entries)} warning/reason entries omitted to keep the receipt on one page.)"
+            ]
         budget = max_chars
         limited: list[str] = []
         trimmed = 0
@@ -1149,14 +1166,16 @@ def _render_receipt_pdf(details: ReceiptDetails) -> bytes:
 
     story: list[tuple[Any, float]] = []
     chosen_scale = 0.65
+    fitted = False
     warnings_entries = _warnings_entries(details)
     for scale in (1.0, 0.96, 0.92, 0.88, 0.84, 0.8, 0.75, 0.7, 0.65):
         candidate = _build_story(details, scale=scale, warnings_entries=warnings_entries)
         if _story_height(candidate) <= _CONTENT_HEIGHT:
             story = candidate
             chosen_scale = scale
+            fitted = True
             break
-    else:
+    if not fitted:
         chosen_scale = 0.65
         # Last resort: shorten the warning list so the receipt always stays one page.
         for max_chars in (2400, 1600, 1000, 600, 300, 120, 0):
@@ -1164,13 +1183,13 @@ def _render_receipt_pdf(details: ReceiptDetails) -> bytes:
             candidate = _build_story(details, scale=chosen_scale, warnings_entries=warnings_entries)
             if _story_height(candidate) <= _CONTENT_HEIGHT:
                 story = candidate
+                fitted = True
                 break
-        else:
-            story = _build_story(
-                details,
-                scale=chosen_scale,
-                warnings_entries=["(details omitted to keep the receipt on one page.)"],
-            )
+    if not fitted:
+        raise VerificationReceiptError(
+            "Receipt content does not fit on a single page; shorten the verification details "
+            "or warnings and try again"
+        )
 
     y = _PAGE_HEIGHT - _MARGIN
     for flowable, gap in story:

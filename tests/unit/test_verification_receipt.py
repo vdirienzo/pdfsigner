@@ -30,7 +30,12 @@ from pdfsigner.core.reports.verification_receipt import (
 )
 from pdfsigner.core.signer.pdf_signer import PDFSigner, SignatureAppearance
 from pdfsigner.core.signer.qr_verify import verify_qr_payload
-from pdfsigner.core.stamp.qr_payload import SCOPE_FILE, QRPayload, parse_qr_payload
+from pdfsigner.core.stamp.qr_payload import (
+    SCOPE_FILE,
+    QRPayload,
+    encode_qr_payload,
+    parse_qr_payload,
+)
 from pdfsigner.core.validator.pdf_validator import PDFValidator
 from pdfsigner.core.validator.post_sign import verify_signed_output
 from pdfsigner.core.validator.validation_context import ValidationPolicy
@@ -54,6 +59,17 @@ def p12_signer(tmp_path_factory: pytest.TempPathFactory) -> signers.SimpleSigner
         directory / "signer.p12",
         password=P12_PASSWORD,
         common_name="Receipt Test Signer",
+    )
+    return create_pkcs12_signer(path, password)
+
+
+@pytest.fixture(scope="module")
+def other_signer(tmp_path_factory: pytest.TempPathFactory) -> signers.SimpleSigner:
+    directory = tmp_path_factory.mktemp("receipt_other_signer")
+    path, password = create_basic_pkcs12(
+        directory / "other.p12",
+        password=P12_PASSWORD,
+        common_name="Other Receipt Signer",
     )
     return create_pkcs12_signer(path, password)
 
@@ -97,6 +113,17 @@ def _make_pdf(path: Path, *, pages: int = 1) -> Path:
         for index in range(pages):
             page = document.new_page(width=400, height=600)
             page.insert_text((40, 60), f"Receipt test page {index + 1}")
+        document.save(str(path))
+    finally:
+        document.close()
+    return path
+
+
+def _make_text_pdf(path: Path, text: str) -> Path:
+    document = fitz.open()
+    try:
+        page = document.new_page(width=612, height=792)
+        page.insert_textbox(fitz.Rect(20, 20, 592, 760), text, fontsize=5, fontname="helv")
         document.save(str(path))
     finally:
         document.close()
@@ -230,6 +257,8 @@ def test_build_receipt_trusted_content_qr_and_unchanged_pdf(
     assert "B-B" in flat
     assert "TRUSTED" in flat
     assert "NOT TRUSTED" not in flat
+    assert "NOT VERIFIED" not in flat
+    assert "VERIFIED" in flat
     assert "Warnings and reasons" in flat
     assert "Verified PAdES level" in flat
     assert "PAdES B-B" in flat
@@ -298,14 +327,20 @@ def test_receipt_untrusted_reflects_state_without_claiming_trust(
     text = _receipt_text(receipt)
     flat = " ".join(text.split())
 
+    assert "NOT VERIFIED" in flat
+    assert "VERIFIED" not in flat.replace("NOT VERIFIED", "")
     assert "NOT TRUSTED" in flat
-    assert "TRUSTED" in flat
+    assert "Trust status" in flat
     assert "intact_untrusted" in flat
-    assert "not trusted" in flat.lower()
+    assert "Signature is intact but signer certificate is not trusted" in flat
     assert "B-B" in flat
     assert signed_bytes == signed_pdf.read_bytes()
 
     details = collect_receipt_details(verification, signed_pdf)
+    assert details.checked is True
+    assert details.valid is False
+    assert details.trusted is False
+    assert details.status == SignatureStatus.INTACT_UNTRUSTED
     report = verify_qr_payload(signed_pdf, details.qr_payload, policy=OFFLINE_POLICY)
     assert report.scope == "file"
     assert report.file_hash_matches is True
@@ -367,6 +402,8 @@ def test_receipt_supports_compatible_trust_details_warnings_and_custom_output(
     assert "Warning:" in flat
     assert "PAdES B-LT" in flat
     assert "B-LT" in flat
+    assert "VERIFIED" in flat.replace("NOT VERIFIED", "")
+    assert "NOT VERIFIED" not in flat
     assert "2026-05-01 12:30:00 UTC" in flat
     assert "Timestamp trusted" in flat
     assert secret not in flat
@@ -407,6 +444,7 @@ def test_receipt_accepts_validator_validation_result_and_signature_info(
     assert "TRUSTED" in flat_result
     assert "B-B" in flat_result
     assert "Trust anchor" in flat_result
+    assert "Timestamp trusted" in flat_result
 
     receipt_from_signature = build_verification_receipt(
         signature,
@@ -422,6 +460,7 @@ def test_receipt_accepts_validator_validation_result_and_signature_info(
     result_details = collect_receipt_details(result, signed_pdf)
     assert result_details.trust_anchor
     assert result_details.trust_anchor_fingerprint
+    assert result_details.timestamp_trusted is False
 
     details = collect_receipt_details(signature, signed_pdf)
     assert details.field_name == "Signature1"
@@ -588,3 +627,221 @@ def test_receipt_with_many_warnings_stays_one_page(
     assert "VERIFICATION CERTIFICATE" in flat.upper()
     assert "Signature1" in flat
     assert "omitted" in flat.lower()
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        SignatureStatus.INTACT_UNTRUSTED,
+        SignatureStatus.REVOKED,
+        SignatureStatus.EXPIRED,
+        SignatureStatus.INVALID,
+    ],
+)
+def test_receipt_non_valid_statuses_never_claim_verified(
+    tmp_path: Path,
+    signed_pdf: Path,
+    status: SignatureStatus,
+) -> None:
+    compatible = SimpleNamespace(
+        checked=True,
+        signature_field="Signature1",
+        valid=True,
+        trusted=False,
+        pades_level=PAdESLevel.B_B,
+        status=status,
+        reasons=(f"Signature status is {status.value}",),
+        warnings=(),
+        error=None,
+    )
+    receipt = build_verification_receipt(
+        compatible,
+        signed_pdf,
+        tmp_path / f"{status.value}_receipt.pdf",
+    )
+    flat = " ".join(_receipt_text(receipt).split())
+    assert "NOT VERIFIED" in flat
+    assert "VERIFIED" not in flat.replace("NOT VERIFIED", "")
+    assert status.value in flat
+    assert "NOT TRUSTED" in flat
+    details = collect_receipt_details(compatible, signed_pdf)
+    assert details.valid is False
+    assert details.status == status
+
+
+def test_receipt_checked_false_reports_not_checked_without_trust_claim(
+    tmp_path: Path,
+    p12_signer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_validator_trust(monkeypatch, _write_trust_ca(tmp_path, p12_signer))
+    source = _make_encrypted_pdf(tmp_path / "unchecked_locked.pdf")
+    signed = _sign_encrypted(
+        source,
+        tmp_path / "unchecked_locked_signed.pdf",
+        p12_signer,
+        monkeypatch,
+    )
+    verification = verify_signed_output(signed)
+    assert verification.checked is False
+    assert verification.valid is False
+    assert verification.trusted is False
+    assert verification.error == "password_required"
+
+    receipt = build_verification_receipt(
+        verification,
+        signed,
+        tmp_path / "unchecked_receipt.pdf",
+        password=PDF_PASSWORD,
+    )
+    flat = " ".join(_receipt_text(receipt).split())
+    assert flat.count("NOT CHECKED") >= 2
+    assert "NOT TRUSTED" not in flat
+    assert "NOT VERIFIED" not in flat
+    assert "Signer certificate is not trusted" not in flat
+
+    details = collect_receipt_details(verification, signed, password=PDF_PASSWORD)
+    assert details.checked is False
+    assert details.valid is False
+    assert details.field_name == "Signature1"
+    report = verify_qr_payload(
+        signed,
+        details.qr_payload,
+        PDF_PASSWORD,
+        policy=OFFLINE_POLICY,
+    )
+    assert report.scope == "file"
+    assert report.file_hash_matches is True
+    assert report.qr_matches_signature is True
+
+
+def test_receipt_rejects_missing_named_field_even_with_explicit_metadata(
+    tmp_path: Path,
+    signed_pdf: Path,
+    p12_signer,
+) -> None:
+    cert_fp = hashlib.sha256(p12_signer.signing_cert.dump()).hexdigest()
+    compatible = SimpleNamespace(
+        checked=True,
+        signature_field="MissingField",
+        valid=True,
+        trusted=True,
+        pades_level=PAdESLevel.B_B,
+        status=SignatureStatus.VALID,
+        reasons=(),
+        warnings=(),
+        error=None,
+        certificate_fingerprint=cert_fp,
+    )
+    output = tmp_path / "missing_field_receipt.pdf"
+    with pytest.raises(VerificationReceiptError, match="MissingField.*not found"):
+        build_verification_receipt(compatible, signed_pdf, output)
+    assert not output.exists()
+
+
+def test_receipt_rejects_mismatched_explicit_fingerprint(
+    tmp_path: Path,
+    signed_pdf: Path,
+    other_signer,
+) -> None:
+    other_fp = hashlib.sha256(other_signer.signing_cert.dump()).hexdigest()
+    compatible = SimpleNamespace(
+        checked=True,
+        signature_field="Signature1",
+        valid=True,
+        trusted=True,
+        pades_level=PAdESLevel.B_B,
+        status=SignatureStatus.VALID,
+        reasons=(),
+        warnings=(),
+        error=None,
+        certificate_fingerprint=other_fp,
+    )
+    output = tmp_path / "wrong_fingerprint_receipt.pdf"
+    with pytest.raises(VerificationReceiptError, match="fingerprint does not match"):
+        build_verification_receipt(compatible, signed_pdf, output)
+    assert not output.exists()
+
+    invalid_fp = SimpleNamespace(
+        checked=True,
+        signature_field="Signature1",
+        valid=True,
+        trusted=True,
+        pades_level=PAdESLevel.B_B,
+        status=SignatureStatus.VALID,
+        reasons=(),
+        warnings=(),
+        error=None,
+        certificate_fingerprint="not-a-sha256-digest",
+    )
+    with pytest.raises(VerificationReceiptError, match="not a valid SHA-256 fingerprint"):
+        build_verification_receipt(invalid_fp, signed_pdf, output)
+    assert not output.exists()
+
+
+def test_receipt_rejects_mismatched_explicit_certificate_bytes(
+    tmp_path: Path,
+    signed_pdf: Path,
+    other_signer,
+) -> None:
+    compatible = SimpleNamespace(
+        checked=True,
+        signature_field="Signature1",
+        valid=True,
+        trusted=True,
+        pades_level=PAdESLevel.B_B,
+        status=SignatureStatus.VALID,
+        reasons=(),
+        warnings=(),
+        error=None,
+        certificate_bytes=other_signer.signing_cert.dump(),
+    )
+    output = tmp_path / "wrong_certificate_receipt.pdf"
+    with pytest.raises(VerificationReceiptError, match="certificate does not match"):
+        build_verification_receipt(compatible, signed_pdf, output)
+    assert not output.exists()
+
+
+def test_receipt_fails_explicitly_when_content_cannot_fit_one_page(
+    tmp_path: Path,
+    signed_pdf: Path,
+) -> None:
+    compatible = SimpleNamespace(
+        checked=True,
+        signature_field="Signature1",
+        valid=True,
+        trusted=True,
+        pades_level=PAdESLevel.B_B,
+        status=SignatureStatus.VALID,
+        reasons=(),
+        warnings=(),
+        error=None,
+        signer_name="X" * 20000,
+    )
+    output = tmp_path / "too_tall_receipt.pdf"
+    with pytest.raises(VerificationReceiptError, match="does not fit on a single page"):
+        build_verification_receipt(compatible, signed_pdf, output)
+    assert not output.exists()
+
+
+def test_extract_receipt_qr_payload_requires_complete_file_scope(
+    tmp_path: Path,
+    p12_signer,
+) -> None:
+    cert_der = p12_signer.signing_cert.dump()
+    prefix_uri = encode_qr_payload(
+        field_name="Signature1",
+        cert_der=cert_der,
+        scope="prefix",
+        prefix=b"prefix bytes",
+    )
+    file_uri = encode_qr_payload(
+        field_name="Signature1",
+        cert_der=cert_der,
+        scope="file",
+        full_pdf=b"signed pdf bytes",
+    )
+    prefix_pdf = _make_text_pdf(tmp_path / "prefix_only.pdf", prefix_uri)
+    assert extract_receipt_qr_payload(prefix_pdf) is None
+    mixed_pdf = _make_text_pdf(tmp_path / "mixed_scope.pdf", f"{prefix_uri}\n{file_uri}")
+    assert extract_receipt_qr_payload(mixed_pdf) == file_uri
