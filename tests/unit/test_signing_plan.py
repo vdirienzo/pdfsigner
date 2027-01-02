@@ -867,7 +867,6 @@ def test_sign_plan_forwards_per_entry_targets_defaults_and_auth(
         assert call["reason"] == "Approved"
         assert call["location"] == "Office"
         assert call["contact_info"] == "signer@example.test"
-        assert call["template_override"] == "corporate"
         assert call["embed_ltv"] is True
         assert call["output_dir"] == tmp_path / "out"
         assert call["output_suffix"] == "_custom"
@@ -877,6 +876,8 @@ def test_sign_plan_forwards_per_entry_targets_defaults_and_auth(
         assert call["password"] == secret
         assert call["overwrite"] is False
         assert isinstance(call["reserved"], set)
+    assert first["template_override"] == "corporate"
+    assert second["template_override"] == ""
     assert captured[0]["reserved"] is captured[1]["reserved"]
     assert secret not in repr(plan)
 

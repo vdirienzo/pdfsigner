@@ -18,6 +18,10 @@ from pyhanko.pdf_utils.generic import (
 from pyhanko.pdf_utils.writer import PdfFileWriter
 from pyhanko.sign.fields import SigSeedValueSpec
 
+from pdfsigner.core.pdf_analyzer.page_geometry import (
+    CustomPosition,
+    pdf_box_to_display_rect,
+)
 from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
 from pdfsigner.core.signer.batch_manager import BatchResult
 from pdfsigner.core.signer.pdf_signer import SignatureAppearance, SigningResult
@@ -32,6 +36,7 @@ from pdfsigner.gui.dialogs.signature_options_dialog import SignatureOptionsDialo
 from pdfsigner.gui.models import SignRequest
 from pdfsigner.gui.signature_options import (
     NEW_FIELD_VALUE,
+    TEXT_STAMP_VALUE,
     plan_defaults_from_settings,
     plan_output_conflicts,
     plan_predicted_outputs,
@@ -76,6 +81,32 @@ def _plain_pdf(path: Path, text: str = "Document body") -> Path:
     finally:
         doc.close()
     return path
+
+
+def _plain_pdf_with_size(path: Path, width: float, height: float) -> Path:
+    doc = fitz.open()
+    try:
+        page = doc.new_page(width=width, height=height)
+        page.insert_text((72, 72), "Document body")
+        doc.save(str(path))
+    finally:
+        doc.close()
+    return path
+
+
+def _placement_center_ratio(path: Path, placement) -> tuple[float, float]:
+    doc = fitz.open(str(path))
+    try:
+        page = doc[placement.page_index]
+        display = pdf_box_to_display_rect(page, placement.rect)
+        width = float(page.rect.width)
+        height = float(page.rect.height)
+        return (
+            (display[0] + display[2]) / 2.0 / width,
+            (display[1] + display[3]) / 2.0 / height,
+        )
+    finally:
+        doc.close()
 
 
 def _defaults(settings=None, appearance=None, *, overwrite=False):
@@ -298,13 +329,163 @@ class TestBatchPlanDialog:
             assert before is not None
             dialog.pin_override_checkbox.setChecked(True)
             dialog.position_combo.setCurrentIndex(dialog.position_combo.findData("top_left"))
-            pinned = dialog._plan.entries[1].placement
-            assert pinned == before
-            assert dialog._plan.entries[0].placement != before
+            assert dialog._plan.entries[1].placement != before
+            assert dialog._plan.entries[0].placement == before
             result = dialog.get_result()
             assert result.plan is not None
-            assert result.plan.entries[1].placement == before
+            assert result.plan.entries[1].placement != before
+            assert result.plan.entries[0].placement == before
             assert "two.pdf" in result.plan.entries[1].input_path.name
+        finally:
+            dialog.deleteLater()
+
+    def test_per_file_custom_position_in_batch(self, qapp, tmp_path):
+        portrait = _plain_pdf_with_size(tmp_path / "portrait.pdf", 400, 600)
+        landscape = _plain_pdf_with_size(tmp_path / "landscape.pdf", 800, 400)
+        plan = _plan([portrait, landscape])
+        dialog = _dialog(plan)
+        try:
+            dialog.plan_table.selectRow(0)
+            dialog.pin_override_checkbox.setChecked(True)
+            first_position = CustomPosition(0.25, 0.25)
+            dialog._on_preview_applied(first_position)
+
+            entry0 = dialog._plan.entries[0]
+            entry1 = dialog._plan.entries[1]
+            assert entry0.placement is not None
+            assert entry0.appearance is not None
+            assert entry0.appearance.position_preference is PositionPreference.CUSTOM
+            assert entry0.appearance.custom_position == first_position
+            assert _placement_center_ratio(portrait, entry0.placement) == pytest.approx(
+                (0.25, 0.25), abs=0.02
+            )
+            assert entry1.placement is not None
+            assert entry1.appearance is not None
+            assert entry1.appearance.position_preference is PositionPreference.BOTTOM_RIGHT
+
+            dialog.plan_table.selectRow(1)
+            assert dialog.position_combo.currentData() == "bottom_right"
+            dialog.position_combo.setCurrentIndex(dialog.position_combo.findData("top_left"))
+            assert dialog._plan.entries[0].placement.rect == entry0.placement.rect
+            shared_top_left = dialog._plan.entries[1].placement
+            assert shared_top_left is not None
+
+            dialog.pin_override_checkbox.setChecked(True)
+            second_position = CustomPosition(0.75, 0.6)
+            dialog._on_preview_applied(second_position)
+            assert _placement_center_ratio(
+                portrait, dialog._plan.entries[0].placement
+            ) == pytest.approx((0.25, 0.25), abs=0.02)
+            assert _placement_center_ratio(
+                landscape, dialog._plan.entries[1].placement
+            ) == pytest.approx((0.75, 0.6), abs=0.02)
+            assert "Custom" in dialog.plan_table.item(0, 2).text()
+            assert "Custom" in dialog.plan_table.item(1, 2).text()
+
+            dialog.plan_table.selectRow(0)
+            assert dialog.position_combo.currentData() == "custom"
+            assert dialog._custom_position == first_position
+            assert "portrait.pdf" in dialog.edit_scope_label.text()
+            dialog.plan_table.selectRow(1)
+            assert dialog.position_combo.currentData() == "custom"
+            assert dialog._custom_position == second_position
+
+            result = dialog.get_result()
+            assert result.plan is not None
+            assert result.plan.entries[0].appearance is not None
+            assert result.plan.entries[1].appearance is not None
+            assert result.plan.entries[0].appearance.custom_position == first_position
+            assert result.plan.entries[1].appearance.custom_position == second_position
+
+            dialog.plan_table.selectRow(1)
+            dialog.pin_override_checkbox.setChecked(False)
+            entry1_shared = dialog._plan.entries[1]
+            assert entry1_shared.appearance is not None
+            assert entry1_shared.appearance.position_preference is PositionPreference.TOP_LEFT
+            assert entry1_shared.appearance.custom_position is None
+            assert "Custom" not in dialog.plan_table.item(1, 2).text()
+            assert dialog._custom_position is None
+            assert "all files" in dialog.edit_scope_label.text().lower()
+            assert dialog._plan.entries[0].appearance.custom_position == first_position
+        finally:
+            dialog.deleteLater()
+
+    def test_shared_custom_position_still_applies_to_all_files(self, qapp, tmp_path):
+        first = _plain_pdf(tmp_path / "first.pdf")
+        second = _plain_pdf(tmp_path / "second.pdf")
+        dialog = _dialog(_plan([first, second]))
+        try:
+            chosen = CustomPosition(0.4, 0.5)
+            dialog._on_preview_applied(chosen)
+            for entry in dialog._plan.entries:
+                assert entry.appearance is not None
+                assert entry.appearance.position_preference is PositionPreference.CUSTOM
+                assert entry.appearance.custom_position == chosen
+                assert entry.placement is not None
+                assert _placement_center_ratio(entry.input_path, entry.placement) == (
+                    pytest.approx((0.4, 0.5), abs=0.02)
+                )
+        finally:
+            dialog.deleteLater()
+
+    def test_customized_file_template_and_page_do_not_change_shared_defaults(self, qapp, tmp_path):
+        first = _plain_pdf(tmp_path / "one.pdf")
+        second = _plain_pdf(tmp_path / "two.pdf")
+        dialog = _dialog(_plan([first, second]))
+        try:
+            dialog.plan_table.selectRow(0)
+            dialog.pin_override_checkbox.setChecked(True)
+            template_index = dialog.template_combo.findData("corporate")
+            assert template_index >= 0
+            dialog.template_combo.setCurrentIndex(template_index)
+            dialog.page_combo.setCurrentIndex(dialog.page_combo.findData("first"))
+            entry0 = dialog._plan.entries[0]
+            entry1 = dialog._plan.entries[1]
+            assert entry0.appearance is not None
+            assert entry0.appearance.template == "corporate"
+            assert entry0.appearance.page == "first"
+            assert entry1.appearance is not None
+            assert entry1.appearance.template == ""
+            assert entry1.appearance.page == "last"
+
+            dialog.plan_table.selectRow(1)
+            assert dialog.get_selected_template_choice() == TEXT_STAMP_VALUE
+            assert dialog.page_combo.currentData() == "last"
+            assert "all files" in dialog.edit_scope_label.text().lower()
+            dialog.plan_table.selectRow(0)
+            assert dialog.get_selected_template_choice() == "corporate"
+            assert dialog.page_combo.currentData() == "first"
+            assert "one.pdf" in dialog.edit_scope_label.text()
+        finally:
+            dialog.deleteLater()
+
+    def test_customized_file_uses_single_file_scope_in_position_preview(
+        self, qapp, tmp_path, monkeypatch
+    ):
+        from pdfsigner.gui.dialogs import signature_options_dialog as dialog_mod
+
+        created: list[dict[str, object]] = []
+
+        class FakePositionPreviewDialog:
+            def __init__(self, **kwargs):
+                created.append(kwargs)
+
+            def show(self):
+                pass
+
+        monkeypatch.setattr(dialog_mod, "PositionPreviewDialog", FakePositionPreviewDialog)
+        first = _plain_pdf(tmp_path / "one.pdf")
+        second = _plain_pdf(tmp_path / "two.pdf")
+        dialog = _dialog(_plan([first, second]))
+        try:
+            dialog.plan_table.selectRow(1)
+            dialog.pin_override_checkbox.setChecked(True)
+            dialog._on_preview_applied(CustomPosition(0.3, 0.7))
+            dialog.preview_button.click()
+            assert created
+            assert created[-1]["pdf_path"] == second
+            assert created[-1]["file_count"] == 1
+            assert created[-1]["initial_position"] == CustomPosition(0.3, 0.7)
         finally:
             dialog.deleteLater()
 

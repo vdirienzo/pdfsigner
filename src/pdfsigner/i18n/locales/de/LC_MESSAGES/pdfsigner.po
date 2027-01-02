@@ -1782,3 +1782,42 @@ msgstr "Verifizierungsbeleg nicht erstellt: Pfad kollidiert mit dem Berichtspfad
 
 msgid "Version {version}"
 msgstr "Version {version}"
+
+msgid "Customize this file"
+msgstr "Diese Datei anpassen"
+
+msgid "Edit stamp and placement for this file only; other files keep the shared options."
+msgstr "Stempel und Platzierung nur für diese Datei bearbeiten; andere Dateien behalten die gemeinsamen Optionen."
+
+msgid "Placement scope"
+msgstr "Platzierungsbereich"
+
+msgid "Applies only to: {file}"
+msgstr "Gilt nur für: {file}"
+
+msgid "Applies to: all files"
+msgstr "Gilt für: alle Dateien"
+
+msgid "Change placement here for every file that is not customized."
+msgstr "Platzierung hier für alle nicht angepassten Dateien ändern."
+
+msgid "Custom"
+msgstr "Benutzerdefiniert"
+
+msgid "Page {page} · Custom position ({x}%, {y}%)"
+msgstr "Seite {page} · Benutzerdefinierte Position ({x}%, {y}%)"
+
+msgid ""
+"Batch placement — By default, stamp placement applies to every file in "
+"the batch. Select a file and enable Customize this file to give only "
+"that file its own stamp template, page and position (including a custom "
+"position selected in the preview); other files keep the shared options. "
+"Uncheck it to return that file to the shared placement."
+msgstr ""
+"Platzierung im Stapel — Standardmäßig gilt die Stempelplatzierung für "
+"alle Dateien im Stapel. Wählen Sie eine Datei aus und aktivieren Sie "
+"Diese Datei anpassen, um nur dieser Datei eine eigene Stempelvorlage, "
+"Seite und Position (einschließlich einer in der Vorschau gewählten "
+"benutzerdefinierten Position) zu geben; andere Dateien behalten die "
+"gemeinsamen Optionen. Deaktivieren Sie die Option, um diese Datei "
+"wieder auf die gemeinsame Platzierung zurückzusetzen."

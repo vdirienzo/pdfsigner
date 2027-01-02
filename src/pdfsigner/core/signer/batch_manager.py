@@ -272,6 +272,13 @@ class BatchManager:
                     continue
 
                 appearance = entry.appearance or plan.defaults.appearance
+                entry_template_override = plan.defaults.template_override
+                if (
+                    entry.appearance is not None
+                    and entry.appearance is not plan.defaults.appearance
+                ):
+                    raw_template = getattr(entry.appearance, "template", "")
+                    entry_template_override = raw_template if isinstance(raw_template, str) else ""
                 archive_urls = (
                     list(plan.defaults.archive_ts_tsa_urls)
                     if plan.defaults.archive_ts_tsa_urls is not None
@@ -282,7 +289,7 @@ class BatchManager:
                         input_path=entry.input_path,
                         appearance=appearance,
                         cert_id=plan.defaults.cert_id,
-                        template_override=plan.defaults.template_override,
+                        template_override=entry_template_override,
                         reason=plan.defaults.reason,
                         location=plan.defaults.location,
                         contact_info=plan.defaults.contact_info,

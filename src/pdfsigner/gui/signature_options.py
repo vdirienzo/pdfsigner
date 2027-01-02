@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from pdfsigner.core.pdf_analyzer.page_geometry import CustomPosition
 from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
 from pdfsigner.core.signature import load_template
 from pdfsigner.core.signer.appearance_defaults import (
@@ -364,6 +365,17 @@ def format_plan_placement(entry: SigningPlanEntry) -> str:
             if appearance is not None and not appearance.visible:
                 return _("Invisible (metadata only)")
             return _("No placement")
+        custom = getattr(appearance, "custom_position", None)
+        if (
+            appearance is not None
+            and appearance.position_preference is PositionPreference.CUSTOM
+            and isinstance(custom, CustomPosition)
+        ):
+            return _("Page {page} · Custom position ({x}%, {y}%)").format(
+                page=placement.page_index + 1,
+                x=round(custom.x * 100),
+                y=round(custom.y * 100),
+            )
         source_labels = {
             "label": _("Next to label"),
             "free_space": _("Free space"),

@@ -437,6 +437,16 @@ QLabel#versionBadge {
     font-weight: 500;
 }
 
+QLabel#scopeBadge {
+    background-color: $accent_soft;
+    color: $accent_soft_text;
+    border: 1px solid $border;
+    border-radius: 6px;
+    padding: 3px 7px;
+    font-size: 12px;
+    font-weight: 500;
+}
+
 QLabel#modeBadge {
     background-color: $accent_soft;
     color: $accent_soft_text;

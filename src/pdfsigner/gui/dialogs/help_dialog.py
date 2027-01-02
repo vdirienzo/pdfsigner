@@ -386,6 +386,17 @@ def help_html() -> str:
             )
         )
     )
+    sections.append(
+        _p(
+            _(
+                "Batch placement — By default, stamp placement applies to every file in "
+                "the batch. Select a file and enable Customize this file to give only "
+                "that file its own stamp template, page and position (including a custom "
+                "position selected in the preview); other files keep the shared options. "
+                "Uncheck it to return that file to the shared placement."
+            )
+        )
+    )
 
     # Troubleshooting
     sections.append(_h2(_("Troubleshooting"), accent))

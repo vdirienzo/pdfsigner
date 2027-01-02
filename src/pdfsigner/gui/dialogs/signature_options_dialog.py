@@ -166,6 +166,8 @@ class SignatureOptionsDialog(QDialog):
         self._rebuilding_plan = False
         self._final_plan: SigningPlan | None = None
         self._single_status_shown = False
+        self._controls_source: Path | None = None
+        self._shared_control_state: dict[str, Any] | None = None
 
         if self._batch_mode:
             desired_size = (920, 680)
@@ -212,6 +214,7 @@ class SignatureOptionsDialog(QDialog):
         self._template_choices = get_template_choices()
 
         self._build_ui(settings_obj)
+        self._shared_control_state = self._capture_control_state()
         self._load_signature_fields()
         self._connect_signals()
         self._update_position_options_visibility()
@@ -383,6 +386,13 @@ class SignatureOptionsDialog(QDialog):
         self.placement_title = QLabel(_("Stamp and placement"), form_card)
         self.placement_title.setObjectName("sectionTitle")
         form_layout.addWidget(self.placement_title)
+
+        self.edit_scope_label = QLabel("", form_card)
+        self.edit_scope_label.setObjectName("scopeBadge")
+        self.edit_scope_label.setWordWrap(True)
+        self.edit_scope_label.setAccessibleName(_("Placement scope"))
+        self.edit_scope_label.setVisible(False)
+        form_layout.addWidget(self.edit_scope_label)
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
@@ -669,10 +679,11 @@ class SignatureOptionsDialog(QDialog):
         self.skip_file_checkbox.setToolTip(_("Exclude this file from batch signing."))
         plan_header.addWidget(self.skip_file_checkbox)
 
-        self.pin_override_checkbox = QCheckBox(_("Pin this file's choices"), self.plan_section)
-        self.pin_override_checkbox.setAccessibleName(_("Pin this file's choices"))
+        self.pin_override_checkbox = QCheckBox(_("Customize this file"), self.plan_section)
+        self.customize_file_checkbox = self.pin_override_checkbox
+        self.pin_override_checkbox.setAccessibleName(_("Customize this file"))
         self.pin_override_checkbox.setToolTip(
-            _("Keep this file's target and placement when shared options change.")
+            _("Edit stamp and placement for this file only; other files keep the shared options.")
         )
         plan_header.addWidget(self.pin_override_checkbox)
         plan_layout.addLayout(plan_header)
@@ -775,6 +786,176 @@ class SignatureOptionsDialog(QDialog):
             return False
         combo.setCurrentIndex(index)
         return True
+
+    # -- Per-row control state (batch customization) ---------------------
+
+    def _capture_control_state(self) -> dict[str, Any]:
+        choice = self.template_combo.currentData()
+        return {
+            "template_choice": choice if isinstance(choice, str) else "",
+            "page_id": self._get_page_id(),
+            "custom_page": self.custom_page_entry.text(),
+            "position_id": self._get_position_id(),
+            "custom_position": self._custom_position,
+            "previous_position_id": self._previous_position_id,
+            "replace_field_appearance": bool(self.replace_appearance_checkbox.isChecked()),
+        }
+
+    def _control_state_from_appearance(
+        self,
+        appearance: SignatureAppearance,
+        *,
+        fallback_previous: str | None = None,
+    ) -> dict[str, Any]:
+        if not appearance.visible:
+            template_choice = ""
+        elif getattr(appearance, "template", ""):
+            template_choice = str(appearance.template)
+        else:
+            template_choice = TEXT_STAMP_VALUE
+        raw_page = getattr(appearance, "page", "last")
+        if isinstance(raw_page, str) and raw_page in ("last", "first", "all"):
+            page_id = raw_page
+            custom_page = ""
+        elif raw_page == "custom":
+            page_id = "custom"
+            custom_page = ""
+        else:
+            page_id = "custom"
+            custom_page = "" if raw_page is None else str(raw_page)
+        preference = getattr(appearance, "position_preference", PositionPreference.AUTO)
+        custom = getattr(appearance, "custom_position", None)
+        if preference is PositionPreference.CUSTOM and isinstance(custom, CustomPosition):
+            position_id = CUSTOM_POSITION_ID
+            custom_position = custom
+        else:
+            raw_position = getattr(preference, "value", preference)
+            position_id = raw_position if isinstance(raw_position, str) and raw_position else "auto"
+            if position_id == CUSTOM_POSITION_ID:
+                position_id = PositionPreference.AUTO.value
+            custom_position = None
+        previous = fallback_previous or self._previous_position_id
+        if position_id != CUSTOM_POSITION_ID:
+            previous = position_id
+        elif not isinstance(previous, str) or previous == CUSTOM_POSITION_ID:
+            previous = PositionPreference.AUTO.value
+        return {
+            "template_choice": template_choice,
+            "page_id": page_id,
+            "custom_page": custom_page,
+            "position_id": position_id,
+            "custom_position": custom_position,
+            "previous_position_id": previous,
+            "replace_field_appearance": bool(
+                getattr(appearance, "replace_field_appearance", False)
+            ),
+        }
+
+    def _apply_control_state(self, state: Mapping[str, Any]) -> None:
+        widgets = (
+            self.template_combo,
+            self.page_combo,
+            self.custom_page_entry,
+            self.position_combo,
+            self.replace_appearance_checkbox,
+        )
+        blocked = [widget.blockSignals(True) for widget in widgets]
+        try:
+            choice = state.get("template_choice", "")
+            if isinstance(choice, str):
+                index = self.template_combo.findData(choice)
+                if index < 0 and choice not in ("", TEXT_STAMP_VALUE):
+                    self.template_combo.addItem(choice, choice)
+                    index = self.template_combo.count() - 1
+                self.template_combo.setCurrentIndex(index if index >= 0 else 0)
+            page_id = state.get("page_id", "last")
+            if isinstance(page_id, str) and page_id:
+                self._select_combo_data(self.page_combo, page_id)
+            self.custom_page_entry.setText(str(state.get("custom_page", "") or ""))
+            position_id = state.get("position_id", PositionPreference.AUTO.value)
+            if isinstance(position_id, str) and position_id:
+                self._select_combo_data(self.position_combo, position_id)
+            custom = state.get("custom_position")
+            self._custom_position = custom if isinstance(custom, CustomPosition) else None
+            previous = state.get("previous_position_id")
+            if self._get_position_id() == CUSTOM_POSITION_ID and self._custom_position is None:
+                fallback = (
+                    previous
+                    if isinstance(previous, str) and previous
+                    else PositionPreference.AUTO.value
+                )
+                if fallback == CUSTOM_POSITION_ID:
+                    fallback = PositionPreference.AUTO.value
+                self._select_combo_data(self.position_combo, fallback)
+            if self._get_position_id() != CUSTOM_POSITION_ID:
+                self._custom_position = None
+                if isinstance(previous, str) and previous and previous != CUSTOM_POSITION_ID:
+                    self._previous_position_id = previous
+                else:
+                    self._previous_position_id = self._get_position_id()
+            elif isinstance(previous, str) and previous and previous != CUSTOM_POSITION_ID:
+                self._previous_position_id = previous
+            self.replace_appearance_checkbox.setChecked(
+                bool(state.get("replace_field_appearance", False))
+            )
+        finally:
+            for widget, was_blocked in zip(widgets, blocked):
+                widget.blockSignals(was_blocked)
+        self._update_position_options_visibility()
+        self._update_template_preview()
+        self._update_position_summary()
+
+    @staticmethod
+    def _state_page_spec(state: Mapping[str, Any]) -> str:
+        page_id = state.get("page_id", "last")
+        if page_id == "custom":
+            text = str(state.get("custom_page", "") or "").strip()
+            return text or "last"
+        return page_id if isinstance(page_id, str) and page_id else "last"
+
+    def _build_appearance_from_state(self, state: Mapping[str, Any]) -> SignatureAppearance:
+        raw_choice = state.get("template_choice", "")
+        choice = raw_choice if isinstance(raw_choice, str) else ""
+        page = self._state_page_spec(state)
+        raw_position = state.get("position_id", PositionPreference.AUTO.value)
+        position_id = (
+            raw_position
+            if isinstance(raw_position, str) and raw_position
+            else PositionPreference.AUTO.value
+        )
+        custom = state.get("custom_position")
+        if position_id == CUSTOM_POSITION_ID and not isinstance(custom, CustomPosition):
+            position_id = PositionPreference.AUTO.value
+            custom = None
+        return self._build_appearance_from_choices(
+            choice,
+            page,
+            position_id,
+            custom if position_id == CUSTOM_POSITION_ID else None,
+            bool(state.get("replace_field_appearance", False)),
+        )
+
+    def _shared_state(self) -> dict[str, Any]:
+        if self._controls_source is None or self._shared_control_state is None:
+            return self._capture_control_state()
+        return self._shared_control_state
+
+    def _get_shared_appearance(self) -> SignatureAppearance:
+        if self._controls_source is None:
+            return self._build_selected_appearance()
+        return self._build_appearance_from_state(self._shared_state())
+
+    def _get_shared_template_choice(self) -> str:
+        if self._controls_source is None:
+            return self.get_selected_template_choice()
+        choice = self._shared_state().get("template_choice", "")
+        return choice if isinstance(choice, str) else ""
+
+    def _get_shared_template(self) -> str:
+        choice = self._get_shared_template_choice()
+        if choice in ("", TEXT_STAMP_VALUE):
+            return ""
+        return choice
 
     # -- Existing signature fields --------------------------------------
 
@@ -957,6 +1138,7 @@ class SignatureOptionsDialog(QDialog):
 
     def _on_replace_appearance_toggled(self, _checked: bool = False) -> None:
         if self._batch_mode and not self._rebuilding_plan:
+            self._persist_selected_custom_controls()
             self._rebuild_plan_and_refresh(selected_row=self._selected_row)
             return
         self._refresh_live_preview()
@@ -965,12 +1147,14 @@ class SignatureOptionsDialog(QDialog):
         self._update_position_options_visibility()
         self._update_template_preview()
         if self._batch_mode and not self._rebuilding_plan:
+            self._persist_selected_custom_controls()
             self._rebuild_plan_and_refresh(selected_row=self._selected_row)
             return
         self._refresh_live_preview()
 
     def _on_custom_page_text_changed(self, _text: str = "") -> None:
         if self._batch_mode and not self._rebuilding_plan:
+            self._persist_selected_custom_controls()
             self._rebuild_plan_and_refresh(selected_row=self._selected_row)
             return
         self._refresh_live_preview()
@@ -984,12 +1168,81 @@ class SignatureOptionsDialog(QDialog):
             return []
         return list(self._fields_by_file.get(key, []))
 
+    def _selected_entry(self):
+        if not self._batch_mode or self._plan is None or not self._plan.entries:
+            return None
+        row = max(0, min(self._selected_row, len(self._plan.entries) - 1))
+        return self._plan.entries[row]
+
+    def _is_customized_key(self, key: Path) -> bool:
+        if key not in self._pinned:
+            return False
+        override = self._overrides.get(key)
+        if override is None:
+            return False
+        if override.skip or override.target == "skip":
+            return False
+        return override.appearance is not None or override.placement is not None
+
+    def _selected_row_is_customized(self) -> bool:
+        entry = self._selected_entry()
+        if entry is None:
+            return False
+        try:
+            key = normalize_pdf_path(entry.input_path)
+        except (TypeError, ValueError, OSError):
+            return False
+        return self._is_customized_key(key)
+
+    def _persist_selected_custom_controls(self) -> None:
+        if not self._selected_row_is_customized():
+            return
+        entry = self._selected_entry()
+        if entry is None:
+            return
+        key = normalize_pdf_path(entry.input_path)
+        existing = self._overrides.get(key)
+        if existing is not None and (existing.skip or existing.target == "skip"):
+            return
+        try:
+            appearance = self._build_selected_appearance()
+        except ValueError:
+            return
+        target = existing.target if existing is not None else "auto"
+        field_name = existing.field_name if existing is not None else None
+        self._overrides[key] = SigningPlanOverride(
+            target=target,
+            field_name=field_name,
+            placement=None,
+            appearance=appearance,
+            skip=existing.skip if existing is not None else False,
+        )
+
+    def _update_scope_label(self) -> None:
+        label = getattr(self, "edit_scope_label", None)
+        if label is None:
+            return
+        if not self._batch_mode:
+            label.setVisible(False)
+            return
+        entry = self._selected_entry()
+        if entry is None:
+            label.setVisible(False)
+            return
+        if self._selected_row_is_customized():
+            label.setText(_("Applies only to: {file}").format(file=entry.input_path.name))
+            label.setToolTip(str(entry.input_path))
+        else:
+            label.setText(_("Applies to: all files"))
+            label.setToolTip(_("Change placement here for every file that is not customized."))
+        label.setVisible(True)
+
     def _current_plan_defaults(self, metadata: Mapping[str, str] | None = None):
         base = self._initial_plan.defaults if self._initial_plan is not None else None
         defaults = plan_defaults_from_settings(
             self._settings,
-            appearance=self._build_selected_appearance(),
-            template=self.get_selected_template(),
+            appearance=self._get_shared_appearance(),
+            template=self._get_shared_template(),
             metadata=metadata if metadata is not None else self.get_signature_metadata(),
             overwrite=base.overwrite if base is not None else None,
             output_dir=base.output_dir if base is not None else None,
@@ -1146,7 +1399,18 @@ class SignatureOptionsDialog(QDialog):
                     self._row_combos.append(combo)
                     self.plan_table.setCellWidget(row, 1, combo)
 
-                placement_item = QTableWidgetItem(format_plan_placement(entry))
+                placement_text = format_plan_placement(entry)
+                customized = self._is_customized_key(normalize_pdf_path(entry.input_path))
+                custom_position = getattr(entry.appearance, "custom_position", None)
+                shows_custom_position = (
+                    customized
+                    and entry.appearance is not None
+                    and entry.appearance.position_preference is PositionPreference.CUSTOM
+                    and isinstance(custom_position, CustomPosition)
+                )
+                if customized and not shows_custom_position:
+                    placement_text = f"{placement_text} · {_('Custom')}"
+                placement_item = QTableWidgetItem(placement_text)
                 placement_item.setFlags(placement_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 if entry.output_hint is not None:
                     placement_item.setToolTip(
@@ -1247,6 +1511,30 @@ class SignatureOptionsDialog(QDialog):
         else:
             self.field_info_label.setText(format_signature_field_info(selected_info))
             self.field_info_label.setVisible(True)
+        customized = self._is_customized_key(key)
+        if self._controls_source is None:
+            self._shared_control_state = self._capture_control_state()
+        if customized:
+            appearance = override.appearance if override is not None else None
+            fallback_previous: str | None = None
+            if self._shared_control_state is not None:
+                raw_previous = self._shared_control_state.get("previous_position_id")
+                if isinstance(raw_previous, str) and raw_previous:
+                    fallback_previous = raw_previous
+            if appearance is not None:
+                self._apply_control_state(
+                    self._control_state_from_appearance(
+                        appearance,
+                        fallback_previous=fallback_previous,
+                    )
+                )
+            elif self._shared_control_state is not None:
+                self._apply_control_state(self._shared_control_state)
+            self._controls_source = key
+        else:
+            if self._shared_control_state is not None:
+                self._apply_control_state(self._shared_control_state)
+            self._controls_source = None
         self._updating_table = True
         try:
             self.pin_override_checkbox.blockSignals(True)
@@ -1259,6 +1547,7 @@ class SignatureOptionsDialog(QDialog):
             self.skip_file_checkbox.setEnabled(True)
         finally:
             self._updating_table = False
+        self._update_scope_label()
         self._update_position_options_visibility()
         self._refresh_live_preview()
 
@@ -1312,6 +1601,8 @@ class SignatureOptionsDialog(QDialog):
         key = normalize_pdf_path(entry.input_path)
         existing = self._overrides.get(key)
         if checked:
+            if self._controls_source is None:
+                self._shared_control_state = self._capture_control_state()
             self._pinned.add(key)
             target = existing.target if existing is not None else "auto"
             field_name = existing.field_name if existing is not None else None
@@ -1321,11 +1612,15 @@ class SignatureOptionsDialog(QDialog):
                     field_name = entry.field_name
                 elif entry.status == "ready" and entry.target == "new":
                     target = "new"
+            try:
+                appearance = self._build_selected_appearance()
+            except ValueError:
+                appearance = entry.appearance or self.default_appearance
             override = SigningPlanOverride(
                 target=target,
                 field_name=field_name,
-                placement=entry.placement if entry.target == "new" else None,
-                appearance=entry.appearance or self._build_selected_appearance(),
+                placement=None,
+                appearance=appearance,
                 skip=existing.skip if existing is not None else False,
             )
             self._overrides[key] = override
@@ -1546,6 +1841,7 @@ class SignatureOptionsDialog(QDialog):
     def _on_page_combo_changed(self, _index: int = -1) -> None:
         self._update_custom_page_visibility(focus=True)
         if self._batch_mode and not self._rebuilding_plan:
+            self._persist_selected_custom_controls()
             self._rebuild_plan_and_refresh(selected_row=self._selected_row)
             return
         self._refresh_live_preview()
@@ -1627,17 +1923,15 @@ class SignatureOptionsDialog(QDialog):
     def _password_for_path(self, path: Path) -> str | None:
         return self._pdf_passwords.get(normalize_pdf_path(path))
 
-    def _build_selected_appearance(self) -> SignatureAppearance:
-        choice = self.get_selected_template_choice()
+    def _build_appearance_from_choices(
+        self,
+        choice: str,
+        page: str,
+        position_id: str,
+        custom: CustomPosition | None,
+        replace_field_appearance: bool,
+    ) -> SignatureAppearance:
         width_mm, height_mm = self._effective_dimensions(choice)
-        page = self._resolve_page_spec()
-        position_id = self._get_position_id()
-        custom = (
-            self._custom_position
-            if position_id == CUSTOM_POSITION_ID
-            and isinstance(self._custom_position, CustomPosition)
-            else None
-        )
         if not choice:
             appearance = build_signature_appearance(
                 self.default_appearance,
@@ -1672,14 +1966,32 @@ class SignatureOptionsDialog(QDialog):
                 height_mm,
                 visible=True,
             )
-        replace_checkbox = getattr(self, "replace_appearance_checkbox", None)
-        replace_field_appearance = bool(replace_checkbox.isChecked()) if replace_checkbox else False
         if appearance.replace_field_appearance != replace_field_appearance:
             appearance = replace(
                 appearance,
                 replace_field_appearance=replace_field_appearance,
             )
         return appearance
+
+    def _build_selected_appearance(self) -> SignatureAppearance:
+        choice = self.get_selected_template_choice()
+        page = self._resolve_page_spec()
+        position_id = self._get_position_id()
+        custom = (
+            self._custom_position
+            if position_id == CUSTOM_POSITION_ID
+            and isinstance(self._custom_position, CustomPosition)
+            else None
+        )
+        replace_checkbox = getattr(self, "replace_appearance_checkbox", None)
+        replace_field_appearance = bool(replace_checkbox.isChecked()) if replace_checkbox else False
+        return self._build_appearance_from_choices(
+            choice,
+            page,
+            position_id,
+            custom,
+            replace_field_appearance,
+        )
 
     def _base_for_template_choice(self, choice: str) -> SignatureAppearance:
         base_template = getattr(self.default_appearance, "template", "") or ""
@@ -1795,6 +2107,7 @@ class SignatureOptionsDialog(QDialog):
         self._preview_restore_position_id = None
         self._update_position_summary()
         if self._batch_mode and not self._rebuilding_plan:
+            self._persist_selected_custom_controls()
             self._rebuild_plan_and_refresh(selected_row=self._selected_row)
             return
         self._refresh_live_preview()
@@ -1835,6 +2148,19 @@ class SignatureOptionsDialog(QDialog):
         qr_position = getattr(preview_appearance, "qr_position", "left")
         if qr_position not in ("left", "right"):
             qr_position = "left"
+        if self._batch_mode and self._selected_row_is_customized():
+            file_count = 1
+        elif self._batch_mode:
+            customized_count = 0
+            if self._plan is not None:
+                customized_count = sum(
+                    1
+                    for entry in self._plan.entries
+                    if self._is_customized_key(normalize_pdf_path(entry.input_path))
+                )
+            file_count = max(1, len(self.preview_files) - customized_count)
+        else:
+            file_count = len(self.preview_files)
         self._preview_restore_position_id = restore_position_id
         try:
             dialog = PositionPreviewDialog(
@@ -1847,7 +2173,7 @@ class SignatureOptionsDialog(QDialog):
                 initial_position=self._custom_position,
                 on_apply=self._on_preview_applied,
                 on_cancel=self._on_preview_cancelled,
-                file_count=len(self.preview_files),
+                file_count=file_count,
                 password=self._password_for_path(pdf_path),
                 qr_enabled=qr_enabled,
                 qr_position=qr_position,
@@ -1882,6 +2208,7 @@ class SignatureOptionsDialog(QDialog):
         self._set_position_id(CUSTOM_POSITION_ID)
         self._update_position_summary()
         if self._batch_mode and not self._rebuilding_plan:
+            self._persist_selected_custom_controls()
             self._rebuild_plan_and_refresh(selected_row=self._selected_row)
             return
         self._refresh_live_preview()

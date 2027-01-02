@@ -492,12 +492,16 @@ class MockBatchManager:
                 skipped_files.append((Path(entry.input_path), reason))
                 continue
             appearance = entry.appearance or defaults.appearance
+            entry_template_override = defaults.template_override
+            if entry.appearance is not None and entry.appearance is not defaults.appearance:
+                raw_template = getattr(entry.appearance, "template", "")
+                entry_template_override = raw_template if isinstance(raw_template, str) else ""
             single = self.sign_batch(
                 files=[Path(entry.input_path)],
                 pin=None,
                 appearance=appearance,
                 cert_id=defaults.cert_id,
-                template_override=defaults.template_override,
+                template_override=entry_template_override,
                 reason=defaults.reason,
                 location=defaults.location,
                 contact_info=defaults.contact_info,

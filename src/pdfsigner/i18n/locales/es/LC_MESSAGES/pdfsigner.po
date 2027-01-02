@@ -1930,3 +1930,42 @@ msgstr "Recibo de verificación no generado: la ruta colisiona con la ruta del i
 
 msgid "Version {version}"
 msgstr "Versión {version}"
+
+msgid "Customize this file"
+msgstr "Personalizar este archivo"
+
+msgid "Edit stamp and placement for this file only; other files keep the shared options."
+msgstr "Editar el sello y la ubicación solo para este archivo; los demás conservan las opciones compartidas."
+
+msgid "Placement scope"
+msgstr "Alcance de la ubicación"
+
+msgid "Applies only to: {file}"
+msgstr "Aplica solo a: {file}"
+
+msgid "Applies to: all files"
+msgstr "Aplica a: todos los archivos"
+
+msgid "Change placement here for every file that is not customized."
+msgstr "Cambiar la ubicación aquí para todos los archivos no personalizados."
+
+msgid "Custom"
+msgstr "Personalizado"
+
+msgid "Page {page} · Custom position ({x}%, {y}%)"
+msgstr "Página {page} · Posición personalizada ({x}%, {y}%)"
+
+msgid ""
+"Batch placement — By default, stamp placement applies to every file in "
+"the batch. Select a file and enable Customize this file to give only "
+"that file its own stamp template, page and position (including a custom "
+"position selected in the preview); other files keep the shared options. "
+"Uncheck it to return that file to the shared placement."
+msgstr ""
+"Ubicación en lote — De forma predeterminada, la ubicación del sello se "
+"aplica a todos los archivos del lote. Seleccioná un archivo y activá "
+"Personalizar este archivo para darle solo a ese archivo su propia "
+"plantilla de sello, página y posición (incluida una posición "
+"personalizada elegida en la vista previa); los demás archivos conservan "
+"las opciones compartidas. Desmarcalo para que ese archivo vuelva a usar "
+"la ubicación compartida."

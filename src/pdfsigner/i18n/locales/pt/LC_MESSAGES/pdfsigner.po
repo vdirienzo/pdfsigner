@@ -1782,3 +1782,42 @@ msgstr "Recibo de verificação não gerado: o caminho colide com o caminho do r
 
 msgid "Version {version}"
 msgstr "Versão {version}"
+
+msgid "Customize this file"
+msgstr "Personalizar este arquivo"
+
+msgid "Edit stamp and placement for this file only; other files keep the shared options."
+msgstr "Editar o carimbo e a posição apenas para este arquivo; os outros mantêm as opções compartilhadas."
+
+msgid "Placement scope"
+msgstr "Escopo da posição"
+
+msgid "Applies only to: {file}"
+msgstr "Aplica-se apenas a: {file}"
+
+msgid "Applies to: all files"
+msgstr "Aplica-se a: todos os arquivos"
+
+msgid "Change placement here for every file that is not customized."
+msgstr "Alterar a posição aqui para todos os arquivos não personalizados."
+
+msgid "Custom"
+msgstr "Personalizado"
+
+msgid "Page {page} · Custom position ({x}%, {y}%)"
+msgstr "Página {page} · Posição personalizada ({x}%, {y}%)"
+
+msgid ""
+"Batch placement — By default, stamp placement applies to every file in "
+"the batch. Select a file and enable Customize this file to give only "
+"that file its own stamp template, page and position (including a custom "
+"position selected in the preview); other files keep the shared options. "
+"Uncheck it to return that file to the shared placement."
+msgstr ""
+"Posicionamento em lote — Por padrão, a posição do carimbo se aplica a "
+"todos os arquivos do lote. Selecione um arquivo e ative Personalizar "
+"este arquivo para dar apenas a esse arquivo seu próprio modelo de "
+"carimbo, página e posição (incluindo uma posição personalizada "
+"escolhida na pré-visualização); os outros arquivos mantêm as opções "
+"compartilhadas. Desmarque a opção para que esse arquivo volte à posição "
+"compartilhada."

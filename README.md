@@ -60,8 +60,10 @@ left, certificate, inline progress/results and primary actions on the right.
   automatically, documents without fields get a new automatically placed
   field, ambiguous or blocked files report their reasons, and predicted
   outputs/conflicts are shown. The GUI presents a reviewable per-file plan
-  (target, placement, status) where you can resolve choices, skip files, pin
-  per-file overrides and review output conflicts before **Continue**; CLI
+  (target, placement, status) where you can resolve choices, skip files,
+  keep shared placement for the whole batch or enable **Customize this file**
+  to give selected files their own stamp template, page and custom position,
+  and review output conflicts before **Continue**; CLI
   `--field auto`/`--skip-blocked` and API `field_name=auto` use the same
   per-file resolution rules (the API accepts `auto` only when exactly one
   usable `/Sig` field exists and returns structured 422 errors otherwise).

@@ -212,6 +212,8 @@ class TestHelpDialog:
             assert "_signed" in text
             assert "file_signed (2).pdf" in text
             assert "Trust Issuer" in text
+            assert "Customize this file" in text
+            assert "Batch placement" in text
             assert "verify-qr" in text
             assert "Legacy JSON" in text
             assert "Local time" not in text

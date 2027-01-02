@@ -1782,3 +1782,42 @@ msgstr "Reçu de vérification non généré : le chemin entre en conflit avec l
 
 msgid "Version {version}"
 msgstr "Version {version}"
+
+msgid "Customize this file"
+msgstr "Personnaliser ce fichier"
+
+msgid "Edit stamp and placement for this file only; other files keep the shared options."
+msgstr "Modifier le tampon et le placement uniquement pour ce fichier ; les autres fichiers conservent les options partagées."
+
+msgid "Placement scope"
+msgstr "Portée du placement"
+
+msgid "Applies only to: {file}"
+msgstr "S'applique uniquement à : {file}"
+
+msgid "Applies to: all files"
+msgstr "S'applique à : tous les fichiers"
+
+msgid "Change placement here for every file that is not customized."
+msgstr "Modifier le placement ici pour tous les fichiers non personnalisés."
+
+msgid "Custom"
+msgstr "Personnalisé"
+
+msgid "Page {page} · Custom position ({x}%, {y}%)"
+msgstr "Page {page} · Position personnalisée ({x}%, {y}%)"
+
+msgid ""
+"Batch placement — By default, stamp placement applies to every file in "
+"the batch. Select a file and enable Customize this file to give only "
+"that file its own stamp template, page and position (including a custom "
+"position selected in the preview); other files keep the shared options. "
+"Uncheck it to return that file to the shared placement."
+msgstr ""
+"Placement par lot — Par défaut, le placement du tampon s'applique à "
+"tous les fichiers du lot. Sélectionnez un fichier et activez "
+"Personnaliser ce fichier pour lui attribuer uniquement son propre "
+"modèle de tampon, sa page et sa position (y compris une position "
+"personnalisée choisie dans l'aperçu) ; les autres fichiers conservent "
+"les options partagées. Décochez l'option pour que ce fichier revienne "
+"au placement partagé."
