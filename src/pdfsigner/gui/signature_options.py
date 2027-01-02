@@ -6,18 +6,20 @@ and reused independently from the presentation layer.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 
-from loguru import logger
-
-from pdfsigner.core.pdf_analyzer.page_geometry import CustomPosition
 from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
 from pdfsigner.core.signature import load_template
 from pdfsigner.core.signer.appearance_defaults import (
     TEXT_STAMP_VALUE,
     get_template_properties,
+)
+from pdfsigner.core.signer.appearance_defaults import (
+    build_signature_appearance as build_signature_appearance,
+)
+from pdfsigner.core.signer.appearance_defaults import (
+    coerce_named_preference as coerce_named_preference,
 )
 from pdfsigner.core.signer.pdf_signer import SignatureAppearance
 from pdfsigner.core.signer.signature_fields import SignatureFieldInfo
@@ -130,29 +132,6 @@ def predict_and_format_pades_expectation(
     )
 
 
-def coerce_named_preference(position_id: str | None) -> PositionPreference:
-    """Return a named (non-custom) preference, resetting invalid values to auto."""
-    if not position_id or position_id == CUSTOM_POSITION_ID:
-        return PositionPreference.AUTO
-    try:
-        preference = PositionPreference(position_id)
-    except ValueError:
-        return PositionPreference.AUTO
-    if preference is PositionPreference.CUSTOM:
-        return PositionPreference.AUTO
-    return preference
-
-
-def _positive_dimension_or(value: object, fallback: float) -> float:
-    try:
-        numeric = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return float(fallback)
-    if not math.isfinite(numeric) or numeric <= 0:
-        return float(fallback)
-    return numeric
-
-
 def resolve_template_dimensions(
     template_id: str,
     fallback_width: float,
@@ -162,99 +141,11 @@ def resolve_template_dimensions(
     fallback = (float(fallback_width), float(fallback_height))
     if not template_id:
         return fallback
-    try:
-        template = load_template(template_id)
-    except Exception as exc:
-        logger.debug(f"Could not load template '{template_id}' for dimensions: {exc}")
+    properties = get_template_properties(template_id, loader=load_template)
+    if properties is None:
         return fallback
-    if template is None:
-        return fallback
-    try:
-        return (float(template.width_mm), float(template.height_mm))
-    except (TypeError, ValueError):
-        return fallback
-
-
-def build_signature_appearance(
-    default_appearance: SignatureAppearance,
-    template_id: str,
-    page: str,
-    position_id: str,
-    custom_position: CustomPosition | None,
-    width_mm: float,
-    height_mm: float,
-    visible: bool | None = None,
-) -> SignatureAppearance:
-    """Build an appearance from dialog selections, preserving default fields.
-
-    ``TEXT_STAMP_VALUE`` (or an empty template with ``visible=True``) builds a
-    visible text stamp without a template. An empty template with visibility
-    omitted keeps the legacy invisible behavior.
-    """
-    normalized_template = "" if template_id in ("", TEXT_STAMP_VALUE) else str(template_id)
-    if visible is None:
-        visible = bool(template_id)
-
-    if not visible:
-        return replace(
-            default_appearance,
-            visible=False,
-            template="",
-            page="last",
-            width_mm=default_appearance.width_mm,
-            height_mm=default_appearance.height_mm,
-            position_preference=coerce_named_preference(position_id),
-            custom_position=None,
-        )
-
-    if position_id == CUSTOM_POSITION_ID:
-        if custom_position is None:
-            raise ValueError("CUSTOM position preference requires custom_position")
-        preference = PositionPreference.CUSTOM
-        resolved_custom = custom_position
-    else:
-        preference = coerce_named_preference(position_id)
-        resolved_custom = None
-
-    if normalized_template:
-        properties = get_template_properties(
-            normalized_template,
-            loader=load_template,
-        )
-        if properties is not None:
-            template_width, template_height, template_has_qr = properties
-            resolved_width = _positive_dimension_or(width_mm, template_width)
-            resolved_height = _positive_dimension_or(height_mm, template_height)
-            resolved_qr = True if template_has_qr else bool(default_appearance.qr_enabled)
-            resolved_image = None
-        else:
-            resolved_width = float(width_mm)
-            resolved_height = float(height_mm)
-            resolved_qr = bool(default_appearance.qr_enabled)
-            resolved_image = default_appearance.image_path
-        return replace(
-            default_appearance,
-            visible=True,
-            template=normalized_template,
-            page=page or "last",
-            width_mm=resolved_width,
-            height_mm=resolved_height,
-            image_path=resolved_image,
-            qr_enabled=resolved_qr,
-            position_preference=preference,
-            custom_position=resolved_custom,
-        )
-
-    return replace(
-        default_appearance,
-        visible=True,
-        template="",
-        page=page or "last",
-        width_mm=float(width_mm),
-        height_mm=float(height_mm),
-        position_preference=preference,
-        custom_position=resolved_custom,
-    )
+    template_width, template_height, _has_qr = properties
+    return (float(template_width), float(template_height))
 
 
 def get_template_choices() -> list[tuple[str, str]]:

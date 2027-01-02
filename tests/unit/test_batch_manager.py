@@ -509,6 +509,49 @@ class TestBatchSafeOutputs:
         assert not list(temp_dir.glob(".*.tmp.*"))
         assert pdf.read_bytes() == b"%PDF-1.4 original"
 
+    def test_sign_batch_forwards_output_dir_embed_ltv_template_and_position(self, temp_dir: Path):
+        from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
+        from pdfsigner.core.signer.pdf_signer import SignatureAppearance
+
+        manager = BatchManager(MagicMock())
+        pdf = temp_dir / "doc.pdf"
+        pdf.write_bytes(b"%PDF-1.4")
+        out_dir = temp_dir / "nested-out"
+        appearance = SignatureAppearance(
+            visible=True,
+            page="all",
+            position_preference=PositionPreference.TOP_LEFT,
+            template="corporate",
+        )
+        captured: dict = {}
+
+        def fake_sign(input_path, **kwargs):
+            captured.update(kwargs)
+            return SigningResult(
+                success=True,
+                input_path=input_path,
+                output_path=out_dir / "doc_signed.pdf",
+            )
+
+        with patch.object(manager, "_get_signer") as mock_get_signer:
+            mock_signer = MagicMock()
+            mock_signer.sign_pdf.side_effect = fake_sign
+            mock_get_signer.return_value = mock_signer
+
+            manager.sign_batch(
+                [pdf],
+                appearance=appearance,
+                template_override="corporate",
+                output_dir=out_dir,
+                embed_ltv=False,
+            )
+
+        assert captured["appearance"] is appearance
+        assert captured["appearance"].position_preference is PositionPreference.TOP_LEFT
+        assert captured["template_override"] == "corporate"
+        assert captured["output_dir"] == out_dir
+        assert captured["embed_ltv"] is False
+
     def test_batch_continues_when_signer_raises_per_file(self, temp_dir: Path):
         manager = BatchManager(MagicMock())
         pdf1 = temp_dir / "first.pdf"

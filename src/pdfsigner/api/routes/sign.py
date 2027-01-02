@@ -35,6 +35,7 @@ from pdfsigner.api.services.signing_service import (
 from pdfsigner.api.services.upload_handler import validate_and_save_upload
 from pdfsigner.core.pdf_security import PdfAccessInfo, probe_pdf_access
 from pdfsigner.core.rbac import Permission, check_permission
+from pdfsigner.core.signer.appearance_defaults import validate_template_name
 from pdfsigner.core.users.user_model import User
 
 router = APIRouter(prefix="/api/v1/sign", tags=["signing"])
@@ -76,6 +77,10 @@ def _map_validation_error(exc: ValidationError) -> tuple[str, str]:
             code = "invalid_tsa_url"
         elif "signature_page" in location or "signature_page" in message:
             code = "invalid_page"
+        elif "signature_position" in location or "signature_position" in message:
+            code = "invalid_position"
+        elif "signature_template" in location or "signature_template" in message:
+            code = "invalid_template"
         elif "width_mm" in location or "height_mm" in location:
             code = "invalid_dimensions"
         elif "pdf_password" in location:
@@ -175,6 +180,9 @@ async def sign_document(
     contact_info: str | None = Form(None, max_length=255),
     visible_signature: bool | None = Form(None),
     signature_page: str | None = Form(None, max_length=64),
+    signature_template: str | None = Form(None, max_length=255),
+    signature_position: str | None = Form(None, max_length=64),
+    qr_code: bool | None = Form(None),
     field_name: str | None = Form(None, max_length=255),
     width_mm: str | None = Form(None),
     height_mm: str | None = Form(None),
@@ -190,9 +198,10 @@ async def sign_document(
     """
     Sign a PDF document asynchronously.
 
-    Accepts a PDF file and signing parameters, creates a background job,
-    and returns a job ID for tracking. The signing credential is configured
-    server-side; token PINs are only accepted per request when
+    Accepts a PDF file and signing parameters (template, position, QR code,
+    field, dimensions, LTV/archive timestamps, optional TSA override), creates
+    a background job, and returns a job ID for tracking. The signing credential
+    is configured server-side; token PINs are only accepted per request when
     ``allow_request_pin`` is enabled.
     """
     api_settings = get_api_settings()
@@ -232,6 +241,9 @@ async def sign_document(
             contact_info=contact_info,
             visible_signature=visible_signature,
             signature_page=signature_page,
+            signature_template=signature_template,
+            signature_position=signature_position,
+            qr_code=qr_code,
             field_name=field_name,
             width_mm=parsed_width,
             height_mm=parsed_height,
@@ -247,6 +259,15 @@ async def sign_document(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             code,
             message,
+        ) from None
+
+    try:
+        validate_template_name(sign_request.signature_template)
+    except ValueError:
+        raise _http_error(
+            status.HTTP_400_BAD_REQUEST,
+            "invalid_template",
+            "Signature template does not exist",
         ) from None
 
     # Validate and save uploaded file

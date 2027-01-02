@@ -144,6 +144,8 @@ class BatchManager:
         field_name: str | None = None,
         passwords: dict[Path, str] | None = None,
         overwrite: bool | None = None,
+        output_dir: Path | None = None,
+        embed_ltv: bool | None = None,
     ) -> BatchResult:
         """
         Signs a batch of PDFs.
@@ -162,6 +164,8 @@ class BatchManager:
                 normalized with ``Path.resolve()``; passwords are never
                 reused across files.
             overwrite: Whether to replace existing outputs (None = setting default)
+            output_dir: Optional directory for signed outputs (created if missing)
+            embed_ltv: Explicit DSS/LTV embedding override (None = setting default)
 
         Returns:
             Batch result with statistics and details
@@ -231,6 +235,8 @@ class BatchManager:
                     overwrite=overwrite,
                     reserved=reserved,
                     password=password,
+                    output_dir=output_dir,
+                    embed_ltv=embed_ltv,
                 )
             except Exception as exc:
                 logger.warning(f"Error in {pdf_path.name}: {exc}")

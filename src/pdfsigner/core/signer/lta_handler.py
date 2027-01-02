@@ -486,18 +486,35 @@ class LTAHandler:
         return "ETSI.CAdES.detached"
 
 
-def create_lta_handler_from_settings() -> LTAHandler:
+def create_lta_handler_from_settings(
+    settings: Any | None = None,
+    *,
+    tsa_url_override: str | None = None,
+    validate_connection: bool = True,
+) -> LTAHandler:
     """
-    Creates an LTAHandler from configuration and validates the TSA connection.
+    Create an LTAHandler from configuration, optionally overriding the TSA URL.
 
     Kept as a backward-compatible wrapper around
-    ``LTAHandler.from_settings(..., validate_connection=True)`` for CLI/API
-    callers.
+    ``LTAHandler.from_settings(...)`` for CLI/API callers. When
+    ``tsa_url_override`` differs from the configured URL, configured TSA
+    credentials are deliberately withheld by ``LTAHandler.from_settings``.
+
+    Args:
+        settings: Optional settings-like object; defaults to global settings.
+        tsa_url_override: Optional validated per-request TSA URL.
+        validate_connection: Probe the primary TSA over HTTP when True.
 
     Returns:
         Configured LTAHandler
 
     Raises:
-        TSAConnectionError: If configuration is invalid or the TSA is unreachable
+        TSAConnectionError: If validation is requested and the TSA is unreachable
+        ValueError: If an override URL is not an allowed public http(s) URL
     """
-    return LTAHandler.from_settings(get_settings(), validate_connection=True)
+    settings_obj = get_settings() if settings is None else settings
+    return LTAHandler.from_settings(
+        settings_obj,
+        validate_connection=validate_connection,
+        tsa_url_override=tsa_url_override,
+    )

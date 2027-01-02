@@ -337,10 +337,16 @@ class SigningService:
                     app_settings,
                     validate_connection=False,
                 )
+            visible = request.visible_signature
+            if request.qr_code and visible is None:
+                visible = True
             appearance = appearance_from_settings(
                 app_settings,
-                visible=request.visible_signature,
+                visible=visible,
                 page=request.signature_page,
+                qr_enabled=request.qr_code,
+                template=request.signature_template,
+                position=request.signature_position,
                 width_mm=request.width_mm,
                 height_mm=request.height_mm,
             )

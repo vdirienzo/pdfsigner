@@ -386,6 +386,157 @@ async def test_tsa_and_archive_options_forwarded_and_level_from_verification(
     assert sign_kwargs["appearance"].height_mm == 24.5
 
 
+async def test_template_position_qr_and_field_forwarded_to_signer(
+    client, auth_headers, configured_signing: SimpleNamespace, monkeypatch
+):
+    from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
+
+    captured: dict = {}
+
+    class FakePDFSigner:
+        def __init__(self, *args, **kwargs):
+            captured["init"] = kwargs
+
+        def sign_pdf(self, **kwargs):
+            output = Path(kwargs["output_path"])
+            output.write_bytes(_make_pdf_bytes())
+            captured["sign"] = kwargs
+            return SigningResult(
+                success=True,
+                input_path=kwargs["input_path"],
+                output_path=output,
+                field_name=kwargs.get("field_name") or "Sig1",
+                verification=SignedOutputVerification(
+                    checked=True,
+                    signature_field="Sig1",
+                    valid=True,
+                    trusted=False,
+                    pades_level=PAdESLevel.B_B,
+                    status=SignatureStatus.INTACT_UNTRUSTED,
+                    reasons=(),
+                    error=None,
+                ),
+                pades_level=PAdESLevel.B_B,
+                warnings=[],
+            )
+
+    monkeypatch.setattr(signing_service_module, "create_pkcs12_signer", lambda p, pw: object())
+    monkeypatch.setattr(signing_service_module, "PDFSigner", FakePDFSigner)
+
+    response = await client.post(
+        "/api/v1/sign/",
+        files={"file": ("document.pdf", _make_pdf_bytes(), "application/pdf")},
+        data={
+            "embed_ltv": "false",
+            "signature_template": "minimal",
+            "signature_position": "top_right",
+            "qr_code": "true",
+            "field_name": "Sig1",
+            "visible_signature": "true",
+            "signature_page": "all",
+        },
+        headers=auth_headers,
+    )
+    assert response.status_code == status.HTTP_200_OK, response.text
+    job_status = await _wait_for_status(client, auth_headers, response.json()["job_id"])
+    assert job_status["status"] == "completed", job_status
+    assert job_status["verified"] is True
+
+    sign_kwargs = captured["sign"]
+    assert sign_kwargs["field_name"] == "Sig1"
+    appearance = sign_kwargs["appearance"]
+    assert appearance.visible is True
+    assert appearance.template == "minimal"
+    assert appearance.width_mm == 60
+    assert appearance.height_mm == 12
+    assert appearance.page == "all"
+    assert appearance.position_preference is PositionPreference.TOP_RIGHT
+    assert appearance.qr_enabled is True
+
+
+async def test_unknown_template_returns_400_before_job_and_invalid_position_422(
+    client, auth_headers, configured_signing: SimpleNamespace
+):
+    response = await client.post(
+        "/api/v1/sign/",
+        files={"file": ("document.pdf", _make_pdf_bytes(), "application/pdf")},
+        data={"embed_ltv": "false", "signature_template": "missing_template_xyz"},
+        headers=auth_headers,
+    )
+    assert response.status_code == status.HTTP_400_BAD_REQUEST, response.text
+    detail = response.json()["detail"]
+    assert detail["error_code"] == "invalid_template"
+    assert "template" in detail["message"].lower()
+    assert list(configured_signing.temp_dir.glob("upload_*")) == []
+
+    invalid_position = await client.post(
+        "/api/v1/sign/",
+        files={"file": ("document.pdf", _make_pdf_bytes(), "application/pdf")},
+        data={"embed_ltv": "false", "signature_position": "custom"},
+        headers=auth_headers,
+    )
+    assert invalid_position.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert invalid_position.json()["detail"]["error_code"] == "invalid_position"
+    assert list(configured_signing.temp_dir.glob("upload_*")) == []
+
+
+async def test_tsa_override_handler_withholds_configured_credentials(
+    client, auth_headers, configured_signing: SimpleNamespace, monkeypatch
+):
+    configured = configured_signing.app_settings
+    monkeypatch.setattr(configured, "tsa_url", "https://8.8.8.8/configured")
+    monkeypatch.setattr(configured, "tsa_username", "configured-tsa-user")
+    monkeypatch.setattr(configured, "tsa_password", SecretStr("configured-tsa-secret"))
+    captured: dict = {}
+
+    class FakePDFSigner:
+        def __init__(self, *args, **kwargs):
+            captured["init"] = kwargs
+
+        def sign_pdf(self, **kwargs):
+            output = Path(kwargs["output_path"])
+            output.write_bytes(_make_pdf_bytes())
+            captured["sign"] = kwargs
+            return SigningResult(
+                success=True,
+                input_path=kwargs["input_path"],
+                output_path=output,
+                field_name="Signature1",
+                verification=SignedOutputVerification(
+                    checked=True,
+                    signature_field="Signature1",
+                    valid=True,
+                    trusted=False,
+                    pades_level=PAdESLevel.B_B,
+                    status=SignatureStatus.INTACT_UNTRUSTED,
+                    reasons=(),
+                    error=None,
+                ),
+                pades_level=PAdESLevel.B_B,
+                warnings=[],
+            )
+
+    monkeypatch.setattr(signing_service_module, "create_pkcs12_signer", lambda p, pw: object())
+    monkeypatch.setattr(signing_service_module, "PDFSigner", FakePDFSigner)
+
+    response = await client.post(
+        "/api/v1/sign/",
+        files={"file": ("document.pdf", _make_pdf_bytes(), "application/pdf")},
+        data={"embed_ltv": "false", "tsa_url": "https://1.1.1.1/override"},
+        headers=auth_headers,
+    )
+    assert response.status_code == status.HTTP_200_OK, response.text
+    job_status = await _wait_for_status(client, auth_headers, response.json()["job_id"])
+    assert job_status["status"] == "completed", job_status
+    assert "configured-tsa-secret" not in response.text
+    assert "configured-tsa-secret" not in str(job_status)
+
+    handler = captured["init"]["lta_handler"]
+    assert handler.tsa_config.url == "https://1.1.1.1/override"
+    assert handler.tsa_config.username is None
+    assert handler.tsa_config.password is None
+
+
 async def test_unconfigured_signing_returns_503_without_creating_job(
     client, auth_headers, tmp_path: Path, monkeypatch
 ):

@@ -26,6 +26,7 @@ from pdfsigner.cli import (
 )
 from pdfsigner.cli.sign import set_dry_run_mode
 from pdfsigner.config.settings import get_settings
+from pdfsigner.core.signer.appearance_defaults import SUPPORTED_POSITIONS
 
 
 def setup_logging(verbose: bool = False) -> None:
@@ -63,7 +64,46 @@ def main() -> int:
     sign_parser.add_argument(
         "--page",
         default=None,
-        help="Page (last/first/N); defaults to configured preference when omitted",
+        help="Page (last/first/all/N); defaults to configured preference when omitted",
+    )
+    sign_parser.add_argument(
+        "--template",
+        metavar="NAME",
+        default=None,
+        help="Signature template name (defaults to configured preference)",
+    )
+    sign_parser.add_argument(
+        "--position",
+        choices=SUPPORTED_POSITIONS,
+        default=None,
+        help="Visible signature position (defaults to configured preference)",
+    )
+    sign_parser.add_argument(
+        "--tsa-url",
+        default=None,
+        metavar="URL",
+        help="Override TSA URL for signature timestamping (http/https)",
+    )
+    sign_parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="Directory for signed output files (created if missing)",
+    )
+    sign_parser.add_argument(
+        "--report",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="Write JSON signing results report to PATH",
+    )
+    sign_parser.add_argument(
+        "--no-ltv",
+        dest="no_ltv",
+        action="store_true",
+        default=False,
+        help="Do not embed DSS/LTV validation information",
     )
     sign_parser.add_argument("--cert", type=int, help="Certificate number to use")
     sign_parser.add_argument("-r", "--recursive", action="store_true", help="Search in subfolders")

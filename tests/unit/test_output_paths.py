@@ -211,6 +211,88 @@ class TestReserveOutputPath:
         release_output_path(output)
 
 
+class TestOutputDirectory:
+    def test_resolve_creates_output_dir_and_places_unique_output(self, tmp_path: Path):
+        source_dir = tmp_path / "source"
+        source_dir.mkdir()
+        source = source_dir / "document.pdf"
+        source.write_bytes(b"%PDF-1.4 original")
+        output_dir = tmp_path / "out" / "nested"
+
+        first = resolve_output_path(source, output_dir=output_dir)
+
+        assert output_dir.is_dir()
+        assert first == output_dir / "document_signed.pdf"
+        assert source.read_bytes() == b"%PDF-1.4 original"
+
+    def test_resolve_output_dir_collision_and_reserved(self, tmp_path: Path):
+        source = tmp_path / "document.pdf"
+        source.write_bytes(b"%PDF-1.4")
+        output_dir = tmp_path / "out"
+        output_dir.mkdir()
+        existing = output_dir / "document_signed.pdf"
+        existing.write_bytes(b"existing")
+        reserved = {str(output_dir / "document_signed (2).pdf")}
+
+        resolved = resolve_output_path(source, output_dir=output_dir, reserved=reserved)
+
+        assert resolved == output_dir / "document_signed (3).pdf"
+        assert existing.read_bytes() == b"existing"
+
+    def test_resolve_output_dir_never_returns_input_path(self, tmp_path: Path):
+        source = tmp_path / "document.pdf"
+        source.write_bytes(b"%PDF-1.4 original")
+
+        resolved = resolve_output_path(source, overwrite=True, output_dir=tmp_path)
+
+        assert resolved == tmp_path / "document_signed.pdf"
+        assert resolved != source
+        assert source.read_bytes() == b"%PDF-1.4 original"
+
+    def test_resolve_rejects_file_as_output_dir_and_empty_string(self, tmp_path: Path):
+        source = tmp_path / "document.pdf"
+        source.write_bytes(b"%PDF-1.4")
+        not_dir = tmp_path / "not-a-dir"
+        not_dir.write_text("file")
+
+        with pytest.raises(ValueError, match="not a directory"):
+            resolve_output_path(source, output_dir=not_dir)
+        with pytest.raises(ValueError, match="empty"):
+            resolve_output_path(source, output_dir="   ")
+
+    def test_reserve_output_dir_creates_dir_and_unique_files(self, tmp_path: Path):
+        source = tmp_path / "document.pdf"
+        source.write_bytes(b"%PDF-1.4 original")
+        output_dir = tmp_path / "out" / "nested"
+        reserved: set[str] = set()
+
+        first = reserve_output_path(source, output_dir=output_dir, reserved=reserved)
+        second = reserve_output_path(source, output_dir=output_dir, reserved=reserved)
+
+        try:
+            assert first == output_dir / "document_signed.pdf"
+            assert second == output_dir / "document_signed (2).pdf"
+            assert first.exists() and first.stat().st_size == 0
+            assert second.exists() and second.stat().st_size == 0
+            assert source.read_bytes() == b"%PDF-1.4 original"
+            assert not (tmp_path / "document_signed.pdf").exists()
+        finally:
+            release_output_path(first)
+            release_output_path(second)
+        assert not first.exists()
+        assert not second.exists()
+        assert not reserved
+
+    def test_reserve_output_dir_rejects_file_path(self, tmp_path: Path):
+        source = tmp_path / "document.pdf"
+        source.write_bytes(b"%PDF-1.4")
+        not_dir = tmp_path / "file"
+        not_dir.write_text("x")
+
+        with pytest.raises(ValueError, match="not a directory"):
+            reserve_output_path(source, output_dir=not_dir)
+
+
 class TestCommitOutput:
     def test_commit_replaces_final_and_removes_temp(self, tmp_path: Path):
         source = tmp_path / "doc.pdf"

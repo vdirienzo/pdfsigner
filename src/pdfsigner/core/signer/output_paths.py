@@ -2,7 +2,7 @@
 output_paths.py - Collision-safe output paths and atomic commit helpers.
 
 Provides:
-- resolve_output_path: pick a unique output path without touching the filesystem
+- resolve_output_path: pick a unique output path (creating optional output_dir)
 - reserve_output_path: atomically claim a unique output path with O_CREAT|O_EXCL
 - release_output_path: remove only a placeholder owned by this process
 - commit_output: replace the final path from a sibling temporary file
@@ -70,9 +70,47 @@ def _validate_suffix(suffix: str) -> str:
         raise ValueError(str(exc)) from exc
 
 
-def _base_candidate(input_path: Path, suffix: str, index: int = 1) -> Path:
+def prepare_output_dir(output_dir: Path | str | None) -> Path | None:
+    """Validate and create the optional output directory.
+
+    ``None`` keeps the input file's directory. An existing non-directory path
+    raises ``ValueError``; a missing directory is created with its parents.
+    """
+    if output_dir is None:
+        return None
+    if isinstance(output_dir, os.PathLike):
+        raw = os.fspath(output_dir)
+    else:
+        raw = output_dir
+    if isinstance(raw, bytes):
+        raw = os.fsdecode(raw)
+    if not isinstance(raw, str):
+        raise ValueError("Output directory must be a path")
+    if not raw.strip():
+        raise ValueError("Output directory must not be empty")
+    path = Path(raw).expanduser()
+    if path.exists():
+        if not path.is_dir():
+            raise ValueError(f"Output directory is not a directory: {path}")
+        return path
+    path.mkdir(parents=True, exist_ok=True)
+    if not path.is_dir():
+        raise ValueError(f"Output directory is not a directory: {path}")
+    return path
+
+
+def _base_candidate(
+    input_path: Path,
+    suffix: str,
+    index: int = 1,
+    *,
+    output_dir: Path | None = None,
+) -> Path:
     stem = f"{input_path.stem}{suffix}" if index == 1 else f"{input_path.stem}{suffix} ({index})"
-    return input_path.with_name(f"{stem}{input_path.suffix}")
+    filename = f"{stem}{input_path.suffix}"
+    if output_dir is not None:
+        return output_dir / filename
+    return input_path.with_name(filename)
 
 
 def _reserved_contains(candidate: Path, reserved: set[str] | None) -> bool:
@@ -125,17 +163,22 @@ def resolve_output_path(
     *,
     overwrite: bool = False,
     reserved: set[str] | None = None,
+    output_dir: Path | str | None = None,
 ) -> Path:
     """
     Resolve a collision-free output path for a signed PDF.
 
-    Does not modify the filesystem. Existing files (including casefold/normcase
-    variants), symlinks and reserved keys are treated as collisions.
+    Does not create the signed output; when ``output_dir`` is provided the
+    directory is validated/created so the returned path is ready for atomic
+    reservation. Existing files (including casefold/normcase variants),
+    symlinks and reserved keys are treated as collisions. The input path is
+    never returned as the output target.
     """
     input_path = Path(input_path)
     suffix = _validate_suffix(suffix)
+    target_dir = prepare_output_dir(output_dir)
 
-    base = _base_candidate(input_path, suffix)
+    base = _base_candidate(input_path, suffix, output_dir=target_dir)
     if _paths_equal(base, input_path):
         raise ValueError("Output path must be different from input path")
     if overwrite:
@@ -143,7 +186,7 @@ def resolve_output_path(
 
     index = 1
     while True:
-        candidate = _base_candidate(input_path, suffix, index)
+        candidate = _base_candidate(input_path, suffix, index, output_dir=target_dir)
         if _paths_equal(candidate, input_path):
             raise ValueError("Output path must be different from input path")
         if not _is_taken(candidate, reserved):
@@ -157,18 +200,21 @@ def reserve_output_path(
     *,
     overwrite: bool = False,
     reserved: set[str] | None = None,
+    output_dir: Path | str | None = None,
 ) -> Path:
     """
     Atomically reserve an output path for writing.
 
     With overwrite=False, creates an empty placeholder with O_CREAT|O_EXCL and
     retries on concurrent collisions. With overwrite=True, returns the explicit
-    target without creating a placeholder.
+    target without creating a placeholder. When ``output_dir`` is provided it
+    is validated/created first and the input path is never overwritten.
     """
     input_path = Path(input_path)
     suffix = _validate_suffix(suffix)
+    target_dir = prepare_output_dir(output_dir)
 
-    base = _base_candidate(input_path, suffix)
+    base = _base_candidate(input_path, suffix, output_dir=target_dir)
     if _paths_equal(base, input_path):
         raise ValueError("Output path must be different from input path")
 
@@ -187,7 +233,7 @@ def reserve_output_path(
         flags |= os.O_NOFOLLOW
 
     while True:
-        candidate = _base_candidate(input_path, suffix, index)
+        candidate = _base_candidate(input_path, suffix, index, output_dir=target_dir)
         if _paths_equal(candidate, input_path):
             raise ValueError("Output path must be different from input path")
 

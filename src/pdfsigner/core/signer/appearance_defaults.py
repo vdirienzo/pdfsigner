@@ -9,6 +9,7 @@ settings in stamp/render helpers.
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -17,10 +18,21 @@ from loguru import logger
 from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
 
 if TYPE_CHECKING:
+    from pdfsigner.core.pdf_analyzer.page_geometry import CustomPosition
     from pdfsigner.core.signer.pdf_signer import SignatureAppearance
 
 # Combo-box pseudo value representing a visible text stamp without a template.
 TEXT_STAMP_VALUE = "__text__"
+
+# Named positions accepted by CLI/API (custom positions are GUI-only).
+SUPPORTED_POSITIONS: tuple[str, ...] = (
+    PositionPreference.AUTO.value,
+    PositionPreference.BOTTOM_RIGHT.value,
+    PositionPreference.BOTTOM_LEFT.value,
+    PositionPreference.BOTTOM_CENTER.value,
+    PositionPreference.TOP_RIGHT.value,
+    PositionPreference.TOP_LEFT.value,
+)
 
 _DEFAULT_WIDTH_MM = 50.0
 _DEFAULT_HEIGHT_MM = 20.0
@@ -102,6 +114,114 @@ def _coerce_page(value: Any) -> int | str:
     return "last"
 
 
+def coerce_named_preference(position: Any) -> PositionPreference:
+    """Return a named (non-custom) preference, resetting invalid values to auto."""
+    return _coerce_position(position)
+
+
+def validate_template_name(template_name: str | None) -> str:
+    """Return a normalized template name or raise when it does not exist.
+
+    Empty values and the GUI text-stamp pseudo value are valid and resolve to
+    an empty template name. Missing, unreadable or invalid templates raise
+    ``ValueError`` so callers can reject explicit invalid selections before
+    starting a signing job.
+    """
+    normalized = _normalize_template_name(template_name)
+    if not normalized:
+        return ""
+    try:
+        from pdfsigner.core.signature import load_template
+
+        template = load_template(normalized)
+    except Exception as exc:
+        raise ValueError(f"Invalid signature template: {normalized}") from exc
+    if template is None:
+        raise ValueError(f"Signature template not found: {normalized}")
+    return normalized
+
+
+def build_signature_appearance(
+    default_appearance: SignatureAppearance,
+    template_id: str,
+    page: str,
+    position_id: str,
+    custom_position: CustomPosition | None,
+    width_mm: float,
+    height_mm: float,
+    visible: bool | None = None,
+) -> SignatureAppearance:
+    """Build an appearance from template/page/position selections.
+
+    Shared by the GUI options dialog and available to CLI/API callers. It
+    preserves unrelated fields from ``default_appearance`` (show date/name,
+    metadata flags, etc.). ``TEXT_STAMP_VALUE`` builds a visible text stamp
+    without a template; an empty template with visibility omitted keeps the
+    legacy invisible behavior.
+    """
+    normalized_template = "" if template_id in ("", TEXT_STAMP_VALUE) else str(template_id)
+    if visible is None:
+        visible = bool(template_id)
+
+    if not visible:
+        return replace(
+            default_appearance,
+            visible=False,
+            template="",
+            page="last",
+            width_mm=default_appearance.width_mm,
+            height_mm=default_appearance.height_mm,
+            position_preference=coerce_named_preference(position_id),
+            custom_position=None,
+        )
+
+    if position_id == PositionPreference.CUSTOM.value:
+        if custom_position is None:
+            raise ValueError("CUSTOM position preference requires custom_position")
+        preference = PositionPreference.CUSTOM
+        resolved_custom = custom_position
+    else:
+        preference = coerce_named_preference(position_id)
+        resolved_custom = None
+
+    if normalized_template:
+        properties = get_template_properties(normalized_template)
+        if properties is not None:
+            template_width, template_height, template_has_qr = properties
+            resolved_width = _positive_float_or(width_mm, template_width)
+            resolved_height = _positive_float_or(height_mm, template_height)
+            resolved_qr = True if template_has_qr else bool(default_appearance.qr_enabled)
+            resolved_image = None
+        else:
+            resolved_width = float(width_mm)
+            resolved_height = float(height_mm)
+            resolved_qr = bool(default_appearance.qr_enabled)
+            resolved_image = default_appearance.image_path
+        return replace(
+            default_appearance,
+            visible=True,
+            template=normalized_template,
+            page=page or "last",
+            width_mm=resolved_width,
+            height_mm=resolved_height,
+            image_path=resolved_image,
+            qr_enabled=resolved_qr,
+            position_preference=preference,
+            custom_position=resolved_custom,
+        )
+
+    return replace(
+        default_appearance,
+        visible=True,
+        template="",
+        page=page or "last",
+        width_mm=float(width_mm),
+        height_mm=float(height_mm),
+        position_preference=preference,
+        custom_position=resolved_custom,
+    )
+
+
 def get_template_properties(
     template_name: str,
     *,
@@ -160,9 +280,7 @@ def appearance_from_settings(
     """
     from pdfsigner.core.signer.pdf_signer import SignatureAppearance
 
-    raw_template = (
-        template if template is not None else getattr(settings, "signature_template", "")
-    )
+    raw_template = template if template is not None else getattr(settings, "signature_template", "")
     template_name = _normalize_template_name(raw_template)
 
     explicit_width = _optional_positive_float(width_mm)
@@ -200,37 +318,23 @@ def appearance_from_settings(
     template_props = get_template_properties(template_name) if template_name else None
     if template_props is not None:
         template_width, template_height, template_has_qr = template_props
-        resolved_width = (
-            explicit_width if explicit_width is not None else template_width
-        )
-        resolved_height = (
-            explicit_height if explicit_height is not None else template_height
-        )
+        resolved_width = explicit_width if explicit_width is not None else template_width
+        resolved_height = explicit_height if explicit_height is not None else template_height
         resolved_qr = (
-            True
-            if template_has_qr
-            else (qr_override if qr_override is not None else settings_qr)
+            True if template_has_qr else (qr_override if qr_override is not None else settings_qr)
         )
         # A selected template owns its image/layout; raw image settings only
         # apply to template-less text stamps (an explicit image_path override is
         # likewise ignored while a template is active).
         resolved_image = None
     else:
-        resolved_width = (
-            explicit_width if explicit_width is not None else settings_width
-        )
-        resolved_height = (
-            explicit_height if explicit_height is not None else settings_height
-        )
+        resolved_width = explicit_width if explicit_width is not None else settings_width
+        resolved_height = explicit_height if explicit_height is not None else settings_height
         resolved_qr = qr_override if qr_override is not None else settings_qr
-        resolved_image = (
-            explicit_image if image_override_provided else settings_image
-        )
+        resolved_image = explicit_image if image_override_provided else settings_image
 
     raw_qr_position = getattr(settings, "qr_position", "left")
-    resolved_qr_position = (
-        raw_qr_position if raw_qr_position in ("left", "right") else "left"
-    )
+    resolved_qr_position = raw_qr_position if raw_qr_position in ("left", "right") else "left"
 
     raw_position = (
         position if position is not None else getattr(settings, "signature_position", None)
