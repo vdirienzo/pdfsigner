@@ -4,6 +4,7 @@ test_cli.py - Tests for CLI commands
 Author: Homero Thompson del Lago del Terror
 """
 
+import io
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -153,6 +154,141 @@ class TestValidateCommand:
 
         # argparse exits with code 2 for missing required args
         assert exc_info.value.code == 2
+
+
+class TestValidateCommandPasswords:
+    @staticmethod
+    def _args(files: list[Path], *, password_stdin: bool = False) -> SimpleNamespace:
+        return SimpleNamespace(
+            files=files,
+            recursive=False,
+            verbose=False,
+            password_stdin=password_stdin,
+        )
+
+    def test_validate_help_offers_password_stdin_without_password_flag(self, capsys):
+        with patch.object(sys, "argv", ["pdfsigner", "validate", "--help"]):
+            with pytest.raises(SystemExit):
+                main()
+        output = capsys.readouterr().out
+        assert "--password-stdin" in output
+        assert "--password " not in output
+        assert "--password=" not in output
+
+    def test_validate_non_tty_reports_password_error_and_continues(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from pdfsigner.cli.validate import cmd_validate
+
+        plain = _make_pdf(tmp_path / "plain.pdf")
+        locked = _make_encrypted_pdf(tmp_path / "locked.pdf")
+        monkeypatch.setattr("pdfsigner.cli.utils.stdin_is_interactive", lambda: False)
+
+        def fail_prompt(prompt):
+            raise AssertionError("getpass must not run in non-TTY mode")
+
+        monkeypatch.setattr("pdfsigner.cli.utils.getpass.getpass", fail_prompt)
+
+        code = cmd_validate(self._args([plain, locked]))
+
+        output = capsys.readouterr().out
+        assert code == 1
+        assert "plain.pdf" in output
+        assert "No signatures" in output
+        assert "locked.pdf" in output
+        assert "password" in output.lower()
+
+    def test_validate_retries_interactively_until_password_works(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from pdfsigner.cli.validate import cmd_validate
+
+        locked = _make_encrypted_pdf(tmp_path / "locked.pdf")
+        responses = iter(["wrong-password", "pdf-secret"])
+        prompts: list[str] = []
+
+        def fake_getpass(prompt):
+            prompts.append(prompt)
+            return next(responses)
+
+        monkeypatch.setattr("pdfsigner.cli.utils.stdin_is_interactive", lambda: True)
+        monkeypatch.setattr("pdfsigner.cli.utils.getpass.getpass", fake_getpass)
+
+        code = cmd_validate(self._args([locked]))
+
+        output = capsys.readouterr().out
+        assert code == 0
+        assert len(prompts) == 2
+        assert "Incorrect PDF password for locked.pdf." in output
+        assert "No signatures" in output
+        assert "wrong-password" not in output
+        assert "pdf-secret" not in output
+
+    def test_validate_password_stdin_reads_password_without_prompt(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from pdfsigner.cli.validate import cmd_validate
+
+        locked = _make_encrypted_pdf(tmp_path / "locked.pdf")
+        monkeypatch.setattr(sys, "stdin", io.StringIO("pdf-secret\n"))
+
+        def fail_prompt(prompt):
+            raise AssertionError("getpass must not run with --password-stdin")
+
+        monkeypatch.setattr("pdfsigner.cli.utils.getpass.getpass", fail_prompt)
+
+        code = cmd_validate(self._args([locked], password_stdin=True))
+
+        output = capsys.readouterr().out
+        assert code == 0
+        assert "No signatures" in output
+        assert "pdf-secret" not in output
+
+    def test_validate_password_stdin_wrong_password_reports_error(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from pdfsigner.cli.validate import cmd_validate
+
+        locked = _make_encrypted_pdf(tmp_path / "locked.pdf")
+        monkeypatch.setattr(sys, "stdin", io.StringIO("wrong-secret\n"))
+
+        code = cmd_validate(self._args([locked], password_stdin=True))
+
+        output = capsys.readouterr().out
+        assert code == 1
+        assert "password" in output.lower()
+        assert "incorrect" in output.lower()
+        assert "wrong-secret" not in output
+
+    def test_validate_password_stdin_blank_is_treated_as_missing(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from pdfsigner.cli.validate import cmd_validate
+
+        locked = _make_encrypted_pdf(tmp_path / "locked.pdf")
+        monkeypatch.setattr(sys, "stdin", io.StringIO("\n"))
+
+        code = cmd_validate(self._args([locked], password_stdin=True))
+
+        output = capsys.readouterr().out
+        assert code == 1
+        assert "password" in output.lower()
+
+    def test_validate_plain_pdf_does_not_prompt(self, tmp_path, monkeypatch, capsys):
+        from pdfsigner.cli.validate import cmd_validate
+
+        plain = _make_pdf(tmp_path / "plain.pdf")
+        monkeypatch.setattr("pdfsigner.cli.utils.stdin_is_interactive", lambda: True)
+
+        def fail_prompt(prompt):
+            raise AssertionError("plain PDFs must not prompt")
+
+        monkeypatch.setattr("pdfsigner.cli.utils.getpass.getpass", fail_prompt)
+
+        code = cmd_validate(self._args([plain]))
+
+        assert code == 0
+        assert "No signatures" in capsys.readouterr().out
 
 
 class TestListCertsCommand:

@@ -329,7 +329,7 @@ def test_encrypted_pdf_without_password_skips_verification(tmp_path: Path) -> No
     assert result.checked is False
     assert result.valid is False
     assert result.trusted is False
-    assert result.error == "encrypted_requires_password"
+    assert result.error == "password_required"
     assert result.status == SignatureStatus.UNKNOWN
     assert result.pades_level == PAdESLevel.UNKNOWN
     assert any(
@@ -337,16 +337,16 @@ def test_encrypted_pdf_without_password_skips_verification(tmp_path: Path) -> No
     )
 
 
-def test_encrypted_pdf_with_password_does_not_raise_without_validator_support(
+def test_encrypted_pdf_with_password_is_checked_after_validator_support(
     tmp_path: Path,
 ) -> None:
     encrypted = _make_encrypted_pdf(tmp_path / "encrypted.pdf")
 
     result = verify_signed_output(encrypted, password=TEST_PDF_PASSWORD)
 
-    assert result.checked is False
+    assert result.checked is True
     assert result.valid is False
-    assert result.error == "encrypted_requires_password"
+    assert result.error == "no_signatures"
 
 
 def test_password_is_forwarded_when_validator_supports_it(

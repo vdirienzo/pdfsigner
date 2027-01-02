@@ -12,6 +12,7 @@ from pyhanko.pdf_utils.reader import PdfFileReader
 from pyhanko.sign import PdfTimeStamper
 from pyhanko.sign.timestamps import HTTPTimeStamper
 
+from pdfsigner.core.pdf_security import authenticate_reader
 from pdfsigner.exceptions import TSAConnectionError
 
 
@@ -161,12 +162,22 @@ class ArchiveTimestampManager:
     def get_archive_timestamps(
         self,
         pdf_path: Path,
+        password: str | None = None,
     ) -> list[ArchiveTimestampInfo]:
         """
         Get list of archive timestamps in a PDF.
 
+        Args:
+            pdf_path: Path to PDF
+            password: Optional user or owner password for encrypted PDFs.
+                Passwords are never logged or stored.
+
         Returns:
             List of ArchiveTimestampInfo for each archive TS found
+
+        Raises:
+            PDFPasswordRequiredError: Encrypted PDF requires a different password
+            PDFProtectedError: Unsupported encryption handler
         """
         if not pdf_path.exists():
             raise FileNotFoundError(f"PDF not found: {pdf_path}")
@@ -175,12 +186,44 @@ class ArchiveTimestampManager:
 
         with open(pdf_path, "rb") as f:
             reader = PdfFileReader(f, strict=False)
+            try:
+                encrypted = reader.encrypted
+            except Exception:
+                encrypted = True
+            if encrypted is True:
+                authenticate_reader(reader, password)
 
             # Check for DSS dictionary (indicates LTV)
             dss_dict = reader.root.get("/DSS")
             has_dss = dss_dict is not None
 
-            # Iterate through signature fields to find document timestamps
+            # Real pyHanko readers (including authenticated encrypted PDFs)
+            # expose document timestamps with their decrypted CMS contents.
+            try:
+                embedded_timestamps = list(reader.embedded_timestamp_signatures)
+            except Exception:
+                embedded_timestamps = []
+            if embedded_timestamps:
+                for ts_sig in embedded_timestamps:
+                    try:
+                        content = getattr(ts_sig, "pkcs7_content", None)
+                        if not content:
+                            continue
+                        ts_info = self._parse_timestamp_token(bytes(content))
+                        timestamps.append(
+                            ArchiveTimestampInfo(
+                                timestamp=ts_info.timestamp,
+                                tsa_url=ts_info.tsa_url,
+                                hash_algorithm=ts_info.hash_algorithm,
+                                covers_dss=has_dss,
+                            )
+                        )
+                    except Exception as e:
+                        logger.warning(f"Failed to parse timestamp: {e}")
+                return timestamps
+
+            # Fallback for mocked/legacy readers: iterate through signature
+            # fields to find document timestamps.
             if "/AcroForm" not in reader.root:
                 return timestamps
 
@@ -232,6 +275,7 @@ class ArchiveTimestampManager:
         self,
         pdf_path: Path,
         algorithm_threshold_years: int = 10,
+        password: str | None = None,
     ) -> bool:
         """
         Check if PDF needs a new archive timestamp.
@@ -253,7 +297,10 @@ class ArchiveTimestampManager:
 
         try:
             # Get existing archive timestamps
-            timestamps = self.get_archive_timestamps(pdf_path)
+            if password is None:
+                timestamps = self.get_archive_timestamps(pdf_path)
+            else:
+                timestamps = self.get_archive_timestamps(pdf_path, password=password)
 
             # If no archive timestamps exist, one is needed
             if not timestamps:
@@ -319,7 +366,12 @@ class ArchiveTimestampManager:
 
             # The TSTInfo is inside the encapsulated content
             encap_content = signed_data["encap_content_info"]
-            tst_info = tsp.TSTInfo.load(encap_content["content"].native)
+            content = encap_content["content"]
+            parsed = getattr(content, "parsed", None)
+            if isinstance(parsed, tsp.TSTInfo):
+                tst_info = parsed
+            else:
+                tst_info = tsp.TSTInfo.load(content.contents)
 
             # Extract generation time
             gen_time: datetime = tst_info["gen_time"].native
@@ -354,7 +406,7 @@ class ArchiveTimestampManager:
             )
 
         except Exception as e:
-            logger.warning("Failed to parse timestamp token: %s", e)
+            logger.warning(f"Failed to parse timestamp token: {e}")
             return ArchiveTimestampInfo(
                 timestamp=datetime.now(UTC),
                 hash_algorithm="unknown",

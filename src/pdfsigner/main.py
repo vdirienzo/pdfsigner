@@ -104,6 +104,11 @@ def main() -> int:
     validate_parser.add_argument(
         "-r", "--recursive", action="store_true", help="Search in subfolders"
     )
+    validate_parser.add_argument(
+        "--password-stdin",
+        action="store_true",
+        help="Read the PDF password from standard input (one line) instead of prompting",
+    )
 
     # Command: list-certs
     subparsers.add_parser("list-certs", help="List certificates from token")

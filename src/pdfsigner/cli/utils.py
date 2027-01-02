@@ -7,6 +7,7 @@ Shared functions between CLI commands.
 """
 
 import getpass
+import sys
 from pathlib import Path
 
 from loguru import logger
@@ -18,6 +19,57 @@ from pdfsigner.i18n import _
 def get_pin_from_user() -> str:
     """Request PIN from console."""
     return getpass.getpass("Enter token PIN: ")
+
+
+def stdin_is_interactive() -> bool:
+    """Return whether stdin is attached to an interactive terminal."""
+    isatty = getattr(sys.stdin, "isatty", None)
+    if not callable(isatty):
+        return False
+    try:
+        return bool(isatty())
+    except (OSError, ValueError):
+        return False
+
+
+def read_password_from_stdin() -> str | None:
+    """Read one PDF password line from stdin for ``--password-stdin``.
+
+    The trailing line ending is removed. A blank line or closed stdin is
+    treated as no password. Values are never logged.
+    """
+    try:
+        line = sys.stdin.readline()
+    except (OSError, ValueError):
+        return None
+    if not line:
+        return None
+    password = line.rstrip("\r\n")
+    return password or None
+
+
+def prompt_validation_password(
+    path: Path,
+    *,
+    error_code: str | None = None,
+) -> str | None:
+    """Ask interactively for a PDF validation password.
+
+    Never prompts in non-TTY mode and never prints or logs the password.
+    Returns ``None`` when stdin is not interactive, input is empty or the
+    prompt is cancelled.
+    """
+    if not stdin_is_interactive():
+        return None
+    if error_code == "password_incorrect":
+        print(_("Incorrect PDF password for {}.").format(path.name))
+    prompt = _("Enter the password for {} to validate its signatures:").format(path.name)
+    try:
+        entered = getpass.getpass(f"{prompt} ")
+    except (KeyboardInterrupt, EOFError):
+        print()
+        return None
+    return entered or None
 
 
 def collect_pdf_passwords(

@@ -203,6 +203,9 @@ class ValidationDialog(QDialog):
         self.empty_icon: IconLabel | None = None
         self.unsigned_icon: IconLabel | None = None
         self.error_icon: IconLabel | None = None
+        self.encrypted_label: QLabel | None = None
+        self.encrypted_title: QLabel | None = None
+        self.encryption_badge: QLabel | None = None
         self.file_label: QLabel | None = None
         self.scroll_area: QScrollArea | None = None
         self.cards_container: QWidget | None = None
@@ -233,7 +236,13 @@ class ValidationDialog(QDialog):
         if result is None:
             self._show_empty(self._content_layout)
         elif result.error:
-            self._show_error(self._content_layout, result)
+            if getattr(result, "error_code", None) in (
+                "password_required",
+                "password_incorrect",
+            ):
+                self._show_encrypted(self._content_layout, result)
+            else:
+                self._show_error(self._content_layout, result)
         elif not result.is_signed:
             self._show_not_signed(self._content_layout, result)
         else:
@@ -352,6 +361,54 @@ class ValidationDialog(QDialog):
         content.addWidget(card)
         content.addStretch(1)
 
+    def _show_encrypted(
+        self,
+        content: QVBoxLayout,
+        result: ValidationResult,
+    ) -> None:
+        self.state = "encrypted"
+        content.addStretch(1)
+
+        card, card_layout = self._make_state_card()
+        card.setProperty("status", "warning")
+        repolish(card)
+
+        icon = IconLabel(
+            "lock",
+            "warning",
+            24,
+            card,
+            accessible_name=_("Encrypted PDF"),
+        )
+        icon.setObjectName("validationSummaryIcon")
+        icon.setFixedSize(48, 48)
+        self.error_icon = icon
+        card_layout.addWidget(icon, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        title = QLabel(_("Encrypted PDF"), card)
+        title.setObjectName("sectionTitle")
+        title.setWordWrap(True)
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.encrypted_title = title
+        card_layout.addWidget(title)
+
+        if getattr(result, "error_code", None) == "password_incorrect":
+            message = _("This PDF is encrypted, but the password is incorrect.")
+        else:
+            message = _("This PDF is encrypted. A password is required to validate its signatures.")
+        label = QLabel(message, card)
+        label.setObjectName("errorText")
+        label.setWordWrap(True)
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.encrypted_label = label
+        self.error_label = label
+        self.error_message_label = label
+        card_layout.addWidget(label)
+
+        content.addWidget(card)
+        content.addStretch(1)
+
     def _show_not_signed(
         self,
         content: QVBoxLayout,
@@ -389,6 +446,14 @@ class ValidationDialog(QDialog):
         hint.setWordWrap(True)
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         card_layout.addWidget(hint)
+
+        if result is not None and result.encrypted:
+            badge = QLabel(_("Encrypted PDF"), card)
+            badge.setObjectName("modeBadge")
+            badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.encrypted_label = badge
+            self.encryption_badge = badge
+            card_layout.addWidget(badge, 0, Qt.AlignmentFlag.AlignHCenter)
 
         content.addWidget(card)
 
@@ -516,7 +581,12 @@ class ValidationDialog(QDialog):
         self.cards_container = container
         content.addWidget(scroll, 1)
 
-        file_label = QLabel(_("File: {}").format(result.file_path.name), self)
+        file_text = (
+            _("File: {} (encrypted)").format(result.file_path.name)
+            if result.encrypted
+            else _("File: {}").format(result.file_path.name)
+        )
+        file_label = QLabel(file_text, self)
         file_label.setObjectName("muted")
         file_label.setWordWrap(True)
         file_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)

@@ -919,3 +919,30 @@ msgstr "Signature"
 
 msgid "Verification skipped: dry-run mode"
 msgstr "Vérification ignorée : mode simulation"
+
+msgid "Enter the password for {} to validate its signatures:"
+msgstr "Entrez le mot de passe pour {} afin de valider ses signatures :"
+
+msgid "Encrypted PDF — password required"
+msgstr "PDF chiffré — mot de passe requis"
+
+msgid "Encrypted PDF — incorrect password"
+msgstr "PDF chiffré — mot de passe incorrect"
+
+msgid "Unsupported encryption"
+msgstr "Chiffrement non pris en charge"
+
+msgid "Validation complete: {} file(s) need a password"
+msgstr "Validation terminée : {} fichier(s) nécessitent un mot de passe"
+
+msgid "Encrypted PDF"
+msgstr "PDF chiffré"
+
+msgid "This PDF is encrypted, but the password is incorrect."
+msgstr "Ce PDF est chiffré, mais le mot de passe est incorrect."
+
+msgid "This PDF is encrypted. A password is required to validate its signatures."
+msgstr "Ce PDF est chiffré. Un mot de passe est requis pour valider ses signatures."
+
+msgid "File: {} (encrypted)"
+msgstr "Fichier : {} (chiffré)"

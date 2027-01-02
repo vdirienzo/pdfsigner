@@ -1721,7 +1721,7 @@ class TestMainWindowValidation:
         started = threading.Event()
         release = threading.Event()
 
-        def fake_validate(files, *, result_callback):
+        def fake_validate(files, *, passwords=None, result_callback):
             from pdfsigner.core.validator.pdf_validator import (
                 ValidationResult,
             )
@@ -1921,6 +1921,167 @@ class TestMainWindowValidation:
         monkeypatch.setattr("pdfsigner.gui.main_window.ValidationDialog", FakeValidationDialog)
         window._on_file_info_requested(pdf)
         assert created == [result]
+
+    def test_auto_scan_encrypted_shows_warning_without_prompt(
+        self, make_window, gui_env, tmp_path, monkeypatch
+    ):
+        _settings, _store, qapp = gui_env
+        pdf = _make_encrypted_pdf(tmp_path / "auto-locked.pdf")
+        prompts: list[str] = []
+
+        def fail_prompt(parent, *, title, message, placeholder="", error=None):
+            prompts.append(title)
+            raise AssertionError("auto scan must not prompt for passwords")
+
+        monkeypatch.setattr(PasswordDialog, "ask_password", staticmethod(fail_prompt))
+        window = make_window()
+        window.add_files([str(pdf)])
+        assert _wait_until(
+            qapp,
+            lambda: not window._scan_running and window.file_list.get_status(pdf) == "warning",
+            timeout=8.0,
+        )
+
+        assert prompts == []
+        assert window.file_list.get_status(pdf) == "warning"
+        message = window.file_list.get_message(pdf).lower()
+        assert "encrypted" in message
+        assert "password" in message
+
+    def test_user_validation_prompts_and_caches_password_for_encrypted_pdf(
+        self, make_window, gui_env, tmp_path, monkeypatch
+    ):
+        _settings, _store, qapp = gui_env
+        pdf = _make_encrypted_pdf(tmp_path / "user-locked.pdf")
+        calls: list[tuple[str, str]] = []
+
+        def fake_ask(parent, *, title, message, placeholder="", error=None):
+            calls.append((title, message))
+            return "pdf-secret"
+
+        monkeypatch.setattr(PasswordDialog, "ask_password", staticmethod(fake_ask))
+        window = make_window()
+        window.add_files([str(pdf)])
+        assert _wait_until(
+            qapp,
+            lambda: not window._scan_running and window.file_list.get_status(pdf) == "warning",
+            timeout=8.0,
+        )
+        assert calls == []
+
+        window.validate_files()
+        assert _wait_until(
+            qapp,
+            lambda: not window._validation_active
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=8.0,
+        )
+
+        assert len(calls) == 1
+        title, message = calls[0]
+        assert title == "PDF Password Required"
+        assert "validate" in message.lower()
+        assert "owner" not in message.lower()
+        assert window._pdf_passwords[pdf.resolve()] == "pdf-secret"
+        assert window.file_list.get_status(pdf) == "pending"
+        assert not window._validation_active
+        assert "pdf-secret" not in repr(window._pdf_passwords)
+
+        window.validate_files()
+        assert _wait_until(
+            qapp,
+            lambda: not window._validation_active
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=8.0,
+        )
+        assert len(calls) == 1
+        assert window._pdf_passwords[pdf.resolve()] == "pdf-secret"
+
+        window.clear_files()
+        assert window._pdf_passwords == {}
+
+    def test_user_validation_retries_after_incorrect_password(
+        self, make_window, gui_env, tmp_path, monkeypatch
+    ):
+        _settings, _store, qapp = gui_env
+        pdf = _make_encrypted_pdf(tmp_path / "retry-locked.pdf")
+        responses = iter(["wrong-password", "pdf-secret"])
+        calls: list[tuple[str, str, str | None]] = []
+
+        def fake_ask(parent, *, title, message, placeholder="", error=None):
+            calls.append((title, message, error))
+            return next(responses)
+
+        monkeypatch.setattr(PasswordDialog, "ask_password", staticmethod(fake_ask))
+        window = make_window()
+        window.add_files([str(pdf)])
+        assert _wait_until(
+            qapp,
+            lambda: not window._scan_running and window.file_list.get_status(pdf) == "warning",
+            timeout=8.0,
+        )
+
+        window.validate_files()
+        assert _wait_until(
+            qapp,
+            lambda: len(calls) == 2
+            and not window._validation_active
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=8.0,
+        )
+
+        assert len(calls) == 2
+        assert calls[1][2] == "Incorrect password. Try again."
+        for title, message, error in calls:
+            assert "owner" not in title.lower()
+            assert "owner" not in message.lower()
+            assert "owner" not in (error or "").lower()
+        assert window._pdf_passwords[pdf.resolve()] == "pdf-secret"
+        assert window.file_list.get_status(pdf) == "pending"
+
+    def test_file_details_encrypted_prompts_and_shows_result(
+        self, make_window, gui_env, tmp_path, monkeypatch
+    ):
+        _settings, _store, qapp = gui_env
+        pdf = _make_encrypted_pdf(tmp_path / "details-locked.pdf")
+        prompt_calls: list[str] = []
+
+        def fake_ask(parent, *, title, message, placeholder="", error=None):
+            prompt_calls.append(message)
+            return "pdf-secret"
+
+        created: list[ValidationResult] = []
+
+        class FakeValidationDialog:
+            def __init__(self, parent=None, result=None):
+                created.append(result)
+
+            def exec(self):
+                return QDialog.DialogCode.Accepted
+
+        monkeypatch.setattr(PasswordDialog, "ask_password", staticmethod(fake_ask))
+        monkeypatch.setattr("pdfsigner.gui.main_window.ValidationDialog", FakeValidationDialog)
+        window = make_window()
+        window.add_files([str(pdf)])
+        assert _wait_until(
+            qapp,
+            lambda: not window._scan_running and window.file_list.get_status(pdf) == "warning",
+            timeout=8.0,
+        )
+
+        window._on_file_info_requested(pdf)
+        assert _wait_until(
+            qapp,
+            lambda: bool(created) and not any(t.isRunning() for t in list(window._threads)),
+            timeout=8.0,
+        )
+
+        assert len(prompt_calls) == 1
+        assert "validate" in prompt_calls[0].lower()
+        assert "owner" not in prompt_calls[0].lower()
+        assert created[0].encrypted is True
+        assert created[0].error is None
+        assert window._pdf_passwords[pdf.resolve()] == "pdf-secret"
 
 
 class TestMainWindowSettings:

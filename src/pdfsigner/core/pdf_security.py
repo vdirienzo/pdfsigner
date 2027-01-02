@@ -253,13 +253,16 @@ def probe_pdf_access(
     password: str | None = None,
     *,
     create_new_field: bool = True,
+    read_only: bool = False,
 ) -> PdfAccessInfo:
     """Inspect a PDF's encryption, authentication and signing permission state.
 
     The probe is read-only and never modifies the document. ``password=None``
     automatically tries the empty password so encrypted files with an empty
-    user password are usable without prompting. Passwords are never logged or
-    stored in the returned object.
+    user password are usable without prompting. When ``read_only`` is true,
+    signing permissions are not required: any authenticated user or owner
+    password is accepted and ``owner_required`` is never reported. Passwords
+    are never logged or stored in the returned object.
     """
     path = Path(pdf_path)
     try:
@@ -317,18 +320,19 @@ def probe_pdf_access(
             if auth_result is not None:
                 auth_status = getattr(auth_result.status, "name", str(auth_result.status))
 
-            try:
-                check_signing_permissions(auth_result, create_new_field=create_new_field)
-            except PDFPermissionError as exc:
-                return PdfAccessInfo(
-                    path=path,
-                    encrypted=True,
-                    state="owner_required",
-                    auth_status=auth_status,
-                    detail=str(exc),
-                    can_fill_existing_field=can_fill,
-                    can_create_new_field=can_create,
-                )
+            if not read_only:
+                try:
+                    check_signing_permissions(auth_result, create_new_field=create_new_field)
+                except PDFPermissionError as exc:
+                    return PdfAccessInfo(
+                        path=path,
+                        encrypted=True,
+                        state="owner_required",
+                        auth_status=auth_status,
+                        detail=str(exc),
+                        can_fill_existing_field=can_fill,
+                        can_create_new_field=can_create,
+                    )
 
             return PdfAccessInfo(
                 path=path,
