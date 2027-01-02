@@ -692,6 +692,7 @@ class PDFSigner:
         committed = False
         auto_output = not explicit_output
         warnings: list[str] = []
+        applied_visual_stamps = 0
         if not tsa_configured:
             _append_warning(
                 warnings,
@@ -795,20 +796,6 @@ class PDFSigner:
                     password=password,
                 )
 
-                visual_stamps = getattr(field_result, "visual_stamps", None)
-                if (
-                    appearance.visible
-                    and isinstance(visual_stamps, (list, tuple))
-                    and visual_stamps
-                ):
-                    _append_warning(
-                        warnings,
-                        _(
-                            "One digital signature is applied; stamps on other pages "
-                            "are visual-only copies."
-                        ),
-                    )
-
                 # Phase 3: Execute signing into the sibling temp file. Visual
                 # stamps on additional pages are applied incrementally on the
                 # same pyHanko writer inside execute_signing; no rewritten PDF.
@@ -833,6 +820,7 @@ class PDFSigner:
                 except Exception as exc:
                     self._record_signature_timestamp_failure(exc, timestamp_monitor, warnings)
                     raise
+                applied_visual_stamps = int(getattr(signed_field, "visual_stamp_count", 0) or 0)
                 if isinstance(signed_field, str) and signed_field:
                     resolved_field_name = signed_field
                 else:
@@ -917,6 +905,15 @@ class PDFSigner:
             commit_output(temp_output, target_path)
             committed = True
             temp_output = None
+
+            if applied_visual_stamps > 0:
+                _append_warning(
+                    warnings,
+                    _(
+                        "One digital signature is applied; stamps on other pages "
+                        "are visual-only copies."
+                    ),
+                )
 
             logger.info(f"PDF signed successfully: {target_path.name}")
 

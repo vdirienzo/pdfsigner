@@ -148,6 +148,19 @@ def _normalize_seed_spec_digests(sv_spec):
     return replace(sv_spec, digest_methods=normalized)
 
 
+class SigningExecutionResult(str):
+    """Resolved signed field name carrying incremental visual-stamp count."""
+
+    field_name: str
+    visual_stamp_count: int
+
+    def __new__(cls, field_name: str, visual_stamp_count: int = 0):
+        instance = super().__new__(cls, field_name)
+        instance.field_name = field_name
+        instance.visual_stamp_count = int(visual_stamp_count)
+        return instance
+
+
 class _ExistingFieldPdfSigner(signers.PdfSigner):
     """PdfSigner that canonicalizes seed digest names before enforcement.
 
@@ -654,12 +667,13 @@ def execute_signing(
         visual_stamps = (
             list(raw_visual_stamps) if isinstance(raw_visual_stamps, (list, tuple)) else []
         )
+        applied_visual_stamps = 0
         if visual_stamps and getattr(appearance, "visible", False):
             excluded_pages: set[int] = set()
             field_page = getattr(field_spec, "on_page", None)
             if isinstance(field_page, int) and not isinstance(field_page, bool):
                 excluded_pages.add(field_page)
-            _apply_incremental_visual_stamps(
+            applied_visual_stamps = _apply_incremental_visual_stamps(
                 writer,
                 reader,
                 visual_stamps,
@@ -698,7 +712,7 @@ def execute_signing(
 
         with open(output_path, "wb") as out:
             pdf_signer.sign_pdf(writer, output=out)
-        return sig_field_name
+        return SigningExecutionResult(sig_field_name, applied_visual_stamps)
 
 
 def _certificate_der(cert_ref) -> bytes:

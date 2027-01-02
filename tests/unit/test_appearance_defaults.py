@@ -530,6 +530,53 @@ def test_render_stamp_image_raw_qr_content_and_cleans_stamp_temp_file(tmp_path: 
     assert raw_stamp_paths and not raw_stamp_paths[0].exists()
 
 
+def test_render_stamp_image_preserves_pyhanko_text_style_and_transparency(
+    tmp_path: Path, monkeypatch
+):
+    from pyhanko.pdf_utils.text import TextBoxStyle
+    from pyhanko.stamp import TextStampStyle
+
+    from pdfsigner.core.signer import stamp_builder
+
+    style = TextStampStyle(
+        stamp_text="Signed by: %(signer)s\nWrapped line",
+        border_width=0,
+        text_box_style=TextBoxStyle(
+            font_size=8,
+            leading=10,
+            text_color=(0.75, 0.1, 0.1),
+        ),
+    )
+    monkeypatch.setattr(stamp_builder, "build_stamp_style", lambda *args, **kwargs: style)
+    appearance = SignatureAppearance(
+        visible=True,
+        template="",
+        width_mm=60,
+        height_mm=20,
+        show_name=False,
+        show_date=False,
+    )
+
+    image = stamp_builder.render_stamp_image(
+        appearance,
+        input_path=_create_two_page_pdf(tmp_path / "style_pages.pdf"),
+        signer_name="A Very Long Signer Name That Must Keep Style",
+        organization="Test Org",
+    )
+
+    assert image is not None
+    assert image.mode == "RGBA"
+    assert image.getpixel((0, 0))[3] == 0
+    pixels = list(image.getdata())
+    assert any(
+        alpha > 0 and red > green + 20 and red > blue + 20 for red, green, blue, alpha in pixels
+    )
+    assert not any(
+        red > 245 and green > 245 and blue > 245 and alpha > 10
+        for red, green, blue, alpha in pixels
+    )
+
+
 def test_legacy_pymupdf_rewrite_stubs_raise_and_leave_input_untouched(tmp_path: Path):
     import fitz
     from PIL import Image

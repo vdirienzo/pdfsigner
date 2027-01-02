@@ -107,98 +107,87 @@ def _rasterize_text_stamp_style(
     height_mm: float,
     signer_name: str | None,
 ) -> Image.Image | None:
-    """Render a pyHanko text/image stamp style to a PIL image without PyMuPDF.
+    """Render a pyHanko stamp style to a transparent PIL image.
 
-    This is used for raw text/image stamps and for rotated pages, where the
-    stamp must be pre-rotated as a raster so the viewer's page rotation leaves
-    it upright. Rendering directly with Pillow avoids writing any temporary PDF
-    with PyMuPDF during the signing flow.
+    The stamp style is rendered with pyHanko itself (same text box, colors,
+    wrapping and border rules as the signed appearance), then rasterized
+    read-only with PyMuPDF. The temporary PDF is built and written in memory
+    by pyHanko; no PyMuPDF document is ever saved or written to disk.
     """
     try:
-        from PIL import ImageDraw, ImageFont
+        import io
 
-        width_px, height_px = _stamp_pixel_dimensions(width_mm, height_mm)
-        if not (width_px > 0 and height_px > 0):
+        import fitz
+        from pyhanko.pdf_utils import generic
+        from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
+        from pyhanko.pdf_utils.layout import BoxConstraints
+        from pyhanko.pdf_utils.writer import PdfFileWriter
+
+        width_pt = float(width_mm) * 72.0 / 25.4
+        height_pt = float(height_mm) * 72.0 / 25.4
+        if not (width_pt > 0 and height_pt > 0):
             return None
 
-        image = Image.new("RGB", (width_px, height_px), "white")
-        background = getattr(style, "background", None)
-        background_image = getattr(background, "image", None) if background is not None else None
-        if isinstance(background_image, Image.Image):
-            pad = max(1, int(min(width_px, height_px) * 0.05))
-            available_width = max(1, width_px - 2 * pad)
-            available_height = max(1, height_px - 2 * pad)
-            scale = min(
-                available_width / background_image.width,
-                available_height / background_image.height,
-            )
-            target_size = (
-                max(1, int(background_image.width * scale)),
-                max(1, int(background_image.height * scale)),
-            )
-            resized = background_image.convert("RGBA").resize(target_size, Image.Resampling.LANCZOS)
-            image.paste(
-                resized,
-                ((width_px - target_size[0]) // 2, (height_px - target_size[1]) // 2),
-                resized,
-            )
+        base_writer = PdfFileWriter()
+        contents_ref = base_writer.add_object(generic.StreamObject(stream_data=b""))
+        base_page = generic.DictionaryObject(
+            {
+                generic.pdf_name("/Type"): generic.pdf_name("/Page"),
+                generic.pdf_name("/MediaBox"): generic.ArrayObject(
+                    [
+                        generic.NumberObject(0),
+                        generic.NumberObject(0),
+                        generic.NumberObject(width_pt),
+                        generic.NumberObject(height_pt),
+                    ]
+                ),
+                generic.pdf_name("/Resources"): generic.DictionaryObject(),
+                generic.pdf_name("/Contents"): contents_ref,
+            }
+        )
+        base_writer.insert_page(base_page)
+        base_buffer = io.BytesIO()
+        base_writer.write(base_buffer)
 
-        stamp_text = getattr(style, "stamp_text", "") or ""
+        writer = IncrementalPdfFileWriter(io.BytesIO(base_buffer.getvalue()), strict=False)
         timestamp_format = getattr(style, "timestamp_format", "%Y-%m-%d %H:%M:%S %Z")
         try:
             timestamp = datetime.now(UTC).strftime(timestamp_format)
         except ValueError:
             timestamp = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S %Z")
-        try:
-            text = stamp_text % {
-                "signer": signer_name or "Digital Signature",
-                "ts": timestamp,
-            }
-        except (KeyError, TypeError, ValueError):
-            text = stamp_text
+        text_params = {
+            "signer": signer_name or "Digital Signature",
+            "ts": timestamp,
+        }
+        stamp_obj = style.create_stamp(
+            writer,
+            BoxConstraints(width=width_pt, height=height_pt),
+            text_params,
+        )
+        stamp_obj.apply(0, 0, 0)
 
-        if text:
-            lines = text.splitlines() or [text]
-            font_size = max(10, int(height_px / max(4, len(lines) + 1) * 0.7))
-            font: ImageFont.FreeTypeFont | ImageFont.ImageFont
-            try:
-                font = ImageFont.truetype("DejaVuSans.ttf", font_size)
-            except OSError:
-                font = ImageFont.load_default()
-            line_height = font_size + max(2, font_size // 4)
-            total_height = line_height * len(lines)
-            start_y = max(0, (height_px - total_height) // 2)
-            draw = ImageDraw.Draw(image)
-            padding = max(2, width_px // 40)
-            for line_index, line in enumerate(lines):
-                draw.text(
-                    (padding, start_y + line_index * line_height),
-                    line,
-                    fill="black",
-                    font=font,
+        output = io.BytesIO()
+        writer.write(output)
+        scale = 300.0 / 72.0
+        max_dimension_pt = max(width_pt, height_pt)
+        if max_dimension_pt * scale > 2048.0:
+            scale = 2048.0 / max_dimension_pt
+        with fitz.open(stream=output.getvalue(), filetype="pdf") as rendered_doc:
+            pixmap = rendered_doc[0].get_pixmap(
+                matrix=fitz.Matrix(scale, scale),
+                alpha=True,
+            )
+            if pixmap.n == 4:
+                return Image.frombytes(
+                    "RGBA",
+                    (pixmap.width, pixmap.height),
+                    pixmap.samples,
                 )
-
-        border_width = getattr(style, "border_width", 0) or 0
-        if border_width:
-            width_pt = float(width_mm) * 72.0 / 25.4
-            if width_pt > 0:
-                border_px = max(1, int(round(border_width * width_px / width_pt)))
-                border_color = getattr(style, "border_color", None)
-                outline: tuple[int, int, int] | str
-                if isinstance(border_color, (tuple, list)) and len(border_color) == 3:
-                    outline = (
-                        max(0, min(255, int(border_color[0] * 255))),
-                        max(0, min(255, int(border_color[1] * 255))),
-                        max(0, min(255, int(border_color[2] * 255))),
-                    )
-                else:
-                    outline = "black"
-                ImageDraw.Draw(image).rectangle(
-                    (0, 0, width_px - 1, height_px - 1),
-                    outline=outline,
-                    width=border_px,
-                )
-        return image
+            return Image.frombytes(
+                "RGB",
+                (pixmap.width, pixmap.height),
+                pixmap.samples,
+            )
     except Exception as exc:
         logger.warning(f"Could not rasterize text stamp: {exc}")
         return None
@@ -585,7 +574,12 @@ def render_stamp_image(
     background = getattr(style, "background", None)
     background_image = getattr(background, "image", None) if background is not None else None
     stamp_text = getattr(style, "stamp_text", "")
-    if not stamp_text and isinstance(background_image, Image.Image):
+    if (
+        not stamp_text
+        and isinstance(background_image, Image.Image)
+        and not getattr(style, "border_width", 0)
+        and getattr(style, "background_opacity", 1.0) == 1.0
+    ):
         return background_image.copy()
 
     raster = _rasterize_text_stamp_style(
@@ -602,10 +596,8 @@ def render_stamp_image(
     )
     if raster.size != target_size:
         raster = raster.resize(target_size, Image.Resampling.LANCZOS)
-    if raster.mode == "RGBA":
-        background_image = Image.new("RGB", raster.size, "white")
-        background_image.paste(raster, mask=raster.split()[3])
-        return background_image
+    if raster.mode in ("RGBA", "LA"):
+        return raster
     return raster.convert("RGB")
 
 
