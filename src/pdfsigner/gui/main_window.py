@@ -1101,8 +1101,12 @@ class MainWindow(QMainWindow):
                 continue
             self._pdf_passwords[canonical] = password
             self._preflight_attempted.add(canonical)
-            # Re-inspect off the GUI thread with the newly entered password.
-            self._start_pdf_inspection([inspection.path])
+            # Re-inspect off the GUI thread with the newly entered password,
+            # preserving the permission mode that triggered this preflight.
+            self._start_pdf_inspection(
+                [inspection.path],
+                create_new_field=self._preflight_mode == "new_field_permissions",
+            )
             return
         self._finish_pdf_preflight()
 

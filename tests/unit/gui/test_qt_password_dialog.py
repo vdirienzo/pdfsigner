@@ -839,7 +839,9 @@ class TestPdfPasswordPreflightFlow:
         window.add_files([str(pdf)])
         patch_options([])
         requests = _install_fake_signer(monkeypatch)
-        responses = iter([PDF_SECRET, OWNER_SECRET])
+        # Enter the form-fill-only user password again at the owner prompt;
+        # re-inspection must still require generic modification/owner auth.
+        responses = iter([PDF_SECRET, PDF_SECRET, OWNER_SECRET])
         calls: list[dict[str, object]] = []
 
         def fake_ask_password(parent, *, title, message, placeholder="", error=None):
@@ -857,7 +859,11 @@ class TestPdfPasswordPreflightFlow:
         assert [call["title"] for call in calls] == [
             "PDF Password Required",
             "Owner Password Required",
+            "Owner Password Required",
         ]
+        assert calls[1]["error"] is None
+        assert calls[2]["error"]
+        assert "does not allow signing" in str(calls[2]["error"]).lower()
         assert len(requests) == 1
         assert requests[0].field_name is None
         assert requests[0].pdf_passwords == {pdf.resolve(): OWNER_SECRET}
