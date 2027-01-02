@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from dataclasses import FrozenInstanceError, asdict, fields, replace
 from pathlib import Path
 
@@ -34,6 +36,9 @@ from pdfsigner.core.signer.signing_plan import (
     SigningPlanOverride,
     build_signing_plan,
     file_fingerprint,
+    path_lookup_key,
+    redact_secret,
+    revalidate_plan_entry,
     verify_plan_entry_before_signing,
 )
 
@@ -876,6 +881,240 @@ def test_sign_plan_forwards_per_entry_targets_defaults_and_auth(
     assert secret not in repr(plan)
 
 
+@pytest.mark.parametrize(
+    "bad_override",
+    [
+        {"skip": "yes"},
+        {"skip": 1},
+        {"target": ["skip"]},
+        {"target": "bogus"},
+        {"target": "skip", "placement": {"page_index": 0, "rect": (10, 10, 100)}},
+        {"placement": {"rect": (10, 10, 100, 60)}},
+        {
+            "placement": {
+                "page_index": 0,
+                "rect": (10, 10, 100, 60),
+                "source": "bogus",
+            }
+        },
+        {"unknown_key": True},
+        {"field_name": 123},
+        {"appearance": object()},
+    ],
+)
+def test_invalid_overrides_raise_instead_of_auto_resolving(
+    tmp_path: Path, bad_override: dict
+) -> None:
+    plain = _make_text_pdf(tmp_path / "plain.pdf", labels=[(0, (72, 200), "Firma:")])
+
+    with pytest.raises(ValueError):
+        build_signing_plan(
+            [plain],
+            {},
+            _defaults(),
+            overrides={plain: bad_override},
+        )
+
+
+def test_invalid_override_object_skip_rejected() -> None:
+    with pytest.raises(TypeError):
+        SigningPlanOverride(skip="yes")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        SigningPlanOverride(field_name=123)  # type: ignore[arg-type]
+
+
+def test_target_field_with_placement_is_blocked_not_forced_new(tmp_path: Path) -> None:
+    form = _make_form_pdf(tmp_path / "form.pdf", [{"name": "Sig1"}])
+    placement = Placement(0, (20, 30, 120, 80), "manual")
+
+    entry = build_signing_plan(
+        [form],
+        {},
+        _defaults(),
+        overrides={form: SigningPlanOverride(target="field", placement=placement)},
+    ).entries[0]
+
+    assert entry.status == "blocked"
+    assert entry.target == "blocked"
+    assert entry.field_name is None
+    assert entry.placement is None
+    assert entry.output_hint is None
+    joined = " ".join(entry.blockers).lower()
+    assert "placement" in joined
+    assert "field" in joined
+
+    pinned_conflict = build_signing_plan(
+        [form],
+        {},
+        _defaults(),
+        overrides={
+            form: SigningPlanOverride(target="field", field_name="Sig1", placement=placement)
+        },
+    ).entries[0]
+    assert pinned_conflict.status == "blocked"
+    assert pinned_conflict.target == "blocked"
+
+
+def test_distinct_case_paths_keep_distinct_passwords_and_overrides(
+    tmp_path: Path, monkeypatch
+) -> None:
+    if not sys.platform.startswith("linux"):
+        pytest.skip("requires a case-sensitive POSIX filesystem")
+    upper = _make_form_pdf(
+        tmp_path / "A.pdf",
+        [{"name": "Upper"}],
+        encrypt=(OWNER_PASSWORD, "pw-upper", StandardPermissions.allow_everything()),
+    )
+    lower = _make_form_pdf(
+        tmp_path / "a.pdf",
+        [{"name": "Lower"}],
+        encrypt=(OWNER_PASSWORD, "pw-lower", StandardPermissions.allow_everything()),
+    )
+    assert upper.exists() and lower.exists()
+    assert not os.path.samefile(upper, lower)
+    assert path_lookup_key(upper) != path_lookup_key(lower)
+
+    plan = build_signing_plan(
+        [upper, lower],
+        {upper: "pw-upper", lower: "pw-lower"},
+        _defaults(),
+        overrides={upper: SigningPlanOverride(skip=True)},
+    )
+    upper_entry, lower_entry = plan.entries
+    assert upper_entry.status == "skipped"
+    assert upper_entry.field_name == "Upper"
+    assert lower_entry.status == "ready"
+    assert lower_entry.field_name == "Lower"
+
+    from unittest.mock import MagicMock
+
+    from pdfsigner.core.signer.batch_manager import BatchManager
+    from pdfsigner.core.signer.pdf_signer import SigningResult
+
+    ready_plan = build_signing_plan(
+        [upper, lower],
+        {upper: "pw-upper", lower: "pw-lower"},
+        _defaults(),
+    )
+    captured: list[str | None] = []
+
+    def fake_sign(input_path, **kwargs):
+        captured.append(kwargs.get("password"))
+        return SigningResult(success=True, input_path=input_path, output_path=tmp_path / "out.pdf")
+
+    mock_signer = MagicMock()
+    mock_signer.sign_pdf.side_effect = fake_sign
+    manager = BatchManager(signer=MagicMock())
+    monkeypatch.setattr(manager, "_get_signer", lambda: mock_signer)
+
+    result = manager.sign_plan(
+        ready_plan,
+        {upper: "pw-upper", lower: "pw-lower"},
+        None,
+        overwrite=False,
+    )
+
+    assert result.successful == 2
+    assert captured == ["pw-upper", "pw-lower"]
+
+
+def test_revalidation_structured_codes_auth_permissions_and_bounds(tmp_path: Path) -> None:
+    restricted = fitz.open()
+    page = restricted.new_page(width=612, height=792)
+    page.insert_text((72, 72), "No fields")
+    encrypted = tmp_path / "restricted_new.pdf"
+    encrypted_path_restricted = int(fitz.PDF_PERM_PRINT | fitz.PDF_PERM_COPY)
+    restricted.save(
+        str(encrypted),
+        encryption=fitz.PDF_ENCRYPT_AES_256,
+        owner_pw=OWNER_PASSWORD,
+        user_pw=USER_PASSWORD,
+        permissions=encrypted_path_restricted,
+    )
+    restricted.close()
+
+    encrypted_plan = build_signing_plan(
+        [encrypted],
+        {encrypted: OWNER_PASSWORD},
+        _defaults(appearance=SignatureAppearance(visible=False)),
+    )
+    encrypted_entry = encrypted_plan.entries[0]
+    assert encrypted_entry.status == "ready"
+
+    assert revalidate_plan_entry(encrypted_entry, OWNER_PASSWORD).ok is True
+    wrong = revalidate_plan_entry(encrypted_entry, WRONG_PASSWORD)
+    assert wrong.ok is False and wrong.code == "password_incorrect"
+    assert WRONG_PASSWORD not in wrong.message
+    missing = revalidate_plan_entry(encrypted_entry, None)
+    assert missing.ok is False and missing.code == "password_required"
+    denied = revalidate_plan_entry(encrypted_entry, USER_PASSWORD)
+    assert denied.ok is False and denied.code == "permission_denied"
+
+    plain = _make_text_pdf(tmp_path / "plain.pdf", labels=[(0, (72, 72), "Text")])
+    placement = Placement(0, (80, 200, 260, 270), "manual")
+    plain_plan = build_signing_plan(
+        [plain],
+        {},
+        _defaults(),
+        overrides={plain: SigningPlanOverride(target="new", placement=placement)},
+    )
+    entry = plain_plan.entries[0]
+    assert entry.status == "ready"
+    assert revalidate_plan_entry(entry).ok is True
+
+    out_of_page = replace(entry, placement=Placement(1, placement.rect, "manual"))
+    bad_page = revalidate_plan_entry(out_of_page)
+    assert bad_page.ok is False and bad_page.code == "placement_out_of_bounds"
+    assert "out of range" in bad_page.message.lower()
+
+    outside = replace(entry, placement=Placement(0, (900, 900, 1000, 950), "manual"))
+    bad_rect = revalidate_plan_entry(outside)
+    assert bad_rect.ok is False and bad_rect.code == "placement_out_of_bounds"
+    assert "bounds" in bad_rect.message.lower()
+
+    missing_placement = replace(entry, placement=None)
+    missing_result = revalidate_plan_entry(missing_placement)
+    assert missing_result.ok is False and missing_result.code == "placement_missing"
+
+
+def test_revalidation_structured_field_and_file_codes(tmp_path: Path) -> None:
+    form = _make_form_pdf(tmp_path / "form.pdf", [{"name": "Sig1"}])
+    entry = build_signing_plan([form], {}, _defaults()).entries[0]
+    missing_target = replace(entry, field_name="NoSuchField")
+    result = revalidate_plan_entry(missing_target)
+    assert result.ok is False and result.code == "field_missing"
+
+    form.write_bytes(form.read_bytes() + b"\n% changed\n")
+    stale = revalidate_plan_entry(entry)
+    assert stale.ok is False and stale.code == "file_changed"
+    form.unlink()
+    gone = revalidate_plan_entry(entry)
+    assert gone.ok is False and gone.code == "file_missing"
+
+    assert redact_secret("error with secret-value", "secret-value") == ("error with [REDACTED]")
+
+
+def test_sign_plan_redacts_password_from_signer_exception(monkeypatch, tmp_path: Path) -> None:
+    from unittest.mock import MagicMock
+
+    from pdfsigner.core.signer.batch_manager import BatchManager
+
+    plain = _make_text_pdf(tmp_path / "plain.pdf", labels=[(0, (72, 200), "Firma:")])
+    plan = build_signing_plan([plain], {}, _defaults())
+    secret = "very-secret-pdf-password"  # noqa: S105
+    mock_signer = MagicMock()
+    mock_signer.sign_pdf.side_effect = RuntimeError(f"failure containing {secret}")
+    manager = BatchManager(signer=MagicMock())
+    monkeypatch.setattr(manager, "_get_signer", lambda: mock_signer)
+
+    result = manager.sign_plan(plan, {plain: secret}, None, overwrite=False)
+
+    assert result.failed == 1
+    error = result.results[0].error or ""
+    assert secret not in error
+    assert "[REDACTED]" in error
+
+
 def test_custom_position_preference_and_rotation_field_placement(tmp_path: Path) -> None:
     rotated = _make_form_pdf(
         tmp_path / "rotated.pdf",
@@ -898,3 +1137,41 @@ def test_custom_position_preference_and_rotation_field_placement(tmp_path: Path)
     assert custom.status == "ready"
     assert custom.placement is not None
     assert custom.placement.source == "free_space"
+
+
+def test_new_plan_and_label_strings_exist_in_all_locale_catalogs() -> None:
+    import ast
+    import gettext
+    import re
+
+    root = Path(__file__).resolve().parents[2]
+    sources = [
+        root / "src/pdfsigner/core/signer/signing_plan.py",
+        root / "src/pdfsigner/core/pdf_analyzer/label_anchor.py",
+        root / "src/pdfsigner/core/signer/batch_manager.py",
+    ]
+    msgids: set[str] = set()
+    for source in sources:
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+
+        class Visitor(ast.NodeVisitor):
+            def visit_Call(self, node: ast.Call) -> None:
+                if isinstance(node.func, ast.Name) and node.func.id == "_":
+                    arg = node.args[0]
+                    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                        msgids.add(arg.value)
+                self.generic_visit(node)
+
+        Visitor().visit(tree)
+    assert msgids
+    for lang in ("en", "es", "pt", "fr", "de"):
+        mo_path = root / f"src/pdfsigner/i18n/locales/{lang}/LC_MESSAGES/pdfsigner.mo"
+        with mo_path.open("rb") as handle:
+            catalog = gettext.GNUTranslations(handle)
+        entries = catalog._catalog  # type: ignore[attr-defined]
+        missing = sorted(msgid for msgid in msgids if msgid not in entries)
+        assert missing == [], (lang, missing)
+        for msgid in msgids:
+            translated = entries[msgid]
+            assert isinstance(translated, str) and translated
+            assert len(re.findall(r"\{\}", translated)) == len(re.findall(r"\{\}", msgid))

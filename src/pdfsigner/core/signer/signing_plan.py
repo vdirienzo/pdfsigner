@@ -21,12 +21,14 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
 from pdfsigner.core.pdf_analyzer.label_anchor import find_new_field_placement
+from pdfsigner.core.pdf_analyzer.page_geometry import pdf_box_to_display_rect
 from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
 from pdfsigner.core.pdf_security import probe_pdf_access
 from pdfsigner.core.security.path_sanitizer import PathTraversalError, sanitize_output_suffix
@@ -41,6 +43,7 @@ from pdfsigner.exceptions import PDFProtectedError
 from pdfsigner.i18n import _
 
 MM_TO_PT = 72.0 / 25.4
+REDACTED = "[REDACTED]"
 
 PlacementSource = Literal["field", "label", "free_space", "manual"]
 PlanTarget = Literal["field", "new", "blocked"]
@@ -126,13 +129,22 @@ class SigningPlanOverride:
     skip: bool = False
 
     def __post_init__(self) -> None:
-        if self.target not in ("auto", "field", "new", "skip"):
+        if not isinstance(self.target, str) or self.target not in (
+            "auto",
+            "field",
+            "new",
+            "skip",
+        ):
             raise ValueError("Invalid signing plan override target")
+        if not isinstance(self.skip, bool):
+            raise TypeError("signing plan override skip must be a boolean")
         if self.placement is not None and not isinstance(self.placement, Placement):
             raise TypeError("placement must be a Placement or None")
         if self.appearance is not None and not isinstance(self.appearance, SignatureAppearance):
             raise TypeError("appearance must be a SignatureAppearance or None")
         if self.field_name is not None:
+            if not isinstance(self.field_name, str):
+                raise TypeError("field_name must be a string or None")
             object.__setattr__(self, "field_name", str(self.field_name))
 
 
@@ -173,12 +185,43 @@ def file_fingerprint(path: Path | str) -> tuple[int, int]:
         return (0, 0)
 
 
-def _path_key(path: Path | str) -> str:
+def redact_secret(message: Any, *secrets: str | None) -> str:
+    """Replace any supplied secret values in an error message."""
+    text = str(message)
+    for secret in secrets:
+        if secret:
+            text = text.replace(str(secret), REDACTED)
+    return text
+
+
+def _case_insensitive_platform() -> bool:
+    """Return True only on platforms whose path APIs normally fold case."""
+    return os.name == "nt" or sys.platform == "darwin"
+
+
+def path_lookup_key(path: Path | str) -> str:
+    """Return a platform-appropriate canonical key for per-file maps.
+
+    Resolves the path to an absolute path and applies ``os.path.normcase``.
+    Case folding is applied only on case-insensitive desktop platforms
+    (Windows/macOS) so distinct files such as ``A.pdf`` and ``a.pdf`` on Linux
+    never share passwords or overrides.
+    """
     try:
         resolved = Path(path).resolve()
-    except OSError:
-        resolved = Path(os.path.abspath(os.fspath(path)))
-    return os.path.normcase(str(resolved)).casefold()
+    except (OSError, TypeError, ValueError):
+        try:
+            resolved = Path(os.path.abspath(os.fspath(path)))
+        except (TypeError, ValueError) as exc:
+            raise TypeError("Path key must be a path-like value") from exc
+    key = os.path.normcase(str(resolved))
+    if _case_insensitive_platform():
+        key = key.casefold()
+    return key
+
+
+def _path_key(path: Path | str) -> str:
+    return path_lookup_key(path)
 
 
 def _dedupe(messages: list[str]) -> tuple[str, ...]:
@@ -196,34 +239,58 @@ def _coerce_placement(value: Any) -> Placement:
     if isinstance(value, Placement):
         return value
     if isinstance(value, Mapping):
-        return Placement(
-            page_index=value["page_index"],
-            rect=tuple(value["rect"]),
-            source=value.get("source", "manual"),
-        )
-    raise TypeError("placement must be a Placement or mapping")
+        unknown = set(value) - {"page_index", "rect", "source"}
+        if unknown:
+            raise ValueError(f"Unknown placement keys: {sorted(map(str, unknown))}")
+        try:
+            return Placement(
+                page_index=value["page_index"],
+                rect=tuple(value["rect"]),
+                source=value.get("source", "manual"),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid placement override: {exc}") from exc
+    raise ValueError("placement must be a Placement or mapping")
 
 
 def _coerce_override(value: Any) -> SigningPlanOverride:
     if isinstance(value, SigningPlanOverride):
         return value
     if not isinstance(value, Mapping):
-        raise TypeError("Signing plan overrides must be SigningPlanOverride or mappings")
+        raise ValueError("Signing plan overrides must be SigningPlanOverride or mappings")
+    allowed = {"target", "action", "skip", "field_name", "placement", "appearance"}
+    unknown = set(value) - allowed
+    if unknown:
+        raise ValueError(f"Unknown override keys: {sorted(map(str, unknown))}")
     raw_target = value.get("target", value.get("action", "auto"))
-    skip = bool(value.get("skip", False))
-    if skip and raw_target in (None, "auto"):
+    if raw_target is None:
+        raw_target = "auto"
+    if not isinstance(raw_target, str):
+        raise ValueError("override target must be a string")
+    if "skip" in value and not isinstance(value["skip"], bool):
+        raise ValueError("override skip must be a boolean")
+    skip = value.get("skip", False)
+    if skip and raw_target == "auto":
         raw_target = "skip"
-    target = "auto" if raw_target is None else str(raw_target)
+    if "field_name" in value and value["field_name"] is not None:
+        if not isinstance(value["field_name"], str):
+            raise ValueError("override field_name must be a string or None")
     placement = value.get("placement")
     if placement is not None:
         placement = _coerce_placement(placement)
-    return SigningPlanOverride(
-        target=target,  # type: ignore[arg-type]
-        field_name=value.get("field_name"),
-        placement=placement,
-        appearance=value.get("appearance"),
-        skip=skip,
-    )
+    appearance = value.get("appearance")
+    if appearance is not None and not isinstance(appearance, SignatureAppearance):
+        raise ValueError("override appearance must be a SignatureAppearance or None")
+    try:
+        return SigningPlanOverride(
+            target=raw_target,  # type: ignore[arg-type]
+            field_name=value.get("field_name"),
+            placement=placement,
+            appearance=appearance,
+            skip=skip,
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid signing plan override: {exc}") from exc
 
 
 def _normalize_password_map(passwords: Mapping[Any, str] | None) -> dict[str, str]:
@@ -241,14 +308,16 @@ def _normalize_password_map(passwords: Mapping[Any, str] | None) -> dict[str, st
 def _normalize_override_map(
     overrides: Mapping[Any, Any] | None,
 ) -> dict[str, SigningPlanOverride]:
+    if overrides is None:
+        return {}
+    if not isinstance(overrides, Mapping):
+        raise ValueError("overrides must be a mapping keyed by input path")
     normalized: dict[str, SigningPlanOverride] = {}
-    if not overrides:
-        return normalized
     for key, value in overrides.items():
         try:
-            normalized[_path_key(key)] = _coerce_override(value)
-        except (TypeError, ValueError):
-            continue
+            normalized[path_lookup_key(key)] = _coerce_override(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid signing plan override for {key!r}: {exc}") from exc
     return normalized
 
 
@@ -380,16 +449,45 @@ def _signature_dimensions_pt(appearance: SignatureAppearance) -> tuple[float, fl
     return (width_mm * MM_TO_PT, height_mm * MM_TO_PT)
 
 
-def _pdf_page_count(path: Path, password: str | None) -> int:
+def _placement_bounds_error(
+    path: Path,
+    password: str | None,
+    placement: Placement,
+) -> tuple[str, str] | None:
+    """Validate placement page index and page bounds for a PDF."""
     import fitz
-
-    from pdfsigner.core.pdf_security import PDFPasswordRequiredError
 
     doc = fitz.open(str(path))
     try:
-        if getattr(doc, "needs_pass", False) and not doc.authenticate(password or ""):
-            raise PDFPasswordRequiredError(path.name)
-        return int(len(doc))
+        if getattr(doc, "needs_pass", False):
+            if not doc.authenticate(password or ""):
+                if password is None:
+                    return "password_required", _("PDF is encrypted and requires a password")
+                return "password_incorrect", _("Incorrect PDF password")
+        page_count = int(len(doc))
+        if placement.page_index >= page_count:
+            return (
+                "placement_out_of_bounds",
+                _("Placement page index {} is out of range ({} pages)").format(
+                    placement.page_index, page_count
+                ),
+            )
+        page = doc[placement.page_index]
+        display = pdf_box_to_display_rect(page, placement.rect)
+        width = float(page.rect.width)
+        height = float(page.rect.height)
+        tolerance = 1.0
+        if (
+            display[0] < -tolerance
+            or display[1] < -tolerance
+            or display[2] > width + tolerance
+            or display[3] > height + tolerance
+        ):
+            return (
+                "placement_out_of_bounds",
+                _("Placement rectangle is outside the page bounds"),
+            )
+        return None
     finally:
         doc.close()
 
@@ -410,21 +508,21 @@ def _resolve_new_placement(
     if override is not None and override.placement is not None:
         placement = override.placement
         try:
-            page_count = _pdf_page_count(path, password)
+            bounds_error = _placement_bounds_error(path, password, placement)
         except PDFProtectedError as exc:
-            return None, str(exc)
+            return None, redact_secret(exc, password)
         except Exception as exc:
-            return None, _("PDF could not be read for placement validation: {}").format(exc)
-        if placement.page_index >= page_count:
-            return None, _("Placement page index {} is out of range ({} pages)").format(
-                placement.page_index, page_count
+            return None, _("PDF could not be read for placement validation: {}").format(
+                redact_secret(exc, password)
             )
+        if bounds_error is not None:
+            return None, bounds_error[1]
         return placement, None
 
     try:
         width_pt, height_pt = _signature_dimensions_pt(appearance)
     except ValueError as exc:
-        return None, str(exc)
+        return None, redact_secret(exc, password)
 
     custom_raw = getattr(appearance, "custom_position", None)
     custom_position = (
@@ -441,9 +539,11 @@ def _resolve_new_placement(
             password=password,
         )
     except PDFProtectedError as exc:
-        return None, str(exc)
+        return None, redact_secret(exc, password)
     except Exception as exc:
-        return None, _("Could not determine signature placement: {}").format(exc)
+        return None, _("Could not determine signature placement: {}").format(
+            redact_secret(exc, password)
+        )
 
     warnings.extend(result.warnings)
     try:
@@ -453,7 +553,7 @@ def _resolve_new_placement(
             source=result.source,
         )
     except ValueError as exc:
-        return None, _("Resolved placement is invalid: {}").format(exc)
+        return None, _("Resolved placement is invalid: {}").format(redact_secret(exc, password))
     return placement, None
 
 
@@ -530,7 +630,7 @@ def _build_entry(
             status="skipped" if skip_requested else "blocked",
         )
     if access.state == "unsupported":
-        detail = access.detail or _("unsupported security handler")
+        detail = redact_secret(access.detail or _("unsupported security handler"), password)
         return _blocked_entry(
             path,
             fingerprint,
@@ -539,7 +639,7 @@ def _build_entry(
             status="skipped" if skip_requested else "blocked",
         )
     if access.state != "ok":
-        detail = access.detail or _("invalid PDF structure")
+        detail = redact_secret(access.detail or _("invalid PDF structure"), password)
         return _blocked_entry(
             path,
             fingerprint,
@@ -554,7 +654,7 @@ def _build_entry(
         return _blocked_entry(
             path,
             fingerprint,
-            [str(exc)],
+            [redact_secret(exc, password)],
             warnings,
             status="skipped" if skip_requested else "blocked",
         )
@@ -562,7 +662,7 @@ def _build_entry(
         return _blocked_entry(
             path,
             fingerprint,
-            [_("PDF is unreadable or corrupt: {}").format(exc)],
+            [_("PDF is unreadable or corrupt: {}").format(redact_secret(exc, password))],
             warnings,
             status="skipped" if skip_requested else "blocked",
         )
@@ -576,11 +676,27 @@ def _build_entry(
     placement: Placement | None = None
     entry_appearance: SignatureAppearance | None = None
 
+    if override is not None and override.target == "field" and override.placement is not None:
+        blockers.append(
+            _(
+                "Manual placement cannot be combined with target 'field'; "
+                "existing fields keep their geometry"
+            )
+        )
+        status = "skipped" if skip_requested else "blocked"
+        return _blocked_entry(
+            path,
+            fingerprint,
+            blockers,
+            warnings,
+            status=status,
+        )
+
     force_new = bool(override and override.target == "new")
     requested_field_name = override.field_name if override is not None else None
     if (
         override is not None
-        and override.target not in ("new", "skip")
+        and override.target == "auto"
         and requested_field_name is None
         and override.placement is not None
     ):
@@ -710,7 +826,9 @@ def _build_entry(
         try:
             output_hint = _output_hint(path, defaults, reserved_hints)
         except Exception as exc:
-            blockers.append(_("Could not resolve output path: {}").format(exc))
+            blockers.append(
+                _("Could not resolve output path: {}").format(redact_secret(exc, password))
+            )
             target = "blocked"
             status = "blocked"
             field_name = None
@@ -752,20 +870,154 @@ def build_signing_plan(
     """
     if not isinstance(defaults, SigningDefaults):
         raise TypeError("defaults must be a SigningDefaults instance")
-    password_map = _normalize_password_map(passwords)
     override_map = _normalize_override_map(overrides)
+    password_map = _normalize_password_map(passwords)
     reserved_hints: set[str] = set()
     entries: list[SigningPlanEntry] = []
     raw_files = [files] if isinstance(files, (str, Path)) else list(files)
-    for raw_path in raw_files:
-        path = Path(raw_path)
-        key = _path_key(path)
-        password = password_map.get(key)
-        override = override_map.get(key)
-        entries.append(_build_entry(path, password, defaults, override, reserved_hints))
-    # Do not keep references to passwords beyond this call.
-    password_map.clear()
+    password: str | None = None
+    try:
+        for raw_path in raw_files:
+            path = Path(raw_path)
+            key = path_lookup_key(path)
+            password = password_map.get(key)
+            override = override_map.get(key)
+            entries.append(_build_entry(path, password, defaults, override, reserved_hints))
+            password = None
+    finally:
+        # Do not keep references to passwords after planning, including on
+        # exceptions raised while normalizing/building entries.
+        password = None
+        password_map.clear()
     return SigningPlan(defaults=defaults, entries=tuple(entries))
+
+
+@dataclass(frozen=True)
+class PlanRevalidationResult:
+    """Structured result of revalidating a plan entry before signing."""
+
+    ok: bool
+    code: str
+    message: str = ""
+
+
+def revalidate_plan_entry(
+    entry: SigningPlanEntry,
+    password: str | None = None,
+) -> PlanRevalidationResult:
+    """Revalidate a plan entry fingerprint, auth, permissions and target."""
+    if not entry.input_path.exists():
+        return PlanRevalidationResult(False, "file_missing", _("File no longer exists"))
+    current_fingerprint = file_fingerprint(entry.input_path)
+    if current_fingerprint != entry.fingerprint:
+        return PlanRevalidationResult(
+            False,
+            "file_changed",
+            _("File changed since the signing plan was created"),
+        )
+    if entry.target == "blocked":
+        return PlanRevalidationResult(False, "blocked_target", _("Signing target is blocked"))
+    if entry.target not in ("field", "new"):
+        return PlanRevalidationResult(False, "unknown_target", _("Unknown signing plan target"))
+
+    access = probe_pdf_access(entry.input_path, password, read_only=True)
+    if access.state in ("password_required", "password_incorrect"):
+        if access.state == "password_required":
+            message = _("PDF is encrypted and requires a password")
+        else:
+            message = _("Incorrect PDF password")
+        return PlanRevalidationResult(False, access.state, message)
+    if access.state == "unsupported":
+        detail = redact_secret(access.detail or _("unsupported security handler"), password)
+        return PlanRevalidationResult(
+            False,
+            "unsupported_encryption",
+            _("Unsupported PDF encryption: {}").format(detail),
+        )
+    if access.state != "ok":
+        detail = redact_secret(access.detail or _("invalid PDF structure"), password)
+        return PlanRevalidationResult(
+            False,
+            "pdf_unreadable",
+            _("PDF is unreadable or corrupt: {}").format(detail),
+        )
+
+    if entry.target == "field":
+        if not entry.field_name:
+            return PlanRevalidationResult(
+                False,
+                "missing_field_name",
+                _("Signing plan entry has no field name"),
+            )
+        try:
+            fields = list_signature_fields(entry.input_path, password=password)
+        except PDFProtectedError as exc:
+            return PlanRevalidationResult(False, "pdf_error", redact_secret(exc, password))
+        except Exception as exc:
+            return PlanRevalidationResult(
+                False,
+                "pdf_unreadable",
+                _("PDF could not be read for target revalidation: {}").format(
+                    redact_secret(exc, password)
+                ),
+            )
+        info = next(
+            (item for item in fields if _field_plain_name(item) == entry.field_name),
+            None,
+        )
+        if info is None:
+            return PlanRevalidationResult(
+                False,
+                "field_missing",
+                _("Signature field '{}' is no longer available").format(entry.field_name),
+            )
+        blocker = _field_blocker(info)
+        if blocker:
+            return PlanRevalidationResult(False, "field_blocked", blocker)
+        if access.can_fill_existing_field is not True:
+            return PlanRevalidationResult(
+                False,
+                "permission_denied",
+                _(
+                    "PDF permissions do not allow filling an existing signature field; "
+                    "use the owner password"
+                ),
+            )
+        return PlanRevalidationResult(True, "ok", "")
+
+    # target == "new"
+    if access.can_create_new_field is not True:
+        return PlanRevalidationResult(
+            False,
+            "permission_denied",
+            _(
+                "PDF permissions do not allow creating a new signature field; "
+                "use the owner password"
+            ),
+        )
+    if entry.appearance is not None and entry.appearance.visible and entry.placement is None:
+        return PlanRevalidationResult(
+            False,
+            "placement_missing",
+            _("Visible new signature target has no placement"),
+        )
+    if entry.placement is not None:
+        try:
+            bounds_error = _placement_bounds_error(entry.input_path, password, entry.placement)
+        except PDFProtectedError as exc:
+            return PlanRevalidationResult(False, "pdf_error", redact_secret(exc, password))
+        except Exception as exc:
+            return PlanRevalidationResult(
+                False,
+                "pdf_unreadable",
+                _("PDF could not be read for placement validation: {}").format(
+                    redact_secret(exc, password)
+                ),
+            )
+        if bounds_error is not None:
+            code, message = bounds_error
+            return PlanRevalidationResult(False, code, message)
+    return PlanRevalidationResult(True, "ok", "")
 
 
 def verify_plan_entry_before_signing(
@@ -777,46 +1029,22 @@ def verify_plan_entry_before_signing(
     Returns a failure reason string when the plan entry is stale or its target
     is no longer signable; returns ``None`` when it is safe to proceed.
     """
-    current_fingerprint = file_fingerprint(entry.input_path)
-    if not entry.input_path.exists():
-        return _("File no longer exists")
-    if current_fingerprint != entry.fingerprint:
-        return _("File changed since the signing plan was created")
-    if entry.target == "blocked":
-        return _("Signing target is blocked")
-    if entry.target == "field":
-        if not entry.field_name:
-            return _("Signing plan entry has no field name")
-        try:
-            fields = list_signature_fields(entry.input_path, password=password)
-        except PDFProtectedError as exc:
-            return str(exc)
-        except Exception as exc:
-            return _("PDF could not be read for target revalidation: {}").format(exc)
-        info = next(
-            (item for item in fields if _field_plain_name(item) == entry.field_name),
-            None,
-        )
-        if info is None:
-            return _("Signature field '{}' is no longer available").format(entry.field_name)
-        blocker = _field_blocker(info)
-        if blocker:
-            return blocker
-        return None
-    if entry.target == "new":
-        if entry.appearance is not None and entry.appearance.visible and entry.placement is None:
-            return _("Visible new signature target has no placement")
-        return None
-    return _("Unknown signing plan target")
+    result = revalidate_plan_entry(entry, password=password)
+    return None if result.ok else result.message
 
 
 __all__ = [
     "Placement",
+    "PlanRevalidationResult",
+    "REDACTED",
     "SigningDefaults",
     "SigningPlan",
     "SigningPlanEntry",
     "SigningPlanOverride",
     "build_signing_plan",
     "file_fingerprint",
+    "path_lookup_key",
+    "redact_secret",
+    "revalidate_plan_entry",
     "verify_plan_entry_before_signing",
 ]

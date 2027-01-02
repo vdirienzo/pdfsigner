@@ -7,7 +7,6 @@ Orchestrates signing of multiple PDFs, handling
 progress, partial errors, and reports.
 """
 
-import os
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -22,10 +21,13 @@ from pdfsigner.core.signer.lta_handler import LTAHandler
 from pdfsigner.core.signer.pdf_signer import PDFSigner, SignatureAppearance, SigningResult
 from pdfsigner.core.signer.signing_plan import (
     SigningPlan,
-    verify_plan_entry_before_signing,
+    path_lookup_key,
+    redact_secret,
+    revalidate_plan_entry,
 )
 from pdfsigner.core.token.nss_handler import NSSHandler
 from pdfsigner.exceptions import ConfigurationError
+from pdfsigner.i18n import _
 
 
 @dataclass
@@ -163,22 +165,17 @@ class BatchManager:
             if not isinstance(value, str):
                 continue
             try:
-                resolved = Path(key).resolve()
-            except (OSError, TypeError, ValueError):
-                try:
-                    resolved = Path(os.path.abspath(os.fspath(key)))
-                except (TypeError, ValueError):
-                    continue
-            normalized[os.path.normcase(str(resolved)).casefold()] = value
+                normalized[path_lookup_key(key)] = value
+            except (TypeError, ValueError):
+                continue
         return normalized
 
     @staticmethod
     def _auth_password(passwords: Mapping[Any, str], path: Path) -> str | None:
         try:
-            resolved = path.resolve()
-        except OSError:
-            resolved = Path(os.path.abspath(os.fspath(path)))
-        return passwords.get(os.path.normcase(str(resolved)).casefold())
+            return passwords.get(path_lookup_key(path))
+        except (TypeError, ValueError):
+            return None
 
     def sign_plan(
         self,
@@ -219,11 +216,12 @@ class BatchManager:
         overwrite_effective = (
             bool(overwrite) if overwrite is not None else bool(plan.defaults.overwrite)
         )
-        signer = self._get_signer()
         reserved: set[str] = set()
         logger.info(f"Starting planned signing of {total} file(s)")
+        password: str | None = None
 
         try:
+            signer = self._get_signer()
             for entry in plan.entries:
                 if self._cancelled.is_set():
                     logger.info("Signing cancelled by user")
@@ -242,41 +240,35 @@ class BatchManager:
 
                 if entry.status != "ready":
                     if entry.status == "blocked":
-                        reason = "; ".join(entry.blockers) or "Blocked"
+                        reason = "; ".join(entry.blockers) or _("Blocked")
                     elif entry.status == "needs_choice":
-                        reason = (
-                            "; ".join(entry.blockers)
-                            or "Multiple usable signature fields require a choice"
+                        reason = "; ".join(entry.blockers) or _(
+                            "Multiple usable signature fields require a choice"
                         )
                     else:
-                        reason = "; ".join(entry.blockers) or "Skipped"
+                        reason = "; ".join(entry.blockers) or _("Skipped")
                     result.skipped += 1
                     result.skipped_files.append((entry.input_path, reason))
                     logger.info(f"Skipping {entry.input_path.name} ({entry.status}): {reason}")
                     continue
 
                 password = self._auth_password(passwords, entry.input_path)
-                invalid_reason = verify_plan_entry_before_signing(entry, password=password)
-                if invalid_reason is not None:
-                    lowered_reason = invalid_reason.lower()
-                    if "changed" in lowered_reason:
-                        error_code = "file_changed"
-                    elif "password" in lowered_reason or "encrypted" in lowered_reason:
-                        error_code = "pdf_error"
-                    else:
-                        error_code = "target_unavailable"
+                revalidation = revalidate_plan_entry(entry, password=password)
+                if not revalidation.ok:
                     signing_result = SigningResult(
                         success=False,
                         input_path=entry.input_path,
                         output_path=None,
-                        error=invalid_reason,
-                        error_code=error_code,
+                        error=revalidation.message,
+                        error_code=revalidation.code,
                     )
                     result.results.append(signing_result)
                     result.failed += 1
                     logger.warning(
-                        f"Plan entry {entry.input_path.name} cannot be signed: {invalid_reason}"
+                        f"Plan entry {entry.input_path.name} cannot be signed: "
+                        f"{revalidation.message}"
                     )
+                    password = None
                     continue
 
                 appearance = entry.appearance or plan.defaults.appearance
@@ -306,21 +298,26 @@ class BatchManager:
                         archive_ts_tsa_urls=archive_urls,
                     )
                 except Exception as exc:
-                    logger.warning(f"Error in {entry.input_path.name}: {exc}")
+                    safe_error = redact_secret(exc, password)
+                    logger.warning(f"Error in {entry.input_path.name}: {safe_error}")
                     signing_result = SigningResult(
                         success=False,
                         input_path=entry.input_path,
                         output_path=None,
-                        error=str(exc),
+                        error=safe_error,
                     )
 
+                if not signing_result.success and signing_result.error:
+                    signing_result.error = redact_secret(signing_result.error, password)
                 result.results.append(signing_result)
+                password = None
                 if signing_result.success:
                     result.successful += 1
                 else:
                     result.failed += 1
                     logger.warning(f"Error in {entry.input_path.name}: {signing_result.error}")
         finally:
+            password = None
             passwords.clear()
 
         result.finished_at = datetime.now(UTC)
@@ -378,18 +375,23 @@ class BatchManager:
                 reused across files.
             overwrite: Whether to replace existing outputs (None = setting default)
 
+        Compatibility note: callers should pass options by keyword. The last
+        three parameters are kept in the order (field_name, passwords,
+        overwrite) for the CLI/test contract, with output_dir/embed_ltv
+        preceding them.
+
         Returns:
             Batch result with statistics and details
         """
         self.reset()
 
-        normalized_passwords: dict[Path, str] = {}
+        normalized_passwords: dict[str, str] = {}
         if passwords:
             for password_path, password_value in passwords.items():
                 try:
-                    key = Path(password_path).resolve()
-                except OSError:
-                    key = Path(password_path)
+                    key = path_lookup_key(password_path)
+                except (TypeError, ValueError):
+                    key = str(password_path)
                 normalized_passwords[key] = password_value
 
         total = len(pdf_files)
@@ -427,10 +429,9 @@ class BatchManager:
             # Resolve the per-file password independently; never reuse a
             # password from another file in the batch.
             try:
-                resolved_path = Path(pdf_path).resolve()
-            except OSError:
-                resolved_path = Path(pdf_path)
-            password = normalized_passwords.get(resolved_path)
+                password = normalized_passwords.get(path_lookup_key(pdf_path))
+            except (TypeError, ValueError):
+                password = None
 
             # Sign file; a per-file exception must not abort the batch.
             try:
@@ -450,12 +451,13 @@ class BatchManager:
                     embed_ltv=embed_ltv,
                 )
             except Exception as exc:
-                logger.warning(f"Error in {pdf_path.name}: {exc}")
+                safe_error = redact_secret(exc, password)
+                logger.warning(f"Error in {pdf_path.name}: {safe_error}")
                 signing_result = SigningResult(
                     success=False,
                     input_path=pdf_path,
                     output_path=None,
-                    error=str(exc),
+                    error=safe_error,
                 )
 
             result.results.append(signing_result)

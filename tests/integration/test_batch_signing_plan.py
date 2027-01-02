@@ -486,6 +486,7 @@ def test_stale_fingerprint_fails_only_that_entry_without_fallback(
     assert failed_result.success is False
     assert failed_result.input_path == first
     assert failed_result.output_path is None
+    assert failed_result.error_code == "file_changed"
     assert "changed" in (failed_result.error or "").lower()
     assert not list(tmp_path.glob("first_signed*.pdf"))
     assert first.read_bytes() == first_original + b"\n% changed after plan\n"
@@ -513,7 +514,33 @@ def test_revalidation_rejects_missing_target_without_creating_new_field(
     assert result.failed == 1
     assert result.skipped == 0
     assert result.results[0].output_path is None
+    assert result.results[0].error_code == "field_missing"
     assert not list(tmp_path.glob("form_signed*.pdf"))
+
+
+def test_contradictory_field_placement_plan_is_blocked_and_not_signed(
+    tmp_path: Path, p12_signer
+) -> None:
+    pdf = _make_form_pdf(tmp_path / "form.pdf", [{"name": "Sig1"}])
+    original = pdf.read_bytes()
+    placement = Placement(0, (80, 200, 260, 270), "manual")
+    plan = build_signing_plan(
+        [pdf],
+        {},
+        _defaults(),
+        overrides={pdf: SigningPlanOverride(target="field", placement=placement)},
+    )
+    entry = plan.entries[0]
+    assert entry.status == "blocked"
+    assert entry.target == "blocked"
+    assert entry.blockers
+
+    result = BatchManager(signer=p12_signer).sign_plan(plan, {}, None, overwrite=False)
+    assert result.successful == 0
+    assert result.failed == 0
+    assert result.skipped == 1
+    assert not list(tmp_path.glob("form_signed*.pdf"))
+    assert pdf.read_bytes() == original
 
 
 # --- Explicit placement / label placement equals signed box -------------------

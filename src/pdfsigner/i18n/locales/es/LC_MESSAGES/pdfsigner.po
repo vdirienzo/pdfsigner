@@ -1362,3 +1362,133 @@ msgstr "Certificado de confianza — la validación falló: {}"
 
 msgid "Certificate trusted — signature is still not valid and trusted"
 msgstr "Certificado de confianza — la firma aún no es válida ni confiable"
+
+# Batch signing plan and label anchoring
+msgid "Blocked"
+msgstr "Bloqueado"
+
+msgid "Could not determine signature placement: {}"
+msgstr "No se pudo determinar la ubicación de la firma: {}"
+
+msgid "Could not resolve output path: {}"
+msgstr "No se pudo resolver la ruta de salida: {}"
+
+msgid "Creating a new field although the PDF has existing fields"
+msgstr "Se creará un campo nuevo aunque el PDF ya tiene campos existentes"
+
+msgid "Field '{}' has invalid widget geometry: {}"
+msgstr "El campo '{}' tiene geometría de widget no válida: {}"
+
+msgid "Field '{}' has no attached widget geometry"
+msgstr "El campo '{}' no tiene geometría de widget asociada"
+
+msgid "Field '{}' has no usable widget geometry"
+msgstr "El campo '{}' no tiene geometría de widget utilizable"
+
+msgid "Field '{}' has seed value constraints (/SV) that require explicit handling"
+msgstr "El campo '{}' tiene restricciones de valor semilla (/SV) que requieren gestión explícita"
+
+msgid "Field '{}': {}"
+msgstr "Campo '{}': {}"
+
+msgid "Field name override ignored because target is 'new'"
+msgstr "Se ignoró el nombre de campo especificado porque el destino es 'new'"
+
+msgid "File changed since the signing plan was created"
+msgstr "El archivo cambió desde que se creó el plan de firma"
+
+msgid "File no longer exists"
+msgstr "El archivo ya no existe"
+
+msgid "File not found: {}"
+msgstr "Archivo no encontrado: {}"
+
+msgid "Incorrect PDF password"
+msgstr "Contraseña del PDF incorrecta"
+
+msgid "Manual placement cannot be combined with target 'field'; existing fields keep their geometry"
+msgstr "La ubicación manual no se puede combinar con el destino 'field'; los campos existentes conservan su geometría"
+
+msgid "Manual placement ignored for invisible signature"
+msgstr "Se ignoró la ubicación manual para la firma invisible"
+
+msgid "Multiple usable signature fields available: {}"
+msgstr "Hay varios campos de firma utilizables disponibles: {}"
+
+msgid "Multiple usable signature fields require a choice"
+msgstr "Varios campos de firma utilizables requieren una elección"
+
+msgid "No free space found; using fallback placement which may overlap content"
+msgstr "No se encontró espacio libre; se usará la ubicación de respaldo, que puede superponerse al contenido"
+
+msgid "No text layer detected (image-only or scanned PDF); using free-space placement with low confidence (no OCR)"
+msgstr "No se detectó capa de texto (PDF solo de imagen o escaneado); se usará ubicación en espacio libre con baja confianza (sin OCR)"
+
+msgid "No usable signature fields are available"
+msgstr "No hay campos de firma utilizables disponibles"
+
+msgid "PDF could not be read for placement validation: {}"
+msgstr "No se pudo leer el PDF para validar la ubicación: {}"
+
+msgid "PDF could not be read for target revalidation: {}"
+msgstr "No se pudo leer el PDF para revalidar el destino: {}"
+
+msgid "PDF is unreadable or corrupt: {}"
+msgstr "El PDF no se puede leer o está dañado: {}"
+
+msgid "PDF permissions do not allow creating a new signature field; use the owner password"
+msgstr "Los permisos del PDF no permiten crear un campo de firma nuevo; use la contraseña del propietario"
+
+msgid "PDF permissions do not allow filling an existing signature field; use the owner password"
+msgstr "Los permisos del PDF no permiten completar un campo de firma existente; use la contraseña del propietario"
+
+msgid "Path is not a regular file: {}"
+msgstr "La ruta no es un archivo regular: {}"
+
+msgid "Placement may overlap existing page content"
+msgstr "La ubicación puede superponerse al contenido existente de la página"
+
+msgid "Placement page index {} is out of range ({} pages)"
+msgstr "El índice de página de la ubicación {} está fuera de rango ({} páginas)"
+
+msgid "Placement rectangle is outside the page bounds"
+msgstr "El rectángulo de ubicación está fuera de los límites de la página"
+
+msgid "Resolved placement is invalid: {}"
+msgstr "La ubicación resuelta no es válida: {}"
+
+msgid "Signature field '{}' is no longer available"
+msgstr "El campo de firma '{}' ya no está disponible"
+
+msgid "Signature field '{}' not found in PDF"
+msgstr "No se encontró el campo de firma '{}' en el PDF"
+
+msgid "Signature label found but no room nearby; using free-space placement"
+msgstr "Se encontró la etiqueta de firma pero no hay espacio cerca; se usará ubicación en espacio libre"
+
+msgid "Signature label not found; using free-space placement"
+msgstr "No se encontró la etiqueta de firma; se usará ubicación en espacio libre"
+
+msgid "Signing plan entry has no field name"
+msgstr "La entrada del plan de firma no tiene nombre de campo"
+
+msgid "Signing target is blocked"
+msgstr "El destino de firma está bloqueado"
+
+msgid "Skipped"
+msgstr "Omitido"
+
+msgid "Unknown signing plan target"
+msgstr "Destino del plan de firma desconocido"
+
+msgid "Unsupported PDF encryption: {}"
+msgstr "Cifrado de PDF no compatible: {}"
+
+msgid "Visible new signature target has no placement"
+msgstr "El destino de firma nueva visible no tiene ubicación"
+
+msgid "invalid PDF structure"
+msgstr "estructura de PDF no válida"
+
+msgid "unsupported security handler"
+msgstr "controlador de seguridad no admitido"
