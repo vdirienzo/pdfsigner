@@ -52,6 +52,14 @@ from pdfsigner.core.signer.signing_pipeline import (
 )
 from pdfsigner.core.signer.stamp_builder import build_stamp_style, render_template_stamp
 from pdfsigner.core.token.nss_handler import NSSHandler
+from pdfsigner.core.validator import post_sign as _post_sign_module
+from pdfsigner.core.validator.post_sign import (
+    VERIFICATION_SKIP_DISABLED,
+    VERIFICATION_SKIP_ENCRYPTED,
+    SignedOutputVerification,
+    verify_signed_output,
+)
+from pdfsigner.core.validator.validator_types import PAdESLevel, SignatureStatus
 from pdfsigner.exceptions import (
     ConfigurationError,
     PDFCorruptedError,
@@ -59,6 +67,8 @@ from pdfsigner.exceptions import (
     SigningError,
 )
 from pdfsigner.i18n import _
+
+_ORIGINAL_VERIFY_SIGNED_OUTPUT = verify_signed_output
 
 
 def _append_warning(warnings: list[str], message: str) -> None:
@@ -173,6 +183,10 @@ class SigningResult:
     error: str | None = None
     signed_at: datetime | None = None
     warnings: list[str] = field(default_factory=list)
+    verification: SignedOutputVerification | None = None
+    field_name: str | None = None
+    pades_level: PAdESLevel | None = None
+    verification_skipped_reason: str | None = None
 
 
 class SigningMode(str, Enum):
@@ -313,7 +327,7 @@ class PDFSigner:
         """Delegate to signing_pipeline.preprocess_pdf_with_stamps."""
         return preprocess_pdf_with_stamps(*args, **kwargs)
 
-    def _execute_signing(self, *args, **kwargs) -> None:
+    def _execute_signing(self, *args, **kwargs) -> str:
         """Delegate to signing_pipeline.execute_signing."""
         return execute_signing(*args, **kwargs)
 
@@ -498,6 +512,104 @@ class PDFSigner:
             )
 
     @staticmethod
+    def _skipped_verification(
+        field_name: str | None,
+        reason: str,
+        error: str,
+    ) -> SignedOutputVerification:
+        """Build an explicit unchecked verification result."""
+        return SignedOutputVerification(
+            checked=False,
+            signature_field=field_name,
+            valid=False,
+            trusted=False,
+            pades_level=PAdESLevel.UNKNOWN,
+            status=SignatureStatus.UNKNOWN,
+            reasons=(reason,),
+            error=error,
+        )
+
+    def _verify_signed_output_after_signing(
+        self,
+        *,
+        pdf_path: Path,
+        field_name: str | None,
+        password: str | None,
+        input_is_encrypted: bool,
+        settings: Any,
+        warnings: list[str],
+    ) -> tuple[SignedOutputVerification | None, PAdESLevel | None, str | None]:
+        """Auto-verify the committed output offline without raising."""
+        enabled = getattr(settings, "auto_verify_after_signing", True)
+        if not isinstance(enabled, bool):
+            enabled = bool(enabled)
+        if not enabled:
+            _append_warning(
+                warnings,
+                _("Verification skipped: automatic post-sign verification is disabled"),
+            )
+            return None, None, VERIFICATION_SKIP_DISABLED
+        if input_is_encrypted:
+            reason = _("Verification skipped: encrypted PDF")
+            _append_warning(warnings, reason)
+            return (
+                self._skipped_verification(
+                    field_name,
+                    reason,
+                    VERIFICATION_SKIP_ENCRYPTED,
+                ),
+                None,
+                VERIFICATION_SKIP_ENCRYPTED,
+            )
+
+        try:
+            verifier = verify_signed_output
+            if verifier is _ORIGINAL_VERIFY_SIGNED_OUTPUT:
+                verifier = _post_sign_module.verify_signed_output
+            verification = verifier(
+                pdf_path,
+                signature_field=field_name,
+                password=password,
+            )
+        except Exception as exc:
+            message = _("Post-sign verification failed: {}").format(exc)
+            _append_warning(warnings, message)
+            return (
+                self._skipped_verification(
+                    field_name,
+                    message,
+                    str(exc).strip() or type(exc).__name__,
+                ),
+                None,
+                None,
+            )
+
+        pades_level = verification.pades_level if verification.checked else None
+        if not verification.checked:
+            detail = (
+                verification.error
+                or (verification.reasons[0] if verification.reasons else "")
+                or _("unknown reason")
+            )
+            _append_warning(
+                warnings,
+                _("Post-sign verification could not be completed: {}").format(detail),
+            )
+        elif not verification.valid:
+            detail = (
+                verification.error
+                or (verification.reasons[0] if verification.reasons else "")
+                or _("invalid signature")
+            )
+            _append_warning(
+                warnings,
+                _("Post-sign verification failed: {}").format(detail),
+            )
+        elif not verification.trusted:
+            _append_warning(warnings, _("Signature intact, certificate untrusted"))
+        return verification, pades_level, None
+
+    @staticmethod
     def _same_path(first: Path, second: Path) -> bool:
         """Return True when two paths refer to the same file."""
         if os.path.abspath(os.fspath(first)) == os.path.abspath(os.fspath(second)):
@@ -575,6 +687,7 @@ class PDFSigner:
 
         signer = None
         signer_name = None
+        resolved_field_name: str | None = field_name
         temp_output: Path | None = None
         committed = False
         auto_output = not explicit_output
@@ -635,7 +748,7 @@ class PDFSigner:
             if field_name is not None:
                 # Existing field mode: never create fields or preprocess stamps.
                 try:
-                    self._execute_signing(
+                    signed_field = self._execute_signing(
                         input_path,
                         temp_output,
                         input_path,
@@ -656,6 +769,10 @@ class PDFSigner:
                 except Exception as exc:
                     self._record_signature_timestamp_failure(exc, timestamp_monitor, warnings)
                     raise
+                if isinstance(signed_field, str) and signed_field:
+                    resolved_field_name = signed_field
+                else:
+                    resolved_field_name = field_name
             else:
                 # Phase 2: Create signature fields
                 from pdfsigner.core.signer.signature_field import (
@@ -691,7 +808,7 @@ class PDFSigner:
 
                 # Phase 4: Execute signing into the sibling temp file
                 try:
-                    self._execute_signing(
+                    signed_field = self._execute_signing(
                         pdf_to_sign,
                         temp_output,
                         input_path,
@@ -714,6 +831,14 @@ class PDFSigner:
                 finally:
                     if temp_pdf_path and temp_pdf_path.exists():
                         temp_pdf_path.unlink()
+                if isinstance(signed_field, str) and signed_field:
+                    resolved_field_name = signed_field
+                else:
+                    field_spec = getattr(field_result, "field_spec", None)
+                    fallback_name = getattr(field_spec, "sig_field_name", None)
+                    if not isinstance(fallback_name, str) or not fallback_name:
+                        fallback_name = None
+                    resolved_field_name = fallback_name or resolved_field_name
 
             # Phase 5: Embed LTV validation info (DSS) on the temp file
             input_is_encrypted = is_encrypted_pdf(input_path)
@@ -812,12 +937,29 @@ class PDFSigner:
             except Exception as audit_error:
                 logger.warning(f"Could not record signing success audit event: {audit_error}")
 
+            (
+                verification,
+                pades_level,
+                verification_skipped_reason,
+            ) = self._verify_signed_output_after_signing(
+                pdf_path=target_path,
+                field_name=resolved_field_name,
+                password=password,
+                input_is_encrypted=input_is_encrypted,
+                settings=settings,
+                warnings=warnings,
+            )
+
             return SigningResult(
                 success=True,
                 input_path=input_path,
                 output_path=target_path,
                 signed_at=datetime.now(UTC),
                 warnings=warnings,
+                verification=verification,
+                field_name=resolved_field_name,
+                pades_level=pades_level,
+                verification_skipped_reason=verification_skipped_reason,
             )
 
         except (PDFCorruptedError, PDFProtectedError) as e:

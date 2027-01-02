@@ -755,6 +755,9 @@ class TestMainWindowP12:
                         success=True,
                         input_path=pdf,
                         output_path=tmp_path / "p12-sign_signed.pdf",
+                        verified=True,
+                        trusted=True,
+                        pades_level="B-B",
                     )
                 ],
                 dry_run=False,
@@ -856,11 +859,17 @@ class TestMainWindowP12:
                         success=True,
                         input_path=first,
                         output_path=tmp_path / "first_signed (2).pdf",
+                        verified=True,
+                        trusted=True,
+                        pades_level="B-B",
                     ),
                     SignFileResult(
                         success=True,
                         input_path=second,
                         output_path=tmp_path / "second_signed.pdf",
+                        verified=True,
+                        trusted=True,
+                        pades_level="B-B",
                     ),
                 ],
                 dry_run=False,
@@ -901,7 +910,12 @@ class TestMainWindowP12:
         assert attempts[0]["location"] == "Buenos Aires"
         assert attempts[1]["location"] == "Buenos Aires"
         assert errors == []
-        assert window.file_list.get_files() == [first, second]
+        assert window.file_list.get_files() == [
+            first,
+            second,
+            tmp_path / "first_signed (2).pdf",
+            tmp_path / "second_signed.pdf",
+        ]
         assert existing.read_bytes() == b"keep previous output"
 
     def test_p12_password_rejected_cancel_preserves_files(

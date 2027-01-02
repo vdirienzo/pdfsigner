@@ -172,8 +172,12 @@ async def get_sign_status(
         created_at=job.created_at.isoformat(),
         completed_at=job.completed_at.isoformat() if job.completed_at else None,
         error=job.error,
+        error_code=job.error_code,
         download_url=download_url,
         pades_level=job.pades_level,
+        verified=job.verified,
+        trusted=job.trusted,
+        warnings=list(job.warnings),
     )
 
 

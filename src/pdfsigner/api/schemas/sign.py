@@ -45,8 +45,7 @@ class SignRequest(BaseModel):
         None,
         max_length=64,
         description=(
-            "Page for signature: first, last, all, or number "
-            "(None uses configured default)"
+            "Page for signature: first, last, all, or number (None uses configured default)"
         ),
     )
     tsa_url: str | None = Field(
@@ -92,5 +91,9 @@ class SignJobStatus(BaseModel):
     created_at: str = Field(..., max_length=64)
     completed_at: str | None = Field(None, max_length=64)
     error: str | None = Field(None, max_length=4096)
+    error_code: str | None = Field(None, max_length=128)
     download_url: str | None = Field(None, max_length=1024)
     pades_level: str | None = None
+    verified: bool | None = None
+    trusted: bool | None = None
+    warnings: list[str] = Field(default_factory=list)

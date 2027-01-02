@@ -851,3 +851,71 @@ msgstr "Zusätzliche TSA-URLs für Archivzeitstempel, eine pro Zeile; die primä
 
 msgid "Caveats: {caveats} (+{count} more)"
 msgstr "Einschränkungen: {caveats} (+{count} weitere)"
+msgid "Verification skipped: automatic post-sign verification is disabled"
+msgstr "Verifizierung übersprungen: Die automatische Verifizierung nach dem Signieren ist deaktiviert"
+
+msgid "Verification skipped: encrypted PDF"
+msgstr "Verifizierung übersprungen: verschlüsselte PDF"
+
+msgid "Post-sign verification failed: {}"
+msgstr "Verifizierung nach dem Signieren fehlgeschlagen: {}"
+
+msgid "unknown reason"
+msgstr "unbekannter Grund"
+
+msgid "invalid signature"
+msgstr "ungültige Signatur"
+
+msgid "Post-sign verification could not be completed: {}"
+msgstr "Verifizierung nach dem Signieren konnte nicht abgeschlossen werden: {}"
+
+msgid "Signature intact, certificate untrusted"
+msgstr "Signatur intakt, Zertifikat nicht vertrauenswürdig"
+
+msgid "Verification skipped: {}"
+msgstr "Verifizierung übersprungen: {}"
+
+msgid "Verification skipped"
+msgstr "Verifizierung übersprungen"
+
+msgid "Verification failed: {}"
+msgstr "Verifizierung fehlgeschlagen: {}"
+
+msgid "Verification failed"
+msgstr "Verifizierung fehlgeschlagen"
+
+msgid "Signed → {}"
+msgstr "Signiert → {}"
+
+msgid "Verified · {}"
+msgstr "Verifiziert · {}"
+
+msgid "Verified"
+msgstr "Verifiziert"
+
+msgid "Verification not checked"
+msgstr "Verifizierung nicht geprüft"
+
+msgid "Signed {} file(s) successfully; all verified"
+msgstr "{} Datei(en) erfolgreich signiert; alle verifiziert"
+
+msgid "Signed {} file(s); verification failed"
+msgstr "{} Datei(en) signiert; Verifizierung fehlgeschlagen"
+
+msgid "Signed {} file(s); certificate untrusted"
+msgstr "{} Datei(en) signiert; Zertifikat nicht vertrauenswürdig"
+
+msgid "Signed {} file(s); verification skipped"
+msgstr "{} Datei(en) signiert; Verifizierung übersprungen"
+
+msgid "Signed {} file(s); verification incomplete"
+msgstr "{} Datei(en) signiert; Verifizierung unvollständig"
+
+msgid "Signed {} file(s); {}"
+msgstr "{} Datei(en) signiert; {}"
+
+msgid "Signature"
+msgstr "Signatur"
+
+msgid "Verification skipped: dry-run mode"
+msgstr "Verifizierung übersprungen: Simulationsmodus"

@@ -582,9 +582,7 @@ class TestSignCommandPdfPasswords:
         assert "Password required" in out
         assert "1 successful, 1 failed" in out
 
-    def test_real_sign_prints_per_file_warnings_on_success(
-        self, tmp_path, monkeypatch, capsys
-    ):
+    def test_real_sign_prints_per_file_warnings_on_success(self, tmp_path, monkeypatch, capsys):
         pdf = _make_pdf(tmp_path / "warnings.pdf")
         warnings = [
             "LTV skipped: encrypted PDF",
@@ -1105,3 +1103,148 @@ class TestCLISignAppearanceDefaults:
         assert appearance.page == "first"
         assert appearance.template == ""
         assert captured["page"] == "first"
+
+
+class TestCliPostSignVerification:
+    def _patch_real_sign(self, monkeypatch, tmp_path, signer):
+        from tests.unit.test_cli import TestSignCommandFieldOption
+
+        TestSignCommandFieldOption()._patch_real_sign_dependencies(monkeypatch, tmp_path, signer)
+
+    def _args(self):
+        return SimpleNamespace(
+            cert=None,
+            page="last",
+            visible=False,
+            qr_code=False,
+            reason=None,
+            location=None,
+            contact=None,
+            overwrite=False,
+            field=None,
+            scan_phi=False,
+        )
+
+    def test_real_sign_prints_verification_status_and_pades_level(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from pdfsigner.core.certificate.pkcs12_certificate import create_pkcs12_signer
+
+        p12_path, password = create_basic_pkcs12(tmp_path / "signer.p12")
+        signer = create_pkcs12_signer(p12_path, password)
+        self._patch_real_sign(monkeypatch, tmp_path, signer)
+        pdf = _make_pdf(tmp_path / "cli_verify.pdf")
+
+        result = _sign_real(self._args(), [pdf])
+
+        assert result == 0, capsys.readouterr().out
+        output = tmp_path / "cli_verify_signed.pdf"
+        assert output.exists()
+        out = capsys.readouterr().out
+        assert "cli_verify_signed.pdf" in out
+        assert "untrusted" in out.lower()
+        assert "B-B" in out
+
+    def test_verification_failure_warns_but_preserves_signed_output_and_success(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from pdfsigner.core.certificate.pkcs12_certificate import create_pkcs12_signer
+        from pdfsigner.core.validator.post_sign import SignedOutputVerification
+        from pdfsigner.core.validator.validator_types import PAdESLevel, SignatureStatus
+
+        p12_path, password = create_basic_pkcs12(tmp_path / "signer.p12")
+        signer = create_pkcs12_signer(p12_path, password)
+        self._patch_real_sign(monkeypatch, tmp_path, signer)
+        monkeypatch.setattr(
+            "pdfsigner.core.signer.pdf_signer.verify_signed_output",
+            lambda *args, **kwargs: SignedOutputVerification(
+                checked=True,
+                signature_field="Signature1",
+                valid=False,
+                trusted=False,
+                pades_level=PAdESLevel.UNKNOWN,
+                status=SignatureStatus.INVALID,
+                reasons=("Signature has been modified",),
+                error=None,
+            ),
+        )
+        pdf = _make_pdf(tmp_path / "cli_invalid.pdf")
+
+        result = _sign_real(self._args(), [pdf])
+
+        assert result == 0
+        output = tmp_path / "cli_invalid_signed.pdf"
+        assert output.exists()
+        out = capsys.readouterr().out
+        assert "verification failed" in out.lower()
+        assert out.count("Signature has been modified") == 1
+
+    def test_dry_run_prints_verification_skipped_warning(self, tmp_path, monkeypatch, capsys):
+        from pdfsigner.core.mock import MockBatchManager
+
+        pdf = _make_pdf(tmp_path / "dry_verify.pdf")
+        monkeypatch.setattr("pdfsigner.cli.sign.get_pin_from_user", lambda: "1234")
+        monkeypatch.setattr("pdfsigner.core.mock.mock_batch.time.sleep", lambda _s: None)
+        monkeypatch.setattr(MockBatchManager, "sign_batch", MockBatchManager.sign_batch)
+        args = SimpleNamespace(
+            page="last",
+            visible=True,
+            qr_code=False,
+            overwrite=False,
+            field=None,
+        )
+        # Ensure the mock manager uses zero delay for speed.
+        original_init = MockBatchManager.__init__
+
+        def fast_init(self, *a, **k):
+            original_init(self, *a, **k)
+            self.delay = 0.0
+
+        monkeypatch.setattr(MockBatchManager, "__init__", fast_init)
+
+        result = _sign_dry_run(args, [pdf])
+
+        assert result == 0
+        assert (tmp_path / "dry_verify_signed.pdf").exists()
+        out = capsys.readouterr().out
+        assert out.count("Verification skipped: dry-run mode") == 1
+
+
+def test_spanish_skip_status_has_no_double_prefix_or_duplicate(capsys):
+    from pdfsigner import i18n
+    from pdfsigner.cli.sign import _print_result_verification, _print_result_warnings
+    from pdfsigner.core.validator.post_sign import SignedOutputVerification
+    from pdfsigner.core.validator.validator_types import PAdESLevel, SignatureStatus
+
+    previous = i18n._current_translation
+    try:
+        i18n.set_language("es")
+        item = SigningResult(
+            success=True,
+            input_path=Path("secret.pdf"),
+            output_path=Path("secret_signed.pdf"),
+            warnings=["Verificación omitida: PDF cifrado"],
+            verification=SignedOutputVerification(
+                checked=False,
+                signature_field="Signature1",
+                valid=False,
+                trusted=False,
+                pades_level=PAdESLevel.UNKNOWN,
+                status=SignatureStatus.UNKNOWN,
+                reasons=("Verificación omitida: PDF cifrado",),
+                error="encrypted_pdf",
+            ),
+            verification_skipped_reason="encrypted_pdf",
+        )
+        batch = BatchResult(total=1, successful=1, failed=0, results=[item])
+
+        _print_result_verification(batch)
+        _print_result_warnings(batch)
+        out = capsys.readouterr().out
+
+        assert out.count("Verificación omitida: PDF cifrado") == 1
+        assert "Verificación omitida: Verificación omitida" not in out
+        assert "Verification skipped" not in out
+        assert "secret_signed.pdf" in out
+    finally:
+        i18n._current_translation = previous

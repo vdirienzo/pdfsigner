@@ -751,12 +751,16 @@ class TestMainWindowSigning:
         output = tmp_path / "contract_signed.pdf"
         assert output.exists()
         assert window.file_list.get_status(pdf) == "signed"
-        assert "Saved as contract_signed.pdf" in window.file_list.get_message(pdf)
+        assert window.file_list.get_message(pdf) == "Signed → contract_signed.pdf"
+        assert (tmp_path / "contract_signed.pdf") in window.file_list.get_files()
+        assert window.file_list.get_status(tmp_path / "contract_signed.pdf") == "warning"
         assert window.findChild(ProgressDialog) is None
         assert not hasattr(window, "_progress_dialog")
-        assert window.job_panel.status == "done"
+        assert window.job_panel.status == "warning"
         assert window.job_panel.busy is False
-        assert window.job_panel.message_label.text() == "Signed 1 file(s) successfully"
+        assert window.job_panel.message_label.text() == "Signed 1 file(s); verification skipped"
+        assert window.toast.property("tone") == "warning"
+        assert "Verification skipped: dry-run mode" in window.job_panel.warnings_label.text()
         assert not window.job_panel.open_folder_button.isHidden()
         assert window.job_panel.cancel_button.isHidden()
         assert window.job_panel.progress_bar.isHidden()
@@ -920,7 +924,7 @@ class TestMainWindowSigning:
         assert output.exists()
         assert existing.read_bytes() == b"previous signed output"
         assert window.file_list.get_status(pdf) == "signed"
-        assert "Saved as contract_signed (2).pdf" in window.file_list.get_message(pdf)
+        assert window.file_list.get_message(pdf) == "Signed → contract_signed (2).pdf"
 
     def test_conflict_replace_uses_overwrite_true(
         self, make_window, gui_env, tmp_path, monkeypatch
@@ -1139,6 +1143,9 @@ class TestMainWindowSigning:
                             "LTV skipped for encrypted PDF",
                             "Archive timestamp skipped",
                         ],
+                        verified=True,
+                        trusted=True,
+                        pades_level="B-B",
                     )
                 ],
                 dry_run=True,
@@ -1283,6 +1290,9 @@ class TestMainWindowSigning:
                         success=True,
                         input_path=pdf,
                         output_path=tmp_path / "inline_signed.pdf",
+                        verified=True,
+                        trusted=True,
+                        pades_level="B-B",
                     )
                 ],
                 dry_run=True,
@@ -1662,6 +1672,9 @@ class TestMainWindowSigning:
                             success=True,
                             input_path=pdf,
                             output_path=tmp_path / "single-pin_signed.pdf",
+                            verified=True,
+                            trusted=True,
+                            pades_level="B-B",
                         )
                     ],
                     dry_run=False,

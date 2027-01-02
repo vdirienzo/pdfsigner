@@ -26,6 +26,8 @@ from pdfsigner.core.signer.output_paths import (
     release_output_path,
     reserve_output_path,
 )
+from pdfsigner.core.validator.post_sign import VERIFICATION_SKIP_DRY_RUN
+from pdfsigner.i18n import _ as translate
 
 MM_TO_PT = 72 / 25.4
 
@@ -116,6 +118,10 @@ class MockSigningResult:
     error: str | None = None
     signed_at: datetime | None = None
     warnings: list[str] = field(default_factory=list)
+    verification: object | None = None
+    field_name: str | None = None
+    pades_level: object | None = None
+    verification_skipped_reason: str | None = None
 
 
 @dataclass
@@ -339,6 +345,10 @@ class MockBatchManager:
                 logger.info(f"[DRY-RUN] Signed: {pdf_path.name} → {output_path.name}")
                 successful += 1
 
+                verification_warning = translate("Verification skipped: dry-run mode")
+                if verification_warning not in warnings:
+                    warnings.append(verification_warning)
+
                 # Add result
                 results.append(
                     MockSigningResult(
@@ -347,6 +357,8 @@ class MockBatchManager:
                         output_path=output_path,
                         signed_at=datetime.now(UTC),
                         warnings=warnings,
+                        field_name=field_name,
+                        verification_skipped_reason=VERIFICATION_SKIP_DRY_RUN,
                     )
                 )
 

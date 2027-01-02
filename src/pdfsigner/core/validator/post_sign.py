@@ -25,8 +25,43 @@ from pdfsigner.core.validator.validator_types import (
     SignatureStatus,
     ValidationResult,
 )
+from pdfsigner.i18n import _
 
-__all__ = ["SignedOutputVerification", "verify_signed_output"]
+VERIFICATION_SKIP_ENCRYPTED = "encrypted_pdf"
+VERIFICATION_SKIP_DISABLED = "verification_disabled"
+VERIFICATION_SKIP_DRY_RUN = "dry_run"
+VERIFICATION_SKIP_REASONS = frozenset(
+    {
+        VERIFICATION_SKIP_ENCRYPTED,
+        VERIFICATION_SKIP_DISABLED,
+        VERIFICATION_SKIP_DRY_RUN,
+    }
+)
+
+__all__ = [
+    "SignedOutputVerification",
+    "VERIFICATION_SKIP_DISABLED",
+    "VERIFICATION_SKIP_DRY_RUN",
+    "VERIFICATION_SKIP_ENCRYPTED",
+    "VERIFICATION_SKIP_REASONS",
+    "format_verification_skip_reason",
+    "verify_signed_output",
+]
+
+
+def format_verification_skip_reason(reason: str | None, detail: str = "") -> str:
+    """Return the localized explanation for a structured verification skip."""
+    if reason == VERIFICATION_SKIP_ENCRYPTED:
+        return _("Verification skipped: encrypted PDF")
+    if reason == VERIFICATION_SKIP_DISABLED:
+        return _("Verification skipped: automatic post-sign verification is disabled")
+    if reason == VERIFICATION_SKIP_DRY_RUN:
+        return _("Verification skipped: dry-run mode")
+    cleaned = str(detail).strip()
+    if cleaned:
+        return _("Verification skipped: {}").format(cleaned)
+    return _("Verification skipped")
+
 
 _ENCRYPTED_ERROR_CODES = frozenset(
     {
