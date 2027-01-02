@@ -11,10 +11,12 @@ require PDFValidator state.
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 from loguru import logger
 from pyhanko.pdf_utils.reader import PdfFileReader
 
+from pdfsigner.core.validator.pades_assessment import assess_pades_level
 from pdfsigner.core.validator.validator_types import (
     LTVInfo,
     PAdESLevel,
@@ -124,7 +126,10 @@ def create_error_info(field_name: str, error: str) -> SignatureInfo:
         chain_validation_result=None,
         revocation_status=None,
         revocation_message=None,
-        ltv_info=None,
+        ltv_info=LTVInfo(
+            pades_level=PAdESLevel.UNKNOWN,
+            reasons=[f"Signature validation error: {error}"],
+        ),
     )
 
 
@@ -175,7 +180,10 @@ def create_hybrid_pdf_info(field_name: str, sig) -> SignatureInfo:
         chain_validation_result=None,
         revocation_status=None,
         revocation_message=None,
-        ltv_info=None,
+        ltv_info=LTVInfo(
+            pades_level=PAdESLevel.UNKNOWN,
+            reasons=["PAdES level cannot be assessed for hybrid-reference PDFs"],
+        ),
     )
 
 
@@ -229,38 +237,50 @@ def detect_pades_level(
     reader: PdfFileReader,
     has_timestamp: bool,
 ) -> LTVInfo:
-    """Detect PAdES compliance level of a signature.
+    """Deprecated legacy helper that delegates to per-signature assessment.
 
-    Args:
-        pdf_path: Path to PDF
-        reader: PDF reader
-        has_timestamp: Whether signature has a timestamp
-
-    Returns:
-        LTVInfo with detected level and details
+    Prefer :func:`assess_pades_level` which evaluates VRI evidence, complete
+    revocation information and document timestamp revision coverage for a
+    specific signature.
     """
-    ltv_info = LTVInfo()
+    try:
+        signatures = list(reader.embedded_regular_signatures)
+    except Exception as exc:
+        logger.debug(f"Could not enumerate signatures for legacy PAdES detection: {exc}")
+        signatures = []
 
+    timestamp_validity = None
+    if has_timestamp:
+        timestamp_validity = SimpleNamespace(valid=True, intact=True, trusted=True)
+    status = SimpleNamespace(
+        intact=True,
+        valid=True,
+        docmdp_ok=True,
+        seed_value_ok=True,
+        timestamp_validity=timestamp_validity,
+    )
+    if signatures:
+        return assess_pades_level(
+            Path(pdf_path),
+            reader,
+            signatures[-1],
+            status=status,
+            doc_timestamps=None,
+        )
+
+    info = LTVInfo(
+        pades_level=PAdESLevel.B_T if has_timestamp else PAdESLevel.B_B,
+        has_archive_timestamp=False,
+        reasons=[
+            "Legacy PAdES detection found no embedded regular signature; "
+            "using timestamp presence only"
+        ],
+    )
     has_dss, has_ocsp, has_crl = check_dss_present(reader)
-    ltv_info.has_dss = has_dss
-    ltv_info.has_ocsp_in_dss = has_ocsp
-    ltv_info.has_crl_in_dss = has_crl
-
-    archive_timestamps = get_archive_timestamps(pdf_path)
-    ltv_info.archive_timestamps = archive_timestamps
-    ltv_info.has_archive_timestamp = len(archive_timestamps) > 0
-
-    if ltv_info.has_archive_timestamp:
-        ltv_info.pades_level = PAdESLevel.B_LTA
-    elif has_dss:
-        ltv_info.pades_level = PAdESLevel.B_LT
-    elif has_timestamp:
-        ltv_info.pades_level = PAdESLevel.B_T
-    else:
-        ltv_info.pades_level = PAdESLevel.B_B
-
-    logger.debug(f"Detected PAdES level: {ltv_info.pades_level.value}")
-    return ltv_info
+    info.has_dss = has_dss
+    info.has_ocsp_in_dss = has_ocsp
+    info.has_crl_in_dss = has_crl
+    return info
 
 
 def check_eidas_qualification(cert_der: bytes) -> tuple[str | None, str | None]:

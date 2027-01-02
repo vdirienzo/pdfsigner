@@ -18,6 +18,8 @@ from pdfsigner.core.reports.report_generator import (
     ValidationReportGenerator,
 )
 from pdfsigner.core.validator.pdf_validator import (
+    LTVInfo,
+    PAdESLevel,
     SignatureInfo,
     SignatureStatus,
     ValidationResult,
@@ -667,3 +669,69 @@ def test_csv_emits_one_row_per_signature_with_trust_fields():
     assert row2["Revocation Source"] == "revocation not checked"
     assert row2["Timestamp Trusted"] == "No"
     assert row2["Validation Time"] == "2026-03-02 09:45:00"
+
+
+def test_reports_include_pades_level_and_reasons():
+    ltv = LTVInfo(
+        pades_level=PAdESLevel.B_LT,
+        reasons=[
+            "PAdES B-LT: VRI entry and complete revocation information present",
+            "Valid and intact signature timestamp found",
+        ],
+        has_dss=True,
+        has_vri_for_signature=True,
+        has_complete_revinfo=True,
+    )
+    sig = SignatureInfo(
+        signer_name="PAdES Signer",
+        signer_email="signer@example.com",
+        signing_time=datetime(2024, 5, 1, 10, 0),
+        is_timestamp_valid=True,
+        certificate_issuer="Test CA",
+        certificate_serial="abc123",
+        certificate_valid_from=datetime(2023, 1, 1),
+        certificate_valid_to=datetime(2026, 1, 1),
+        status=SignatureStatus.VALID,
+        status_message="Valid and trusted signature",
+        field_name="Signature1",
+        covers_whole_document=True,
+        is_modification_allowed=False,
+        page_number=1,
+        trusted=True,
+        integrity_ok=True,
+        timestamp_trusted=True,
+        ltv_info=ltv,
+    )
+    result = ValidationResult(
+        file_path=Path("/documents/pades.pdf"),
+        is_signed=True,
+        signature_count=1,
+        all_valid=True,
+        all_trusted=True,
+        signatures=[sig],
+    )
+    generator = ValidationReportGenerator()
+    data = json.loads(generator.generate_json([result]))
+    sig_data = data["files"][0]["signatures"][0]
+    assert sig_data["pades_level"] == "B-LT"
+    assert sig_data["pades_reasons"] == ltv.reasons
+    assert sig_data["ltv_info"]["reasons"] == ltv.reasons
+    assert sig_data["ltv_info"]["has_vri_for_signature"] is True
+    assert sig_data["ltv_info"]["has_complete_revinfo"] is True
+
+    csv_text = generator.generate_csv([result])
+    assert "PAdES Level" in csv_text
+    assert "PAdES Reasons" in csv_text
+    assert "B-LT" in csv_text
+    assert "VRI entry" in csv_text
+
+    pdf_report = generator.generate_pdf([result])
+    assert pdf_report.startswith(b"%PDF")
+
+    from pdfsigner.core.validator.validation_report import generate_eidas_report
+
+    eidas = generate_eidas_report(result, Path("/documents/pades.pdf"))
+    eidas_sig = eidas["signatures"][0]
+    assert eidas_sig["pades_level"] == "B-LT"
+    assert eidas_sig["pades_reasons"] == ltv.reasons
+    assert eidas_sig["signature_attributes"]["pades_reasons"] == ltv.reasons

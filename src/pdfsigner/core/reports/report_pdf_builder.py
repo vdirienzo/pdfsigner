@@ -6,6 +6,7 @@ Contains ReportLab-based PDF generation (summary, details, certificate info).
 """
 
 import io
+from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
@@ -242,22 +243,30 @@ def generate_certificate_details(results: list[ValidationResult], styles: dict) 
                 else "N/A"
             )
             timestamp_text = "trusted" if sig.timestamp_trusted else "not trusted"
+            pades_level = "unknown"
+            pades_reasons = ""
+            if sig.ltv_info is not None:
+                pades_level = sig.ltv_info.pades_level.value
+                pades_reasons = "; ".join(sig.ltv_info.reasons)
+            revocation_label = sig.revocation_source or "revocation not checked"
             cert_text = f"""
             <para fontSize="8">
             <b>Signature {i}:</b><br/>
-            &nbsp;&nbsp;Signer: {sig.signer_name}<br/>
-            &nbsp;&nbsp;Email: {sig.signer_email or "N/A"}<br/>
-            &nbsp;&nbsp;Issuer: {sig.certificate_issuer}<br/>
+            &nbsp;&nbsp;Signer: {escape(sig.signer_name or "")}<br/>
+            &nbsp;&nbsp;Email: {escape(sig.signer_email or "N/A")}<br/>
+            &nbsp;&nbsp;Issuer: {escape(sig.certificate_issuer or "")}<br/>
             &nbsp;&nbsp;Valid: {valid_from} to {valid_to}<br/>
             &nbsp;&nbsp;Status: {sig.status.value}<br/>
+            &nbsp;&nbsp;PAdES Level: {escape(pades_level)}<br/>
+            &nbsp;&nbsp;PAdES Reasons: {escape(pades_reasons or "N/A")}<br/>
             &nbsp;&nbsp;Trusted: {"Yes" if sig.trusted else "No"}<br/>
             &nbsp;&nbsp;Integrity OK: {"Yes" if sig.integrity_ok else "No"}<br/>
-            &nbsp;&nbsp;Trust anchor: {sig.trust_anchor or "N/A"}<br/>
-            &nbsp;&nbsp;Trust problem: {sig.trust_problem or "N/A"}<br/>
-            &nbsp;&nbsp;Revocation source: {sig.revocation_source or "revocation not checked"}<br/>
+            &nbsp;&nbsp;Trust anchor: {escape(sig.trust_anchor or "N/A")}<br/>
+            &nbsp;&nbsp;Trust problem: {escape(sig.trust_problem or "N/A")}<br/>
+            &nbsp;&nbsp;Revocation source: {escape(revocation_label)}<br/>
             &nbsp;&nbsp;Timestamp: {timestamp_text}<br/>
             &nbsp;&nbsp;Validation time: {validation_time}<br/>
-            &nbsp;&nbsp;Message: {sig.status_message}
+            &nbsp;&nbsp;Message: {escape(sig.status_message or "")}
             </para>
             """
             elements.append(Paragraph(cert_text, styles["Normal"]))

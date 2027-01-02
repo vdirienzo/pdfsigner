@@ -113,6 +113,8 @@ class ValidationReportGenerator:
         "Timestamp Trusted",
         "Validation Time",
         "Error",
+        "PAdES Level",
+        "PAdES Reasons",
     ]
 
     def _build_csv_row_for_signature(
@@ -132,6 +134,8 @@ class ValidationReportGenerator:
         revocation_source = ""
         timestamp_trusted = ""
         validation_time = ""
+        pades_level = ""
+        pades_reasons = ""
 
         if sig is not None:
             signer_name = sig.signer_name
@@ -152,6 +156,9 @@ class ValidationReportGenerator:
             validation_time = (
                 sig.validation_time.strftime("%Y-%m-%d %H:%M:%S") if sig.validation_time else ""
             )
+            if sig.ltv_info is not None:
+                pades_level = sig.ltv_info.pades_level.value
+                pades_reasons = "; ".join(sig.ltv_info.reasons)
 
         return [
             result.file_path.name,
@@ -173,6 +180,8 @@ class ValidationReportGenerator:
             timestamp_trusted,
             validation_time,
             result.error or "",
+            pades_level,
+            pades_reasons,
         ]
 
     def _build_csv_rows(self, result: ValidationResult) -> list[list]:
@@ -254,6 +263,24 @@ class ValidationReportGenerator:
             }
 
             for sig in result.signatures:
+                ltv = sig.ltv_info
+                pades_level = ltv.pades_level.value if ltv is not None else "unknown"
+                pades_reasons = list(ltv.reasons) if ltv is not None else []
+                ltv_data = None
+                if ltv is not None:
+                    ltv_data = {
+                        "pades_level": pades_level,
+                        "reasons": pades_reasons,
+                        "has_dss": ltv.has_dss,
+                        "has_ocsp_in_dss": ltv.has_ocsp_in_dss,
+                        "has_crl_in_dss": ltv.has_crl_in_dss,
+                        "has_archive_timestamp": ltv.has_archive_timestamp,
+                        "has_vri_for_signature": ltv.has_vri_for_signature,
+                        "has_complete_revinfo": ltv.has_complete_revinfo,
+                        "archive_timestamp_valid": ltv.archive_timestamp_valid,
+                        "archive_timestamp_covers_dss": ltv.archive_timestamp_covers_dss,
+                        "archive_timestamp_count": len(ltv.archive_timestamps),
+                    }
                 sig_data = {
                     "signer_name": sig.signer_name,
                     "signer_email": sig.signer_email,
@@ -288,6 +315,9 @@ class ValidationReportGenerator:
                     "covers_whole_document": sig.covers_whole_document,
                     "is_modification_allowed": sig.is_modification_allowed,
                     "page_number": sig.page_number,
+                    "pades_level": pades_level,
+                    "pades_reasons": pades_reasons,
+                    "ltv_info": ltv_data,
                 }
                 signatures_list.append(sig_data)
 
