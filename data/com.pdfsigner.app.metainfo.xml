@@ -7,7 +7,7 @@
 <component type="desktop-application">
   <id>com.pdfsigner.app</id>
   <name>PDFSigner</name>
-  <summary>Sign PDF documents with USB cryptographic tokens</summary>
+  <summary>Sign and validate PDFs with PKCS#11 tokens or PKCS#12 certificates</summary>
   <metadata_license>MIT</metadata_license>
   <project_license>MIT</project_license>
   <developer id="com.github.vdirienzo">
@@ -15,15 +15,17 @@
   </developer>
 
   <description>
-    <p>PDFSigner is a PySide6 (Qt 6) application for digitally signing PDF documents
-    using USB cryptographic tokens (PKCS#11). Features include:</p>
+    <p>PDFSigner is a PySide6 (Qt 6) desktop application and CLI for signing and
+    validating PDF documents with USB cryptographic tokens (PKCS#11/NSS) or
+    PKCS#12 certificate files. Features include:</p>
     <ul>
-      <li>PAdES-LTV signatures with TSA timestamp</li>
-      <li>Support for multiple token types (SafeNet, YubiKey, Nitrokey, OpenSC)</li>
-      <li>Batch signing with PIN cache</li>
-      <li>Visible signature stamps with smart positioning</li>
-      <li>Signature validation</li>
-      <li>Dry-run mode for testing without real token</li>
+      <li>PAdES B-LT/B-LTA signatures with TSA timestamps, DSS embedding and archive timestamps</li>
+      <li>PKCS#11 tokens (SafeNet, YubiKey, Nitrokey, OpenSC, SoftHSM) and PKCS#12 files</li>
+      <li>Trusted validation with native OS trust roots, custom CAs, revocation checks and Trust Issuer</li>
+      <li>Encrypted PDF signing and validation preserving /Encrypt and permissions incrementally</li>
+      <li>Existing AcroForm /Sig fields and a reviewable batch signing plan with collision-safe outputs</li>
+      <li>Visible signature stamps with smart positioning, offline-verifiable QR codes and PDF verification receipts</li>
+      <li>Dry-run mode for testing without a hardware token</li>
     </ul>
   </description>
 

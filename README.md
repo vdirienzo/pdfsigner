@@ -27,11 +27,11 @@ API support both credential types; the API can also be configured with a
 server-side PKCS#11 token or PKCS#12 bundle.
 
 Packaging scripts and GitHub Actions workflows build **Debian Linux**,
-**Apple Silicon macOS** and **Windows x64** bundles, and the source runs on
-Linux, macOS and Windows. The desktop app bundles a design system (IBM Plex
-fonts, custom SVG icons, light/dark themes) and a two-pane "signing desk"
-workspace: documents on the left, certificate, inline progress/results and
-primary actions on the right.
+**Flatpak** and **Snap** bundles for Linux, **Apple Silicon macOS** and
+**Windows x64** bundles, and the source runs on Linux, macOS and Windows.
+The desktop app bundles a design system (IBM Plex fonts, custom SVG icons,
+light/dark themes) and a two-pane "signing desk" workspace: documents on the
+left, certificate, inline progress/results and primary actions on the right.
 
 ## Screenshots
 
@@ -321,6 +321,36 @@ to the home directory (PDFs, `~/.nss`, config/audit data), `--device=all` and
 `/run/host/usr/lib` (e.g. SafeNet `libeToken.so`), network access for TSA/eIDAS
 services, and the secrets service for keyring. AppStream catalog composition
 is disabled for the standalone bundle; `share/metainfo` is still installed.
+
+## Snap (Linux)
+
+Snaps are built from `snap/snapcraft.yaml` (core24 base, KDE Neon 6 Qt 6
+extension) with `snapcraft`, or through the **Build Snap** workflow
+(`.github/workflows/build-snap.yml`):
+
+```bash
+# Requirements: snapcraft, plus LXD or Multipass for building
+./scripts/snap/build-snap.sh
+# or: ./scripts/build-packages.sh --snap
+# -> dist/snap/pdfsigner_1.1.0_amd64.snap
+
+sudo snap install --dangerous dist/snap/pdfsigner_1.1.0_amd64.snap
+sudo snap connect pdfsigner:raw-usb
+sudo snap connect pdfsigner:hardware-observe
+
+pdfsigner              # desktop app (also available in the applications menu)
+pdfsigner.cli --help   # CLI
+pdfsigner.validate --help
+
+# Test the installed app without a hardware token
+PDFSIGNER_DRY_RUN=true pdfsigner
+```
+
+The Snap bundles the Python dependency set from `pyproject.toml` and stages
+NSS, OpenSC and Qt XCB runtime libraries. The `raw-usb` (and optionally
+`hardware-observe` / `mount-observe` / `removable-media`) interfaces are
+required to access USB cryptographic tokens; connect them with
+`sudo snap connect` after installation.
 
 ## macOS (Apple Silicon)
 
@@ -796,9 +826,13 @@ QT_QPA_PLATFORM=offscreen uv run python scripts/capture_gui_screens.py --out /tm
   `./scripts/build-debian.sh` (self-contained `.deb`). `./scripts/build-packages.sh`
   builds AppImage, Flatpak and Snap; its `--deb` path delegates to the Debian
   builder.
-- **Flatpak (Linux x86_64)**: `./scripts/flatpak/build-flatpak.sh` or
+- **Flatpak (Linux x86_64)**: `.github/workflows/build-flatpak.yml`,
+  `./scripts/flatpak/build-flatpak.sh` or
   `./scripts/build-packages.sh --flatpak` (GNOME Platform/SDK 50 manifest,
   `dist/flatpak/PDFSigner-<version>.flatpak`).
+- **Snap (Linux x86_64)**: `.github/workflows/build-snap.yml` or
+  `./scripts/snap/build-snap.sh` / `./scripts/build-packages.sh --snap`
+  (`snap/snapcraft.yaml`, `dist/snap/pdfsigner_<version>_amd64.snap`).
 - **Windows (x64)**: `.github/workflows/build-windows.yml` or
   `./scripts/build-windows.ps1` on Windows (PyInstaller onedir bundle with
   `PDFSigner.exe`, `PDFSignerCLI.exe` and `.cmd` wrappers, packaged as
@@ -821,6 +855,8 @@ QT_QPA_PLATFORM=offscreen uv run python scripts/capture_gui_screens.py --out /tm
 | AppImage FUSE error | `./PDFSigner-*.AppImage --appimage-extract && ./squashfs-root/AppRun` |
 | Flatpak build cannot find runtime/SDK | Install `flatpak-builder` and `org.gnome.Platform//50` + `org.gnome.Sdk//50`, or let `scripts/flatpak/build-flatpak.sh` install them with `flatpak install --user flathub ...` |
 | Flatpak token not found | Install the token's PKCS#11 driver on the host (for example SafeNet Authentication Client); the Flatpak manifest exposes PC/SC and host PKCS#11 drivers read-only under `/run/host` |
+| Snap build fails to start | Install `snapcraft` (`sudo snap install snapcraft --classic`) and LXD or Multipass for the build environment |
+| Snap token not found | Connect the required interfaces: `sudo snap connect pdfsigner:raw-usb`, `sudo snap connect pdfsigner:hardware-observe`; check `snap connections pdfsigner` |
 | App shows "Simulation mode (dry-run)" | Check `dry_run = true` in `~/.config/pdfsigner/config.toml` (Windows: `%APPDATA%\pdfsigner\config.toml`) and unset `PDFSIGNER_DRY_RUN`; published packages do not bundle a dry-run config |
 | "No valid certificates for signing" after PIN | The PIN may be correct but the token's signing certificate can be expired or lack signing key usage; verify its validity dates in the token and renew the certificate with the issuer |
 | Windows SmartScreen warning | Unsigned build: **More info → Run anyway**; sign binaries with `signtool.exe` for distribution |
