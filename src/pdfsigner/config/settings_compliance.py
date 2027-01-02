@@ -89,6 +89,13 @@ class ComplianceFieldsMixin:
         default=True,
         description="Continue signing if LTV embedding fails (signature still valid, just not LTV)",
     )
+    auto_verify_after_signing: bool = Field(
+        default=True,
+        description=(
+            "Verify the signed output offline after signing and report the "
+            "actual signature status and PAdES level"
+        ),
+    )
 
     # --- GDPR Compliance (Data Retention & Erasure) ---
     gdpr_enabled: bool = Field(

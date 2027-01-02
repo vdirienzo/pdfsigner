@@ -851,3 +851,68 @@ msgstr "URLs de TSA adicionais para carimbos de tempo de arquivo, uma por linha;
 
 msgid "Caveats: {caveats} (+{count} more)"
 msgstr "Ressalvas: {caveats} (+{count} mais)"
+msgid "Verification skipped: automatic post-sign verification is disabled"
+msgstr "Verificação ignorada: a verificação automática após a assinatura está desativada"
+
+msgid "Verification skipped: encrypted PDF"
+msgstr "Verificação ignorada: PDF criptografado"
+
+msgid "Post-sign verification failed: {}"
+msgstr "A verificação pós-assinatura falhou: {}"
+
+msgid "unknown reason"
+msgstr "motivo desconhecido"
+
+msgid "invalid signature"
+msgstr "assinatura inválida"
+
+msgid "Post-sign verification could not be completed: {}"
+msgstr "Não foi possível concluir a verificação pós-assinatura: {}"
+
+msgid "Signature intact, certificate untrusted"
+msgstr "Assinatura intacta, certificado não confiável"
+
+msgid "Verification skipped: {}"
+msgstr "Verificação ignorada: {}"
+
+msgid "Verification skipped"
+msgstr "Verificação ignorada"
+
+msgid "Verification failed: {}"
+msgstr "Falha na verificação: {}"
+
+msgid "Verification failed"
+msgstr "Falha na verificação"
+
+msgid "Signed → {}"
+msgstr "Assinado → {}"
+
+msgid "Verified · {}"
+msgstr "Verificado · {}"
+
+msgid "Verified"
+msgstr "Verificado"
+
+msgid "Verification not checked"
+msgstr "Verificação não realizada"
+
+msgid "Signed {} file(s) successfully; all verified"
+msgstr "{} arquivo(s) assinado(s) com sucesso; todos verificados"
+
+msgid "Signed {} file(s); verification failed"
+msgstr "{} arquivo(s) assinado(s); falha na verificação"
+
+msgid "Signed {} file(s); certificate untrusted"
+msgstr "{} arquivo(s) assinado(s); certificado não confiável"
+
+msgid "Signed {} file(s); verification skipped"
+msgstr "{} arquivo(s) assinado(s); verificação ignorada"
+
+msgid "Signed {} file(s); verification incomplete"
+msgstr "{} arquivo(s) assinado(s); verificação incompleta"
+
+msgid "Signed {} file(s); {}"
+msgstr "{} arquivo(s) assinado(s); {}"
+
+msgid "Signature"
+msgstr "Assinatura"

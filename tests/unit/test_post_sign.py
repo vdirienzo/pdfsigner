@@ -624,3 +624,13 @@ def test_signed_output_verification_is_frozen(signed_bb_pdf: Path) -> None:
 
     with pytest.raises(FrozenInstanceError):
         result.valid = False
+
+
+def test_pdf_validator_field_names_filters_signatures(multi_signed_pdf: Path) -> None:
+    from pdfsigner.core.validator.pdf_validator import PDFValidator
+
+    result = PDFValidator().validate(multi_signed_pdf, field_names={"Sig2"})
+
+    assert result.is_signed is True
+    assert result.signature_count == 1
+    assert [signature.field_name for signature in result.signatures] == ["Sig2"]

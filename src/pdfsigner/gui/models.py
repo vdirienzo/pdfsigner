@@ -148,6 +148,10 @@ class SignFileResult:
     error: str | None = None
     signed_at: datetime | None = None
     warnings: list[str] = field(default_factory=list)
+    verified: bool | None = None
+    pades_level: str | None = None
+    verification_message: str | None = None
+    trusted: bool | None = None
 
 
 @dataclass(frozen=True)

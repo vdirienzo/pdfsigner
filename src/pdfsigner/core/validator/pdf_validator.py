@@ -210,8 +210,18 @@ class PDFValidator:
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
-    def validate(self, pdf_path: Path | str) -> ValidationResult:
-        """Validate all regular signatures and document timestamps in a PDF."""
+    def validate(
+        self,
+        pdf_path: Path | str,
+        field_names: set[str] | None = None,
+    ) -> ValidationResult:
+        """Validate regular signatures and document timestamps in a PDF.
+
+        When ``field_names`` is provided, only signatures whose field name is
+        in the set are validated. This is used by post-sign verification to
+        check the signature that was just written without treating unrelated
+        signatures as failures.
+        """
         pdf_path = Path(pdf_path)
         signatures: list[SignatureInfo] = []
 
@@ -229,6 +239,9 @@ class PDFValidator:
                         error="PDF is encrypted and requires a password",
                     )
                 sig_fields = self._get_signature_fields(reader)
+                if field_names is not None:
+                    selected_fields = set(field_names)
+                    sig_fields = [name for name in sig_fields if name in selected_fields]
                 document_timestamps = self._validate_document_timestamps(reader)
 
                 if not sig_fields:

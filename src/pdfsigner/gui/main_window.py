@@ -40,7 +40,9 @@ from pdfsigner.core.signer.appearance_defaults import appearance_from_settings
 from pdfsigner.core.token.pin_cache import clear_global_cache, get_pin_cache
 from pdfsigner.core.validator.pades_expectation import predict_pades_level
 from pdfsigner.core.validator.pdf_validator import (
+    LTVInfo,
     PAdESLevel,
+    SignatureInfo,
     SignatureStatus,
     ValidationResult,
 )
@@ -1408,6 +1410,122 @@ class MainWindow(QMainWindow):
             self.job_panel.cancel_button.setEnabled(False)
             self.statusBar().showMessage(_("Cancelling signing…"))
 
+    @staticmethod
+    def _sign_result_is_untrusted(result: SignFileResult) -> bool:
+        """True when integrity is intact but the signer certificate is untrusted."""
+        if result.verified is not True:
+            return False
+        if result.trusted is False:
+            return True
+        message = (result.verification_message or "").lower()
+        return "untrusted" in message
+
+    @classmethod
+    def _sign_result_is_verified_valid(cls, result: SignFileResult) -> bool:
+        """True only when integrity AND certificate trust verified successfully."""
+        return result.verified is True and not cls._sign_result_is_untrusted(result)
+
+    @staticmethod
+    def _sign_result_trusted(result: SignFileResult) -> bool:
+        if result.trusted is not None:
+            return bool(result.trusted)
+        return not MainWindow._sign_result_is_untrusted(result)
+
+    def _find_file_by_resolved_path(self, path: Path) -> Path | None:
+        """Find an existing file-list row with the same resolved path."""
+        candidate = Path(path)
+        try:
+            target = candidate.resolve()
+        except OSError:
+            target = candidate
+        for existing in self.file_list.get_files():
+            try:
+                if existing.resolve() == target:
+                    return existing
+            except OSError:
+                if existing == candidate:
+                    return existing
+        return None
+
+    def _ensure_output_file_row(self, path: Path) -> Path:
+        """Add a signed output to the list, deduplicating by resolved path."""
+        output = Path(path)
+        existing = self._find_file_by_resolved_path(output)
+        if existing is not None:
+            return existing
+        self.file_list.add_file(output)
+        existing = self._find_file_by_resolved_path(output)
+        return existing if existing is not None else output
+
+    def _validation_result_from_sign_result(
+        self,
+        output_path: Path,
+        result: SignFileResult,
+    ) -> ValidationResult:
+        """Build a cacheable ValidationResult from post-sign verification data."""
+        message = result.verification_message or ""
+        if result.verified is None:
+            return ValidationResult(
+                file_path=output_path,
+                is_signed=False,
+                signature_count=0,
+                all_valid=False,
+                all_trusted=False,
+                signatures=[],
+                error=message or _("Verification skipped"),
+            )
+        trusted = self._sign_result_trusted(result)
+        if result.verified and trusted:
+            status = SignatureStatus.VALID
+        elif result.verified:
+            status = SignatureStatus.INTACT_UNTRUSTED
+        else:
+            status = SignatureStatus.INVALID
+        level = PAdESLevel.UNKNOWN
+        if result.pades_level:
+            try:
+                level = PAdESLevel(result.pades_level)
+            except ValueError:
+                level = PAdESLevel.UNKNOWN
+        ltv_info = LTVInfo(
+            pades_level=level,
+            reasons=[message] if message else [],
+        )
+        signature = SignatureInfo(
+            signer_name="",
+            signer_email=None,
+            signing_time=result.signed_at,
+            is_timestamp_valid=False,
+            certificate_issuer="",
+            certificate_serial="",
+            certificate_valid_from=None,
+            certificate_valid_to=None,
+            status=status,
+            status_message=message,
+            field_name=_("Signature"),
+            covers_whole_document=True,
+            is_modification_allowed=False,
+            page_number=None,
+            ltv_info=ltv_info,
+            trusted=trusted,
+            integrity_ok=bool(result.verified),
+        )
+        return ValidationResult(
+            file_path=output_path,
+            is_signed=True,
+            signature_count=1,
+            all_valid=bool(result.verified),
+            all_trusted=trusted,
+            signatures=[signature],
+            error=None,
+        )
+
+    @staticmethod
+    def _append_unique_warning(warnings: list[str], message: str | None) -> None:
+        text = str(message).strip() if message else ""
+        if text and text not in warnings:
+            warnings.append(text)
+
     def _on_sign_finished(self, outcome: object) -> None:
         if not isinstance(outcome, SignOutcome):
             return
@@ -1439,32 +1557,67 @@ class MainWindow(QMainWindow):
 
         result_paths: set[Path] = set()
         output_paths: list[Path] = []
+        warnings = list(outcome.warnings)
+        successful_results: list[SignFileResult] = []
         for result in outcome.results:
             matched = self._match_file_path(result.input_path)
-            if matched is None:
+            if matched is not None:
+                result_paths.add(matched)
+            if not result.success:
+                if matched is not None:
+                    self.file_list.update_file_status(
+                        matched, "error", result.error or _("Signing failed")
+                    )
                 continue
-            result_paths.add(matched)
-            if result.success:
+
+            successful_results.append(result)
+            if matched is not None:
                 output_name = result.output_path.name if result.output_path else ""
-                message = _("Saved as {}").format(output_name) if output_name else _("Signed")
-                self.file_list.update_file_status(matched, "signed", message)
-                if result.output_path:
-                    output_paths.append(Path(result.output_path))
-                    try:
-                        get_recent_files_store().add_file(result.output_path)
-                    except Exception as exc:  # pragma: no cover
-                        logger.debug(f"Could not update recent files: {exc}")
-            else:
-                self.file_list.update_file_status(
-                    matched, "error", result.error or _("Signing failed")
+                input_message = _("Signed → {}").format(output_name) if output_name else _("Signed")
+                self.file_list.update_file_status(matched, "signed", input_message)
+            if result.output_path:
+                output_path = Path(result.output_path)
+                output_paths.append(output_path)
+                output_row = self._ensure_output_file_row(output_path)
+                untrusted = self._sign_result_is_untrusted(result)
+                if result.verified is True and not untrusted:
+                    level_text = (
+                        _("Verified · {}").format(result.pades_level)
+                        if result.pades_level
+                        else _("Verified")
+                    )
+                    output_status = "signed"
+                    output_message = result.verification_message or level_text
+                elif untrusted:
+                    output_status = "warning"
+                    output_message = result.verification_message or _(
+                        "Signature intact, certificate untrusted"
+                    )
+                    self._append_unique_warning(
+                        warnings, _("Signature intact, certificate untrusted")
+                    )
+                elif result.verified is False:
+                    output_status = "error"
+                    output_message = result.verification_message or _("Verification failed")
+                    self._append_unique_warning(warnings, output_message)
+                else:
+                    output_status = "warning"
+                    output_message = result.verification_message or _("Verification not checked")
+                    self._append_unique_warning(warnings, output_message)
+                self.file_list.update_file_status(output_row, output_status, output_message)
+                self._validation_cache[output_row] = self._validation_result_from_sign_result(
+                    output_row, result
                 )
+                try:
+                    get_recent_files_store().add_file(result.output_path)
+                except Exception as exc:  # pragma: no cover
+                    logger.debug(f"Could not update recent files: {exc}")
         if outcome.cancelled:
             for path in files:
                 if path not in result_paths:
                     self.file_list.update_file_status(path, "cancelled", _("Cancelled"))
 
         folder = output_paths[0].parent if output_paths else None
-        warnings = list(outcome.warnings)
         if outcome.cancelled:
             message = _("Signing cancelled")
             toast_tone = "warning"
@@ -1488,14 +1641,52 @@ class MainWindow(QMainWindow):
                 status="failed",
                 warnings=warnings,
             )
-        else:
-            message = _("Signed {} file(s) successfully").format(outcome.successful)
+        elif successful_results and all(
+            self._sign_result_is_verified_valid(item) for item in successful_results
+        ):
+            message = _("Signed {} file(s) successfully; all verified").format(outcome.successful)
             toast_tone = "success"
             self.job_panel.finish(
                 "success",
                 message,
                 folder=folder,
                 status="done",
+                warnings=warnings,
+            )
+        else:
+            any_failed_verification = any(item.verified is False for item in successful_results)
+            any_untrusted = any(self._sign_result_is_untrusted(item) for item in successful_results)
+            any_not_checked = any(item.verified is None for item in successful_results) or not (
+                successful_results
+            )
+            if any_failed_verification:
+                message = _("Signed {} file(s); verification failed").format(outcome.successful)
+                toast_tone = "error"
+                final_tone = "error"
+                status = "failed"
+            elif any_untrusted:
+                message = _("Signed {} file(s); {}").format(
+                    outcome.successful,
+                    _("Signature intact, certificate untrusted"),
+                )
+                toast_tone = "warning"
+                final_tone = "warning"
+                status = "warning"
+            elif any_not_checked:
+                message = _("Signed {} file(s); verification skipped").format(outcome.successful)
+                toast_tone = "warning"
+                final_tone = "warning"
+                status = "warning"
+            else:
+                message = _("Signed {} file(s); verification incomplete").format(outcome.successful)
+                toast_tone = "warning"
+                final_tone = "warning"
+                status = "warning"
+            self.job_panel.finish(
+                final_tone,
+                message,
+                folder=folder,
+                status=status,
                 warnings=warnings,
             )
 

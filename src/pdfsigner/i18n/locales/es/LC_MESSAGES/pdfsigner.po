@@ -999,3 +999,68 @@ msgstr "URLs de TSA adicionales para marcas de tiempo de archivo, una por línea
 
 msgid "Caveats: {caveats} (+{count} more)"
 msgstr "Advertencias: {caveats} (+{count} más)"
+msgid "Verification skipped: automatic post-sign verification is disabled"
+msgstr "Verificación omitida: la verificación automática posterior a la firma está deshabilitada"
+
+msgid "Verification skipped: encrypted PDF"
+msgstr "Verificación omitida: PDF cifrado"
+
+msgid "Post-sign verification failed: {}"
+msgstr "La verificación posterior a la firma falló: {}"
+
+msgid "unknown reason"
+msgstr "motivo desconocido"
+
+msgid "invalid signature"
+msgstr "firma inválida"
+
+msgid "Post-sign verification could not be completed: {}"
+msgstr "No se pudo completar la verificación posterior a la firma: {}"
+
+msgid "Signature intact, certificate untrusted"
+msgstr "Firma intacta, certificado no confiable"
+
+msgid "Verification skipped: {}"
+msgstr "Verificación omitida: {}"
+
+msgid "Verification skipped"
+msgstr "Verificación omitida"
+
+msgid "Verification failed: {}"
+msgstr "Verificación fallida: {}"
+
+msgid "Verification failed"
+msgstr "Verificación fallida"
+
+msgid "Signed → {}"
+msgstr "Firmado → {}"
+
+msgid "Verified · {}"
+msgstr "Verificado · {}"
+
+msgid "Verified"
+msgstr "Verificado"
+
+msgid "Verification not checked"
+msgstr "Verificación no comprobada"
+
+msgid "Signed {} file(s) successfully; all verified"
+msgstr "{} archivo(s) firmado(s) correctamente; todos verificados"
+
+msgid "Signed {} file(s); verification failed"
+msgstr "{} archivo(s) firmado(s); verificación fallida"
+
+msgid "Signed {} file(s); certificate untrusted"
+msgstr "{} archivo(s) firmado(s); certificado no confiable"
+
+msgid "Signed {} file(s); verification skipped"
+msgstr "{} archivo(s) firmado(s); verificación omitida"
+
+msgid "Signed {} file(s); verification incomplete"
+msgstr "{} archivo(s) firmado(s); verificación incompleta"
+
+msgid "Signed {} file(s); {}"
+msgstr "{} archivo(s) firmado(s); {}"
+
+msgid "Signature"
+msgstr "Firma"

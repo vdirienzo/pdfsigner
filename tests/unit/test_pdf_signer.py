@@ -109,6 +109,19 @@ class TestSigningResult:
 
         assert second.warnings == []
 
+    def test_verification_field_and_pades_defaults(self, temp_dir: Path):
+        input_path = temp_dir / "input.pdf"
+        result = SigningResult(success=True, input_path=input_path, output_path=None)
+
+        assert result.verification is None
+        assert result.field_name is None
+        assert result.pades_level is None
+
+    def test_auto_verify_after_signing_setting_defaults_true(self):
+        from pdfsigner.config.settings import Settings
+
+        assert Settings.model_fields["auto_verify_after_signing"].default is True
+
 
 class TestPDFSigner:
     """Tests for PDFSigner class."""
@@ -1347,6 +1360,7 @@ class TestExistingSignatureFieldSigning:
             captured["field_result"] = field_result
             captured["field_name"] = kwargs.get("field_name")
             Path(target).write_bytes(b"%PDF-1.4 signed")
+            return kwargs.get("field_name")
 
         monkeypatch.setattr(
             "pdfsigner.core.signer.signature_field.create_signature_field_with_stamps",
@@ -1370,6 +1384,7 @@ class TestExistingSignatureFieldSigning:
         assert output_path.read_bytes() == b"%PDF-1.4 signed"
         assert captured["field_result"] is None
         assert captured["field_name"] == "ExistingSig"
+        assert result.field_name == "ExistingSig"
         assert captured["create_new_field"] is False
 
     def test_sign_pdf_missing_existing_field_fails_without_output_or_fallback(

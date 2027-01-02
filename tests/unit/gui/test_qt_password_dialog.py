@@ -223,7 +223,16 @@ def _install_fake_signer(monkeypatch, events=None, *, fail_first_p12=False):
         for path in request.files:
             output = path.with_name(f"{path.stem}_signed.pdf")
             output.write_bytes(b"")
-            results.append(SignFileResult(success=True, input_path=path, output_path=output))
+            results.append(
+                SignFileResult(
+                    success=True,
+                    input_path=path,
+                    output_path=output,
+                    verified=True,
+                    trusted=True,
+                    pades_level="B-B",
+                )
+            )
         return SignOutcome(
             total=len(request.files),
             successful=len(request.files),

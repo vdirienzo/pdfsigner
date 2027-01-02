@@ -1112,3 +1112,178 @@ async def test_output_and_download_name_derived_from_original_filename(
     assert expected_output.name in disposition
     assert "upload_" not in disposition
     assert "testuser" not in disposition
+
+
+async def test_signing_service_background_verifies_output_and_reports_fields(
+    tmp_path: Path, monkeypatch
+):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from pdfsigner.api.schemas.sign import SignRequest
+    from pdfsigner.api.services.signing_service import SigningService
+    from pdfsigner.core.signer.pdf_signer import SigningResult
+
+    signed_bytes = await asyncio.to_thread(_make_signed_pdf, tmp_path)
+    monkeypatch.setattr(
+        "pdfsigner.api.services.signing_service.get_settings",
+        lambda: SimpleNamespace(output_suffix="_signed"),
+    )
+    service = SigningService()
+    input_path = tmp_path / "input.pdf"
+    input_path.write_bytes(b"%PDF-1.4")
+    job_id = service.create_job("document.pdf", input_path, "testuser")
+
+    class FakePDFSigner:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def sign_pdf(self, **kwargs):
+            output = Path(kwargs["output_path"])
+            output.write_bytes(signed_bytes)
+            return SigningResult(
+                success=True,
+                input_path=kwargs["input_path"],
+                output_path=output,
+                warnings=["No TSA URL configured"],
+                field_name="Signature1",
+                pades_level=None,
+            )
+
+    monkeypatch.setattr("pdfsigner.api.services.signing_service.PDFSigner", FakePDFSigner)
+    try:
+        await service.sign_pdf_background(job_id, SignRequest(), Mock())
+        job = service.get_job(job_id)
+    finally:
+        service._jobs.pop(job_id, None)
+
+    assert job is not None
+    assert job.status == "completed"
+    assert job.verified is True
+    assert job.pades_level == "B-B"
+    assert job.output_path is not None and job.output_path.exists()
+    assert job.error_code is None
+    assert job.error is None
+    assert "No TSA URL configured" in job.warnings
+    assert "Signer certificate is not trusted" in job.warnings
+
+
+async def test_signing_service_failed_verification_marks_job_failed_and_deletes_output(
+    tmp_path: Path, monkeypatch, sample_pdf
+):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from pdfsigner.api.schemas.sign import SignRequest
+    from pdfsigner.api.services.signing_service import SigningService
+    from pdfsigner.core.signer.pdf_signer import SigningResult
+
+    monkeypatch.setattr(
+        "pdfsigner.api.services.signing_service.get_settings",
+        lambda: SimpleNamespace(output_suffix="_signed"),
+    )
+    service = SigningService()
+    input_path = tmp_path / "input.pdf"
+    input_path.write_bytes(b"%PDF-1.4")
+    job_id = service.create_job("document.pdf", input_path, "testuser")
+    output_path = tmp_path / "document_signed.pdf"
+
+    class FakePDFSigner:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def sign_pdf(self, **kwargs):
+            output = Path(kwargs["output_path"])
+            output.write_bytes(sample_pdf)
+            return SigningResult(
+                success=True,
+                input_path=kwargs["input_path"],
+                output_path=output,
+                warnings=["No TSA URL configured"],
+            )
+
+    monkeypatch.setattr("pdfsigner.api.services.signing_service.PDFSigner", FakePDFSigner)
+    try:
+        await service.sign_pdf_background(job_id, SignRequest(), Mock())
+        job = service.get_job(job_id)
+    finally:
+        service._jobs.pop(job_id, None)
+
+    assert job is not None
+    assert job.status == "failed"
+    assert job.error_code == "verification_failed"
+    assert job.verified is False
+    assert job.pades_level is None
+    assert job.output_path is None
+    assert not output_path.exists()
+    assert job.error is not None
+    assert "Post-sign verification failed" in job.error
+    assert "No TSA URL configured" in job.warnings
+
+
+async def test_sign_status_exposes_warnings_error_code_verified_and_failed_download_blocked(
+    client, auth_headers, tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import fitz
+
+    from pdfsigner.api.schemas.sign import SignRequest
+    from pdfsigner.api.services.signing_service import get_signing_service
+    from pdfsigner.core.signer.pdf_signer import SigningResult
+
+    doc = fitz.open()
+    try:
+        doc.new_page(width=300, height=400)
+        unsigned_pdf = doc.tobytes()
+    finally:
+        doc.close()
+
+    monkeypatch.setattr(
+        "pdfsigner.api.services.signing_service.get_settings",
+        lambda: SimpleNamespace(output_suffix="_signed"),
+    )
+    service = get_signing_service()
+    input_path = tmp_path / "upload.pdf"
+    input_path.write_bytes(b"%PDF-1.4")
+    job_id = service.create_job("document.pdf", input_path, "testuser")
+    job = service.get_job(job_id)
+    assert job is not None
+    output_path = tmp_path / "document_signed.pdf"
+
+    class UnsignedPDFSigner:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def sign_pdf(self, **kwargs):
+            output = Path(kwargs["output_path"])
+            output.write_bytes(unsigned_pdf)
+            return SigningResult(
+                success=True,
+                input_path=kwargs["input_path"],
+                output_path=output,
+                warnings=["warning one"],
+            )
+
+    monkeypatch.setattr("pdfsigner.api.services.signing_service.PDFSigner", UnsignedPDFSigner)
+    try:
+        await service.sign_pdf_background(job_id, SignRequest(), Mock())
+        status_response = await client.get(f"/api/v1/sign/{job_id}/status", headers=auth_headers)
+        download_response = await client.get(
+            f"/api/v1/sign/{job_id}/download", headers=auth_headers
+        )
+    finally:
+        service._jobs.pop(job_id, None)
+
+    assert status_response.status_code == status.HTTP_200_OK
+    data = status_response.json()
+    assert data["status"] == "failed"
+    assert data["error_code"] == "verification_failed"
+    assert data["verified"] is False
+    assert data["pades_level"] is None
+    assert data["warnings"] == ["warning one", "no_signatures"]
+    assert data["download_url"] is None
+    assert download_response.status_code == status.HTTP_400_BAD_REQUEST
+    assert not output_path.exists()

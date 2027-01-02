@@ -851,3 +851,68 @@ msgstr "URL TSA supplémentaires pour les horodatages d'archive, une par ligne ;
 
 msgid "Caveats: {caveats} (+{count} more)"
 msgstr "Réserves : {caveats} (+{count} de plus)"
+msgid "Verification skipped: automatic post-sign verification is disabled"
+msgstr "Vérification ignorée : la vérification automatique après signature est désactivée"
+
+msgid "Verification skipped: encrypted PDF"
+msgstr "Vérification ignorée : PDF chiffré"
+
+msgid "Post-sign verification failed: {}"
+msgstr "La vérification après signature a échoué : {}"
+
+msgid "unknown reason"
+msgstr "raison inconnue"
+
+msgid "invalid signature"
+msgstr "signature invalide"
+
+msgid "Post-sign verification could not be completed: {}"
+msgstr "Impossible de terminer la vérification après signature : {}"
+
+msgid "Signature intact, certificate untrusted"
+msgstr "Signature intacte, certificat non approuvé"
+
+msgid "Verification skipped: {}"
+msgstr "Vérification ignorée : {}"
+
+msgid "Verification skipped"
+msgstr "Vérification ignorée"
+
+msgid "Verification failed: {}"
+msgstr "Échec de la vérification : {}"
+
+msgid "Verification failed"
+msgstr "Échec de la vérification"
+
+msgid "Signed → {}"
+msgstr "Signé → {}"
+
+msgid "Verified · {}"
+msgstr "Vérifié · {}"
+
+msgid "Verified"
+msgstr "Vérifié"
+
+msgid "Verification not checked"
+msgstr "Vérification non effectuée"
+
+msgid "Signed {} file(s) successfully; all verified"
+msgstr "{} fichier(s) signé(s) avec succès ; tous vérifiés"
+
+msgid "Signed {} file(s); verification failed"
+msgstr "{} fichier(s) signé(s) ; échec de la vérification"
+
+msgid "Signed {} file(s); certificate untrusted"
+msgstr "{} fichier(s) signé(s) ; certificat non approuvé"
+
+msgid "Signed {} file(s); verification skipped"
+msgstr "{} fichier(s) signé(s) ; vérification ignorée"
+
+msgid "Signed {} file(s); verification incomplete"
+msgstr "{} fichier(s) signé(s) ; vérification incomplète"
+
+msgid "Signed {} file(s); {}"
+msgstr "{} fichier(s) signé(s) ; {}"
+
+msgid "Signature"
+msgstr "Signature"

@@ -116,6 +116,9 @@ class MockSigningResult:
     error: str | None = None
     signed_at: datetime | None = None
     warnings: list[str] = field(default_factory=list)
+    verification: object | None = None
+    field_name: str | None = None
+    pades_level: object | None = None
 
 
 @dataclass
@@ -339,6 +342,10 @@ class MockBatchManager:
                 logger.info(f"[DRY-RUN] Signed: {pdf_path.name} → {output_path.name}")
                 successful += 1
 
+                verification_warning = "Verification skipped: dry-run mode"
+                if verification_warning not in warnings:
+                    warnings.append(verification_warning)
+
                 # Add result
                 results.append(
                     MockSigningResult(
@@ -347,6 +354,7 @@ class MockBatchManager:
                         output_path=output_path,
                         signed_at=datetime.now(UTC),
                         warnings=warnings,
+                        field_name=field_name,
                     )
                 )
 

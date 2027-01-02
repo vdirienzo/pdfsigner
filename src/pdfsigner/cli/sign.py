@@ -126,6 +126,7 @@ def _sign_dry_run(args: argparse.Namespace, pdf_files: list[Path]) -> int:
     nss_handler.close()
 
     print("\n" + "-" * 60)
+    _print_result_verification(result)
     _print_result_warnings(result)
     if result.all_successful:
         print(f"✓ [DRY-RUN] {result.successful} file(s) copied with _signed suffix")
@@ -331,6 +332,7 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
 
     nss_handler.close()
 
+    _print_result_verification(result)
     _print_result_warnings(result)
     if result.all_successful:
         print(f"\n✓ {result.successful} file(s) signed successfully")
@@ -340,6 +342,64 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
         for path, error in result.get_failed_files():
             print(f"  ✗ {path.name}: {error}")
         return 1
+
+
+def _print_result_verification(result) -> None:
+    """Print concise per-file post-sign verification status."""
+    if result is None:
+        return
+    for item in getattr(result, "results", None) or []:
+        if not getattr(item, "success", False):
+            continue
+        raw_path = getattr(item, "output_path", None) or getattr(item, "input_path", None)
+        name = Path(raw_path).name if raw_path else "PDF"
+        warnings = getattr(item, "warnings", None)
+        warning_list = (
+            [str(w).strip() for w in warnings if str(w).strip()]
+            if isinstance(warnings, (list, tuple))
+            else []
+        )
+        verification = getattr(item, "verification", None)
+        if verification is None:
+            skip_warning = next(
+                (w for w in warning_list if "verification skipped" in w.lower()),
+                None,
+            )
+            if skip_warning:
+                print(f"  ⚠ {name}: {skip_warning}")
+            continue
+        checked = bool(getattr(verification, "checked", False))
+        raw_reasons = getattr(verification, "reasons", None)
+        reasons = (
+            [str(reason).strip() for reason in raw_reasons if str(reason).strip()]
+            if isinstance(raw_reasons, (list, tuple))
+            else []
+        )
+        detail = str(getattr(verification, "error", None) or "").strip()
+        if not detail and reasons:
+            detail = reasons[0]
+        if not checked:
+            skip_warning = next(
+                (w for w in warning_list if "verification skipped" in w.lower()),
+                None,
+            )
+            message = skip_warning or detail or "verification not checked"
+            print(f"  ⚠ {name}: {message}")
+            continue
+        level = getattr(getattr(verification, "pades_level", None), "value", None)
+        if not isinstance(level, str) or not level:
+            level = getattr(item, "pades_level", None)
+            level = getattr(level, "value", level) if level is not None else None
+        level_text = f" · PAdES {level}" if isinstance(level, str) and level else ""
+        valid = bool(getattr(verification, "valid", False))
+        trusted = bool(getattr(verification, "trusted", False))
+        if valid and trusted:
+            print(f"  ✓ {name}: verified{level_text}")
+        elif valid:
+            print(f"  ⚠ {name}: Signature intact, certificate untrusted{level_text}")
+        else:
+            reason_text = f": {detail}" if detail else ""
+            print(f"  ✗ {name}: verification failed{reason_text}{level_text}")
 
 
 def _print_result_warnings(result) -> None:
@@ -356,6 +416,8 @@ def _print_result_warnings(result) -> None:
         for raw_warning in raw_warnings:
             text = str(raw_warning).strip()
             if not text:
+                continue
+            if "verification skipped" in text.lower():
                 continue
             key = (name, text)
             if key in seen:

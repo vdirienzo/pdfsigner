@@ -4,6 +4,7 @@ Signing service for background PDF signing operations.
 Manages signing jobs, coordinates with PDFSigner, and handles file lifecycle.
 """
 
+import asyncio
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -21,7 +22,11 @@ from pdfsigner.core.signer.lta_handler import LTAHandler
 from pdfsigner.core.signer.output_paths import resolve_output_path
 from pdfsigner.core.signer.pdf_signer import PDFSigner
 from pdfsigner.core.token.nss_handler import NSSHandler
+from pdfsigner.core.validator import post_sign as _post_sign_module
+from pdfsigner.core.validator.post_sign import verify_signed_output
 from pdfsigner.exceptions import PDFCorruptedError, PDFProtectedError
+
+_ORIGINAL_VERIFY_SIGNED_OUTPUT = verify_signed_output
 
 
 @dataclass
@@ -36,7 +41,10 @@ class SigningJob:
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     completed_at: datetime | None = None
     error: str | None = None
+    error_code: str | None = None
     pades_level: str | None = None
+    verified: bool | None = None
+    warnings: list[str] = field(default_factory=list)
     user_id: str | None = None  # Track which user owns this job
 
 
@@ -160,8 +168,10 @@ class SigningService:
                 page=request.signature_page,
             )
 
-            # Sign the PDF
-            result = signer.sign_pdf(
+            # Sign the PDF off the event loop: pyHanko uses asyncio.run()
+            # internally, which cannot run inside the active API loop.
+            result = await asyncio.to_thread(
+                signer.sign_pdf,
                 input_path=job.input_path,
                 output_path=job.output_path,
                 appearance=appearance,
@@ -173,19 +183,93 @@ class SigningService:
             )
 
             if result.success:
-                with self._lock:
-                    job.status = "completed"
-                    job.completed_at = datetime.now(UTC)
-                    job.output_path = result.output_path
-                    # Do not derive an optimistic PAdES level from request flags;
-                    # it must be assessed from the signed output (post-sign).
-                    job.pades_level = None
-                logger.info(f"Job {job_id} completed successfully")
+                output_candidate = result.output_path or job.output_path
+                if output_candidate is None:
+                    with self._lock:
+                        job.status = "failed"
+                        job.completed_at = datetime.now(UTC)
+                        job.error = "Post-sign verification failed: no signed output"
+                        job.error_code = "verification_failed"
+                        job.verified = False
+                        job.pades_level = None
+                        job.output_path = None
+                    logger.error(f"Job {job_id} failed verification: no signed output")
+                    return
+                output_path = Path(output_candidate)
+                field_name = getattr(result, "field_name", None)
+                verifier = verify_signed_output
+                if verifier is _ORIGINAL_VERIFY_SIGNED_OUTPUT:
+                    verifier = _post_sign_module.verify_signed_output
+                # Run offline validation in a worker thread: pyHanko's sync
+                # validation API cannot run inside the active API event loop.
+                verification = await asyncio.to_thread(
+                    verifier,
+                    output_path,
+                    signature_field=field_name,
+                )
+                warnings = [
+                    str(item).strip()
+                    for item in (getattr(result, "warnings", None) or [])
+                    if str(item).strip()
+                ]
+                level = getattr(getattr(verification, "pades_level", None), "value", None)
+                if not isinstance(level, str):
+                    level = None
+                if verification.checked and verification.valid:
+                    if not verification.trusted:
+                        trust_warning = "Signer certificate is not trusted"
+                        if trust_warning not in warnings:
+                            warnings.append(trust_warning)
+                    with self._lock:
+                        job.status = "completed"
+                        job.completed_at = datetime.now(UTC)
+                        job.output_path = output_path
+                        job.pades_level = level
+                        job.verified = True
+                        job.error = None
+                        job.error_code = None
+                        job.warnings = warnings
+                    logger.info(
+                        f"Job {job_id} completed successfully "
+                        f"(verified, PAdES {level or 'unknown'})"
+                    )
+                else:
+                    detail = verification.error or (
+                        verification.reasons[0]
+                        if getattr(verification, "reasons", None)
+                        else "signature verification failed"
+                    )
+                    if str(detail) not in warnings:
+                        warnings.append(str(detail))
+                    try:
+                        output_path.unlink(missing_ok=True)
+                    except OSError as cleanup_error:
+                        logger.warning(
+                            f"Could not delete unverified output for job {job_id}: {cleanup_error}"
+                        )
+                    with self._lock:
+                        job.status = "failed"
+                        job.completed_at = datetime.now(UTC)
+                        job.output_path = None
+                        job.error = f"Post-sign verification failed: {detail}"
+                        job.error_code = "verification_failed"
+                        job.verified = False
+                        job.pades_level = None
+                        job.warnings = warnings
+                    logger.error(f"Job {job_id} failed verification: {detail}")
             else:
+                warnings = [
+                    str(item).strip()
+                    for item in (getattr(result, "warnings", None) or [])
+                    if str(item).strip()
+                ]
                 with self._lock:
                     job.status = "failed"
                     job.completed_at = datetime.now(UTC)
                     job.error = result.error or "Unknown signing error"
+                    job.error_code = getattr(result, "error_code", None)
+                    job.verified = False
+                    job.warnings = warnings
                 logger.error(f"Job {job_id} failed: {job.error}")
 
         except (PDFCorruptedError, PDFProtectedError) as e:

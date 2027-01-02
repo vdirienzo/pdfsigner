@@ -50,6 +50,7 @@ from pdfsigner.gui.models import (
     SignRequest,
     normalize_pdf_passwords,
 )
+from pdfsigner.i18n import _
 
 
 class SigningCancelledError(Exception):
@@ -308,6 +309,69 @@ def find_output_conflicts(files: list[Path], *, suffix: str = "_signed") -> list
     return conflicts
 
 
+def _pades_level_text(value: Any) -> str | None:
+    """Normalize a PAdES level enum/value into a compact display string."""
+    if value is None:
+        return None
+    text = getattr(value, "value", value)
+    if not isinstance(text, str):
+        text = str(text)
+    text = text.strip()
+    if not text or text.lower() == "unknown":
+        return None
+    return text
+
+
+def _normalize_verification(
+    raw: Any,
+    warnings: list[str],
+) -> tuple[bool | None, str | None, str | None, bool | None]:
+    """Map a raw SignedOutputVerification-like object to GUI fields."""
+    verification = getattr(raw, "verification", None)
+    if verification is None:
+        skip_warning = next(
+            (warning for warning in warnings if "verification skipped" in warning.lower()),
+            None,
+        )
+        return None, None, skip_warning, None
+
+    checked = bool(getattr(verification, "checked", False))
+    valid = bool(getattr(verification, "valid", False))
+    trusted = bool(getattr(verification, "trusted", False))
+    pades_level = _pades_level_text(getattr(verification, "pades_level", None)) if checked else None
+    raw_reasons = getattr(verification, "reasons", None)
+    reasons = (
+        [str(reason).strip() for reason in raw_reasons if str(reason).strip()]
+        if isinstance(raw_reasons, (list, tuple))
+        else []
+    )
+    error = getattr(verification, "error", None)
+    error_text = str(error).strip() if error else ""
+    detail = (reasons[0] if reasons else "") or error_text
+
+    if not checked:
+        skip_warning = next(
+            (warning for warning in warnings if "verification skipped" in warning.lower()),
+            None,
+        )
+        if skip_warning:
+            message = skip_warning
+        elif detail:
+            message = _("Verification skipped: {}").format(detail)
+        else:
+            message = _("Verification skipped")
+        return None, pades_level, message, None
+    if valid and trusted:
+        return True, pades_level, None, True
+    if valid and not trusted:
+        return True, pades_level, _("Signature intact, certificate untrusted"), False
+    if detail:
+        message = _("Verification failed: {}").format(detail)
+    else:
+        message = _("Verification failed")
+    return False, pades_level, message, False
+
+
 def _normalize_results(raw_results: list[Any]) -> list[SignFileResult]:
     results: list[SignFileResult] = []
     for raw in raw_results:
@@ -318,14 +382,25 @@ def _normalize_results(raw_results: list[Any]) -> list[SignFileResult]:
             if isinstance(raw_warnings, (list, tuple))
             else []
         )
+        success = bool(getattr(raw, "success", False))
+        if success:
+            verified, pades_level, verification_message, trusted = _normalize_verification(
+                raw, warnings
+            )
+        else:
+            verified, pades_level, verification_message, trusted = None, None, None, None
         results.append(
             SignFileResult(
-                success=bool(getattr(raw, "success", False)),
+                success=success,
                 input_path=Path(getattr(raw, "input_path")),
                 output_path=Path(output_path) if output_path else None,
                 error=getattr(raw, "error", None),
                 signed_at=getattr(raw, "signed_at", None),
                 warnings=warnings,
+                verified=verified,
+                pades_level=pades_level,
+                verification_message=verification_message,
+                trusted=trusted,
             )
         )
     return results

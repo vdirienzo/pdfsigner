@@ -425,7 +425,7 @@ def execute_signing(
     contact_info: str | None = None,
     field_name: str | None = None,
     password: str | None = None,
-) -> None:
+) -> str:
     """
     Execute the actual PDF signing operation.
 
@@ -446,6 +446,9 @@ def execute_signing(
         contact_info: Contact information (e.g., "email@company.com")
         field_name: Existing signature field name to fill in place
         password: User or owner password for encrypted PDFs
+
+    Returns:
+        The resolved signature field name that was signed.
     """
     existing_mode = field_name is not None
 
@@ -552,7 +555,7 @@ def execute_signing(
                         existing_fields_only=True,
                         output=out,
                     )
-                return
+                return field_name
 
             # Preserve an existing /AP (or leave an invisible field without
             # one): embed the CMS without touching the widget appearance.
@@ -562,7 +565,7 @@ def execute_signing(
                 timestamper=timestamper,
             )
             _sign_without_appearance(pdf_signer, writer, output_path)
-            return
+            return field_name
 
         # New signature field mode.
         field_spec = getattr(field_result, "field_spec", None)
@@ -618,6 +621,7 @@ def execute_signing(
 
         with open(output_path, "wb") as out:
             pdf_signer.sign_pdf(writer, output=out)
+        return sig_field_name
 
 
 def _certificate_der(cert_ref) -> bytes:

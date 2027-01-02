@@ -850,3 +850,68 @@ msgstr "Additional TSA URLs for archive timestamps, one per line; the primary TS
 
 msgid "Caveats: {caveats} (+{count} more)"
 msgstr "Caveats: {caveats} (+{count} more)"
+msgid "Verification skipped: automatic post-sign verification is disabled"
+msgstr "Verification skipped: automatic post-sign verification is disabled"
+
+msgid "Verification skipped: encrypted PDF"
+msgstr "Verification skipped: encrypted PDF"
+
+msgid "Post-sign verification failed: {}"
+msgstr "Post-sign verification failed: {}"
+
+msgid "unknown reason"
+msgstr "unknown reason"
+
+msgid "invalid signature"
+msgstr "invalid signature"
+
+msgid "Post-sign verification could not be completed: {}"
+msgstr "Post-sign verification could not be completed: {}"
+
+msgid "Signature intact, certificate untrusted"
+msgstr "Signature intact, certificate untrusted"
+
+msgid "Verification skipped: {}"
+msgstr "Verification skipped: {}"
+
+msgid "Verification skipped"
+msgstr "Verification skipped"
+
+msgid "Verification failed: {}"
+msgstr "Verification failed: {}"
+
+msgid "Verification failed"
+msgstr "Verification failed"
+
+msgid "Signed → {}"
+msgstr "Signed → {}"
+
+msgid "Verified · {}"
+msgstr "Verified · {}"
+
+msgid "Verified"
+msgstr "Verified"
+
+msgid "Verification not checked"
+msgstr "Verification not checked"
+
+msgid "Signed {} file(s) successfully; all verified"
+msgstr "Signed {} file(s) successfully; all verified"
+
+msgid "Signed {} file(s); verification failed"
+msgstr "Signed {} file(s); verification failed"
+
+msgid "Signed {} file(s); certificate untrusted"
+msgstr "Signed {} file(s); certificate untrusted"
+
+msgid "Signed {} file(s); verification skipped"
+msgstr "Signed {} file(s); verification skipped"
+
+msgid "Signed {} file(s); verification incomplete"
+msgstr "Signed {} file(s); verification incomplete"
+
+msgid "Signed {} file(s); {}"
+msgstr "Signed {} file(s); {}"
+
+msgid "Signature"
+msgstr "Signature"

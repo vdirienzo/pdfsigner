@@ -65,6 +65,9 @@ def _patch_settings(monkeypatch, **overrides):
     return settings
 
 
+PDF_SECRET = "pdf-secret"  # noqa: S105
+
+
 @pytest.fixture(autouse=True)
 def _silence_audit(monkeypatch):
     monkeypatch.setattr(PDFSigner, "_log_signing_success", lambda self, *a, **k: None)
@@ -696,3 +699,214 @@ class TestSigningWarningsAndArchiveOverrides:
         assert any(
             "signature timestamp (tsa) failed" in warning.lower() for warning in result.warnings
         )
+
+
+class TestPostSignAutoVerification:
+    def test_real_sign_auto_verifies_output_bb(
+        self, sample_pdf: Path, p12_signer, tmp_path: Path, monkeypatch
+    ):
+        from pdfsigner.core.validator.post_sign import SignedOutputVerification
+        from pdfsigner.core.validator.validator_types import PAdESLevel
+
+        _patch_settings(monkeypatch)
+        output_path = tmp_path / "auto_verified.pdf"
+
+        result = PDFSigner(signer=p12_signer).sign_pdf(
+            sample_pdf,
+            output_path=output_path,
+            embed_ltv=False,
+        )
+
+        assert result.success is True, result.error
+        assert output_path.exists()
+        assert isinstance(result.verification, SignedOutputVerification)
+        assert result.verification.checked is True
+        assert result.verification.valid is True
+        assert result.verification.trusted is False
+        assert result.verification.signature_field == result.field_name
+        assert result.pades_level == PAdESLevel.B_B
+        assert result.verification.pades_level == PAdESLevel.B_B
+        assert any("untrusted" in warning.lower() for warning in result.warnings)
+
+    def test_auto_verification_disabled_skips_with_warning(
+        self, sample_pdf: Path, p12_signer, tmp_path: Path, monkeypatch
+    ):
+        _patch_settings(monkeypatch, auto_verify_after_signing=False)
+        monkeypatch.setattr(
+            "pdfsigner.core.signer.pdf_signer.verify_signed_output",
+            lambda *args, **kwargs: (_ for _ in ()).throw(
+                AssertionError("verification must not run when disabled")
+            ),
+        )
+        output_path = tmp_path / "auto_verify_disabled.pdf"
+
+        result = PDFSigner(signer=p12_signer).sign_pdf(
+            sample_pdf,
+            output_path=output_path,
+            embed_ltv=False,
+        )
+
+        assert result.success is True, result.error
+        assert output_path.exists()
+        assert result.verification is None
+        assert result.pades_level is None
+        assert result.field_name
+        assert any(
+            "verification skipped: automatic post-sign verification is disabled" in warning.lower()
+            for warning in result.warnings
+        )
+
+    def test_verification_exception_is_non_fatal_and_keeps_output(
+        self, sample_pdf: Path, p12_signer, tmp_path: Path, monkeypatch
+    ):
+        _patch_settings(monkeypatch)
+
+        def failing_verify(*args, **kwargs):
+            raise RuntimeError("validator exploded")
+
+        monkeypatch.setattr(
+            "pdfsigner.core.signer.pdf_signer.verify_signed_output",
+            failing_verify,
+        )
+        output_path = tmp_path / "verification_exception.pdf"
+
+        result = PDFSigner(signer=p12_signer).sign_pdf(
+            sample_pdf,
+            output_path=output_path,
+            embed_ltv=False,
+        )
+
+        assert result.success is True, result.error
+        assert output_path.exists()
+        assert result.verification is not None
+        assert result.verification.checked is False
+        assert result.verification.valid is False
+        assert result.pades_level is None
+        assert any(
+            "post-sign verification failed: validator exploded" in warning.lower()
+            for warning in result.warnings
+        )
+
+    def test_invalid_verification_preserves_desktop_output_and_warns(
+        self, sample_pdf: Path, p12_signer, tmp_path: Path, monkeypatch
+    ):
+        from pdfsigner.core.validator.post_sign import SignedOutputVerification
+        from pdfsigner.core.validator.validator_types import PAdESLevel, SignatureStatus
+
+        _patch_settings(monkeypatch)
+        verification = SignedOutputVerification(
+            checked=True,
+            signature_field="Signature1",
+            valid=False,
+            trusted=False,
+            pades_level=PAdESLevel.UNKNOWN,
+            status=SignatureStatus.INVALID,
+            reasons=("Signature has been modified",),
+            error=None,
+        )
+        monkeypatch.setattr(
+            "pdfsigner.core.signer.pdf_signer.verify_signed_output",
+            lambda *args, **kwargs: verification,
+        )
+        output_path = tmp_path / "verification_invalid.pdf"
+
+        result = PDFSigner(signer=p12_signer).sign_pdf(
+            sample_pdf,
+            output_path=output_path,
+            embed_ltv=False,
+        )
+
+        assert result.success is True, result.error
+        assert output_path.exists()
+        assert result.verification is verification
+        assert result.pades_level == PAdESLevel.UNKNOWN
+        assert any(
+            "post-sign verification failed" in warning.lower()
+            and "signature has been modified" in warning.lower()
+            for warning in result.warnings
+        )
+
+    def test_encrypted_pdf_skips_verification_with_warning(
+        self, tmp_path: Path, p12_signer, monkeypatch
+    ):
+        import fitz
+
+        _patch_settings(monkeypatch)
+        source = tmp_path / "encrypted.pdf"
+        doc = fitz.open()
+        try:
+            page = doc.new_page(width=400, height=300)
+            page.insert_text((40, 60), "Encrypted input")
+            doc.save(
+                str(source),
+                encryption=fitz.PDF_ENCRYPT_AES_256,
+                owner_pw="owner-secret",
+                user_pw="pdf-secret",
+            )
+        finally:
+            doc.close()
+        monkeypatch.setattr(
+            "pdfsigner.core.signer.pdf_signer.verify_signed_output",
+            lambda *args, **kwargs: (_ for _ in ()).throw(
+                AssertionError("encrypted verification is skipped until password support")
+            ),
+        )
+        output_path = tmp_path / "encrypted_signed.pdf"
+
+        result = PDFSigner(signer=p12_signer).sign_pdf(
+            source,
+            output_path=output_path,
+            embed_ltv=False,
+            password=PDF_SECRET,  # noqa: S106
+        )
+
+        assert result.success is True, result.error
+        assert output_path.exists()
+        assert result.verification is not None
+        assert result.verification.checked is False
+        assert result.verification.valid is False
+        assert result.pades_level is None
+        assert "Verification skipped: encrypted PDF" in result.warnings
+
+    def test_verification_receives_password_and_resolved_field(
+        self, sample_pdf: Path, p12_signer, tmp_path: Path, monkeypatch
+    ):
+        from pdfsigner.core.validator.post_sign import SignedOutputVerification
+        from pdfsigner.core.validator.validator_types import PAdESLevel, SignatureStatus
+
+        _patch_settings(monkeypatch)
+        captured: dict[str, object] = {}
+
+        def spy_verify(pdf_path, *, signature_field=None, policy=None, password=None):
+            captured["path"] = pdf_path
+            captured["signature_field"] = signature_field
+            captured["password"] = password
+            return SignedOutputVerification(
+                checked=True,
+                signature_field=signature_field,
+                valid=True,
+                trusted=False,
+                pades_level=PAdESLevel.B_B,
+                status=SignatureStatus.INTACT_UNTRUSTED,
+                reasons=("Signer certificate is not trusted",),
+                error=None,
+            )
+
+        monkeypatch.setattr(
+            "pdfsigner.core.signer.pdf_signer.verify_signed_output",
+            spy_verify,
+        )
+        output_path = tmp_path / "spy.pdf"
+
+        result = PDFSigner(signer=p12_signer).sign_pdf(
+            sample_pdf,
+            output_path=output_path,
+            embed_ltv=False,
+            password=PDF_SECRET,  # noqa: S106
+        )
+
+        assert result.success is True, result.error
+        assert result.field_name
+        assert captured["path"] == output_path
+        assert captured["signature_field"] == result.field_name
+        assert captured["password"] == PDF_SECRET
