@@ -10,6 +10,56 @@ Format: [SemVer](https://semver.org/) with `Added | Changed | Fixed | Security` 
 
 ### Added
 
+- **Shared signature appearance resolution** (`core/signer/appearance_defaults.py`):
+  `appearance_from_settings` is the single resolver used by GUI, CLI and API;
+  `default_visible` is the master switch, templates own layout/size/image/QR,
+  the text stamp uses raw settings, QR overlays templates without a QR layer,
+  and only explicit caller overrides take precedence.
+- **TSA/LTA wiring and honest PAdES reporting**: GUI builds
+  `LTAHandler.from_settings` in the signing worker; a failing configured TSA
+  aborts signing instead of downgrading; archive timestamp/LTV skip and failure
+  warnings surface in `SigningResult.warnings`; `predict_pades_level` exposes
+  pre-sign expectations and per-signature `assess_pades_level` verifies real
+  B-T/B-LT/B-LTA with `DSSManager.embed_dss` VRI entries and revision coverage.
+- **Post-sign auto-verification** (`core/validator/post_sign.py`): signed output
+  is verified offline (valid, trusted, verified PAdES level, reasons) with
+  `auto_verify_after_signing` enabled by default; desktop keeps output with
+  warnings on failure, API fails the job without download; GUI adds the output
+  to the file list/validation cache; dry-run and encrypted PDFs report explicit
+  skips.
+- **Encrypted PDF validation** across core/CLI/GUI/API: `PDFValidator.validate`
+  accepts a password and returns `encrypted`/`error_code`; GUI prompts only for
+  user-initiated validation and caches in memory; CLI supports getpass and
+  `--password-stdin`; API accepts multipart `password` (`SecretStr`), maps
+  errors to 422 codes and redacts sensitive validation errors.
+- **Real server-side API signing** (`api/config.py`): PKCS#11 or PKCS#12
+  backend credentials (`signing_backend`, `pkcs12_path`, `pkcs12_password`,
+  `pkcs11_pin`, `pkcs11_pin_file`, token/certificate labels, 0600 secret-file
+  validation), bounded concurrency (`signing_max_concurrency`), explicit 503
+  `signing_not_configured`, worker-scoped credentials closed in `finally`,
+  validated safe `tsa_url` overrides, encrypted input preflight and job status
+  with `warnings`, `error_code`, `verified`, `trusted` and verified `pades_level`.
+- **Incremental multi-page stamps**: one cryptographic `/Sig` with visual-only
+  stamp copies on additional pages rendered on the same incremental writer,
+  preserving existing signatures, encryption and permissions without rewriting
+  the PDF through PyMuPDF.
+- **Offline-verifiable QR payloads** (`pdfsigner://verify/1?...`): bound to
+  field, certificate fingerprint and document prefix/full hash, generated in
+  stamps and verified locally; CLI `verify-qr` supports `--payload`,
+  `--qr-image` (optional `[qr]` extra with `zxing-cpp`) and
+  `--password-stdin`; legacy JSON QR payloads are rejected as unverifiable;
+  templates without QR can receive an overlaid QR.
+- **Native OS trust roots and Trust Issuer**: `core/platform/trust_sources.py`
+  loads Windows certificate stores, macOS keychains and Linux bundles/p11-kit
+  with certifi fallback (no new mandatory dependency); `TrustStore` caches with
+  TTL and explicit roots are always passed to validation contexts; validation
+  dialog “Trust Issuer…” requires fingerprint confirmation, persists to
+  PDFSigner's own store and refreshes validation.
+- **CLI/API parity and shared appearance**: CLI adds `--template`,
+  `--position`, `--tsa-url`, `--output-dir`, `--report PATH`, `--no-ltv` and
+  fixes `--page all`; API forwards `signature_template`, `signature_position`,
+  `field_name`, `qr_code`, `width_mm`, `height_mm`, `tsa_url`, `embed_ltv` and
+  `add_archive_ts`; both share appearance resolution and output-dir handling.
 - **Windows x64 packaging**: `.github/workflows/build-windows.yml`,
   `scripts/build-windows.ps1`, `scripts/PDFSigner.windows.spec` (onedir bundle
   with `PDFSigner.exe` GUI and `PDFSignerCLI.exe` console/API), generated `.ico`
@@ -37,6 +87,19 @@ Format: [SemVer](https://semver.org/) with `Added | Changed | Fixed | Security` 
 
 ### Changed
 
+- Help dialog, README, CLAUDE.md, security documentation and OpenAPI metadata
+  now describe the current PySide6/Qt 6 stack and implemented features
+  (tokens and PKCS#12, encrypted PDFs, `/Sig` fields, collision-safe naming,
+  templates/placement, trust/Trust Issuer, QR verification, CLI/API parity,
+  auto-verification) and remove stale claims (local-time TSA advice, contacting
+  the document creator for protected PDFs, required Adobe workflow, signed and
+  notarized macOS builds, nonexistent API endpoints).
+- API `api_version` now defaults to the package `__version__` and API
+  description reflects PKCS#11/PKCS#12 server-side signing, encrypted
+  validation and QR verification; version metadata is checked for consistency
+  across `__version__`, `pyproject.toml`, About/API and Debian changelog.
+- Validation locale catalogs (en, es, pt, fr, de) updated and compiled with all
+  help-dialog strings.
 - Windows stores configuration and databases under `%APPDATA%\pdfsigner`, data
   and audit logs under `%LOCALAPPDATA%\pdfsigner`, and NSS under
   `%APPDATA%\pdfsigner\nssdb` (with legacy `~/.config`, `~/.local/share` and
@@ -59,6 +122,10 @@ Format: [SemVer](https://semver.org/) with `Added | Changed | Fixed | Security` 
 
 ### Fixed
 
+- Stale help and documentation claims, API version/description drift, and
+  missing help translations across the five locale catalogs; consistency tests
+  now guard docs, version metadata, help content, i18n catalogs, and CLI/API
+  option documentation.
 - Temporary upload and stamp/template files are closed before unlink/save on
   Windows; redaction temp cleanup tolerates open handles.
 - POSIX `chmod` calls use the `set_secure_permissions` helper (no-op on

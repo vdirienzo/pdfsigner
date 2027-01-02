@@ -116,8 +116,8 @@ def help_html() -> str:
     sections.append(
         '<p class="lead">'
         + _(
-            "A quick guide to signing documents, choosing signature options, "
-            "validating results and solving common token issues."
+            "A quick guide to signing PDFs, choosing signature options, "
+            "validating results and solving common problems."
         )
         + "</p>"
     )
@@ -127,32 +127,33 @@ def help_html() -> str:
     sections.append(
         _p(
             _(
-                "PDFSigner is an application for digitally signing PDF documents "
-                "using a cryptographic USB token (such as SafeNet 5110)."
+                "PDFSigner signs PDF documents with a PKCS#11/NSS cryptographic token or a "
+                "PKCS#12 (.p12/.pfx) certificate file. It includes a PySide6 desktop app, "
+                "a CLI and a REST API. Digital signatures confirm who signed a document, "
+                "detect modifications, and provide non-repudiation."
             )
-        )
-    )
-    sections.append(_p(_("Digital signatures guarantee:")))
-    sections.append(
-        _ul(
-            f"<b>{_('Authenticity')}:</b> {_('Confirms who signed the document')}",
-            f"<b>{_('Integrity')}:</b> {_('Detects if the document was modified')}",
-            f"<b>{_('Non-repudiation')}:</b> " + _("The signer cannot deny having signed"),
         )
     )
 
     # Requirements
     sections.append(_h2(_("Requirements"), accent))
-    sections.append(_p(_("To sign documents you need:")))
     sections.append(
-        _ol(
-            f"<b>{_('Cryptographic USB token')}</b>: "
-            + _("SafeNet 5110 or another compatible token, connected to the computer."),
-            f"<b>{_('Digital certificate')}</b>: "
-            + _("Installed on the token and issued by a valid certificate authority."),
-            f"<b>{_('Token PIN')}</b>: "
-            + _("Secret code to access the token. Never share it with anyone."),
-            f"<b>{_('NSS database configured')}</b>: " + _nss_location_hint(),
+        _p(_("To sign documents you need either a hardware token or a PKCS#12 certificate:"))
+    )
+    sections.append(
+        _ul(
+            _(
+                "Token (PKCS#11/NSS): a compatible hardware token (for example SafeNet "
+                "eToken, YubiKey, Nitrokey, OpenSC or SoftHSM), its PIN, and an NSS "
+                "database configured in Preferences."
+            )
+            + " "
+            + _nss_location_hint(),
+            _(
+                "PKCS#12 certificate: a .p12/.pfx file and its password. No NSS database "
+                "or token PIN is needed. The NSS database is only used for the token path, "
+                "and dry-run mode simulates signing without a token or certificate."
+            ),
         )
     )
 
@@ -160,149 +161,250 @@ def help_html() -> str:
     sections.append(_h2(_("How to sign a document?"), accent))
     sections.append(
         _ol(
-            f"<b>{_('Add files')}:</b> "
-            + _("Drag PDFs to the window or click Add PDFs… to choose files."),
-            f"<b>{_('Configure options')}:</b> "
-            + _(
-                "Click Sign PDFs and choose a visible or invisible stamp. "
-                "For a visible signature, select the page and position. Use "
-                "'Custom (select in preview)...' or the Preview button to choose "
-                "the exact stamp position on the PDF."
+            _(
+                "Add files: drag PDFs to the window, press Ctrl+O or click Add PDFs…. "
+                "Then choose credentials: press F5 and enter the token PIN, or click "
+                "Import .p12… on the certificate card and enter the PKCS#12 password. "
+                "The certificate card shows subject, issuer, serial, source and expiry."
             ),
-            f"<b>{_('Enter PIN')}:</b> "
-            + _("Enter your token PIN and click Continue. The PIN is used only for this session."),
-            f"<b>{_('Done')}:</b> "
-            + _(
-                "A new file is created as <code>document_signed.pdf</code>. "
-                "The original is not modified."
+            _(
+                "Configure options: click Sign PDFs to choose a visible stamp or template, "
+                "page, position (or custom placement in the preview), an existing /Sig "
+                "field, appearance handling and optional reason, location and contact "
+                "metadata."
+            ),
+            _(
+                "Enter the PIN or certificate password. If the output file already exists, "
+                "choose Save copy, Replace or Cancel. The signed file is written atomically "
+                "and the original is not modified. By default it is named "
+                "document_signed.pdf; configure the suffix and overwrite behavior in "
+                "Preferences. Progress, cancellation, warnings and per-file results "
+                "appear inline."
             ),
         )
     )
 
     # Signature Options
     sections.append(_h2(_("Signature Options"), accent))
-    sections.append(_p(f"<b>{_('Visible vs invisible signature')}</b>"))
     sections.append(
-        _ul(
-            f"<b>{_('VISIBLE signature')}:</b> "
-            + _(
-                "Shows a stamp or seal on the document, including the signer name "
-                "and date. Useful for documents that will be printed."
-            ),
-            f"<b>{_('INVISIBLE signature')}:</b> "
-            + _(
-                "Not visible on the document, equally valid legally, "
-                "and verified with a PDF viewer."
-            ),
-        )
-    )
-    sections.append(_p(f"<b>{_('Signature position')}</b>"))
-    sections.append(
-        _ul(
-            _("Bottom right (default), top left/right, or center"),
-            _("Automatic: finds free space"),
+        _p(
             _(
-                "Custom: pick the exact position in a PDF preview by selecting "
-                "'Custom (select in preview)...' or clicking Preview"
-            ),
+                "Visible vs invisible signature — Visible adds a stamp or seal with the "
+                "signer name, date and optional QR code; choose a built-in or custom "
+                "template, or the text stamp without a template. Invisible adds no visible "
+                "mark, is equally valid cryptographically and is checked by Validate "
+                "Signatures."
+            )
         )
     )
-    sections.append(_p(f"<b>{_('Page')}</b>"))
     sections.append(
-        _ul(_("Last page (default), first page, all pages, or specific pages (for example: 1,3,5)"))
+        _p(
+            _(
+                "Templates and appearance — The selected template controls the stamp "
+                "layout, size, image and QR code. The text stamp uses the width, height, "
+                "image and QR preferences. QR can be overlaid on a template without its "
+                "own QR layer."
+            )
+        )
+    )
+    sections.append(
+        _p(
+            _(
+                "Page and position — Page: last (default), first, all, or a specific page "
+                "number. With 'all', one cryptographic signature is applied and the other "
+                "pages receive visual-only copies of the stamp. Position: automatic "
+                "free-space placement or a named position (bottom right, bottom left, "
+                "bottom center, top right, top left); use Custom (select in preview)… or "
+                "Preview to place the stamp exactly."
+            )
+        )
+    )
+    sections.append(
+        _p(
+            _(
+                "Existing signature fields — Choose an existing AcroForm /Sig field to fill "
+                "it in place without adding a new field. Existing appearances are preserved "
+                "unless you enable stamping, and field locks, seed values and rotation are "
+                "respected."
+            )
+        )
+    )
+
+    # Encrypted PDFs
+    sections.append(_h2(_("Encrypted PDFs"), accent))
+    sections.append(
+        _p(
+            _(
+                "Signing and validation both support password-protected PDFs. Enter the "
+                "password when prompted; PDFSigner uses it only in memory and never writes "
+                "it to logs. Permissions are enforced: filling an existing field requires "
+                "form-filling permission and creating a new field requires modification "
+                "permission, so use the owner password when a document is restricted. "
+                "Validation prompts only for user-initiated validation; automatic scanning "
+                "does not open dialogs. In the CLI, use pdfsigner validate --password-stdin "
+                "or pdfsigner verify-qr --password-stdin and pipe the password on one line."
+            )
+        )
+    )
+
+    # QR verification
+    sections.append(_h2(_("QR verification"), accent))
+    sections.append(
+        _p(
+            _(
+                "Visible signatures can include an offline-verifiable QR payload "
+                "(pdfsigner://verify/1?...) that points to the signature field, certificate "
+                "fingerprint and document hash. A QR code is only a locator, not proof by "
+                "itself. Verify it with pdfsigner verify-qr signed.pdf --payload "
+                "'pdfsigner://verify/1?...' or --qr-image qr.png (image decoding requires "
+                "the optional qr extra with zxing-cpp). Legacy JSON QR codes are rejected "
+                "as unverifiable."
+            )
+        )
     )
 
     # Validate Signatures
     sections.append(_h2(_("Validate Signatures"), accent))
-    sections.append(_p(_("To verify if a PDF is correctly signed:")))
     sections.append(
-        _ol(
-            _("Add the signed PDF to the list."),
-            _("Click Validate Signatures."),
+        _p(
             _(
-                "Open the info button (View signature details) on a file row, or use "
-                "View Certificate on a signature and review the certificate Details "
-                "tabs: who signed, when it was signed, whether the document was "
-                "modified, and the certificate status."
-            ),
-            _("Use Export Report to save the validation results."),
+                "To verify whether a PDF is correctly signed: add the signed PDF to the "
+                "list, click Validate Signatures, open the info button (View signature "
+                "details) on a file row or use View Certificate on a signature to review "
+                "the certificate Details tabs, and use Export Report to save the results."
+            )
         )
     )
     sections.append(
-        _note(
+        _p(
             _(
-                "You can also open the PDF in Adobe Reader (Signatures panel), "
-                "Okular (Properties &gt; Signatures), or Evince (File &gt; Properties)."
-            ),
-            tokens,
+                "Validation reports each signature's real PAdES format level (B-B, B-T, "
+                "B-LT or B-LTA) by checking timestamps, the signature's own VRI/DSS evidence "
+                "and archive timestamp coverage. Trust is reported separately: a signature "
+                "can be intact but untrusted."
+            )
+        )
+    )
+    sections.append(
+        _p(
+            _(
+                "PDFSigner loads native operating-system trust roots (Windows certificate "
+                "stores, macOS keychains, and Linux bundles, p11-kit and certifi fallback) "
+                "and keeps custom roots in its own store configured under Preferences → "
+                "Security. Network revocation checks are opt-in and validation works offline "
+                "by default."
+            )
+        )
+    )
+    sections.append(
+        _p(
+            _(
+                "When a signature is intact but its issuer is not trusted, use Trust Issuer… "
+                "in the validation dialog to review the issuer certificate and SHA-256 "
+                "fingerprint, confirm it and add it to PDFSigner's own trust store (not the "
+                "OS keychain); validation is refreshed automatically. Trust self-signed… in "
+                "Preferences does the same for the signer certificate. After signing, the "
+                "output is verified offline automatically and the result shows whether it "
+                "is valid, trusted and its verified PAdES level; if verification is skipped "
+                "or fails, a warning is shown instead of silently reporting success."
+            )
+        )
+    )
+
+    # Output files
+    sections.append(_h2(_("Output files"), accent))
+    sections.append(
+        _p(
+            _(
+                "Signed files use collision-safe unique names with the configured output "
+                "suffix (default _signed). PDFSigner never silently overwrites an existing "
+                "file: it creates file_signed (2).pdf, "
+                "file_signed (3).pdf and so on, unless you choose Replace or pass "
+                "--overwrite. Use --output-dir DIR to write elsewhere and --report PATH for "
+                "a JSON results report. Output is committed atomically from a temporary "
+                "file, so an interrupted write does not leave a partial signed PDF."
+            )
+        )
+    )
+
+    # Command line
+    sections.append(_h2(_("Command line"), accent))
+    sections.append(
+        _p(
+            _(
+                "Sign: pdfsigner sign document.pdf [--visible] [--page last|first|all|N] "
+                "[--template NAME] [--position auto|bottom_right|bottom_left|bottom_center|"
+                "top_right|top_left] [--qr-code] [--field NAME] [--overwrite] [--tsa-url URL] "
+                "[--output-dir DIR] [--report PATH] [--no-ltv] [--reason TEXT] [--location "
+                "TEXT] [--contact TEXT]. Other commands: pdfsigner validate "
+                "[--password-stdin] file.pdf, pdfsigner verify-qr signed.pdf --payload ... "
+                "(or --qr-image), pdfsigner list-certs, pdfsigner archive-ts, pdfsigner "
+                "encrypt, pdfsigner decrypt, pdfsigner scan-pii, pdfsigner redact. Use "
+                "--dry-run before the command to simulate signing."
+            )
         )
     )
 
     # Troubleshooting
     sections.append(_h2(_("Troubleshooting"), accent))
-    sections.append(_p(_("Common problems and quick fixes:")))
-    sections.append(_p(f"<b>{_('Token not found')}</b>"))
     sections.append(
         _ul(
-            _("Verify the USB token is connected."),
-            _("Check the NSS configuration in Preferences."),
-        )
-    )
-    sections.append(_p(f"<b>{_('Incorrect PIN')}</b>"))
-    sections.append(
-        _ul(
-            _("Check the PIN and watch for Caps Lock."),
-            _("After several attempts the token locks."),
-        )
-    )
-    sections.append(_p(f"<b>{_('Protected PDF')}</b>"))
-    sections.append(
-        _note(
-            _("The PDF has editing restrictions. Contact the document creator."),
-            tokens,
-        )
-    )
-    sections.append(_p(f"<b>{_('Timestamp error')}</b>"))
-    sections.append(
-        _ul(
-            _("The TSA server may be unavailable. Check the internet connection."),
-            _("Try 'Local time' in Preferences."),
-        )
-    )
-    sections.append(_p(f"<b>{_('Missing visible signature')}</b>"))
-    sections.append(
-        _ul(
-            _("Open the PDF in Adobe Reader to inspect signature fields."),
-            _("Invisible signatures are valid but do not appear on the page."),
+            _(
+                "Token not found: check that the token is connected, the token driver is "
+                "installed and the NSS configuration in Preferences is correct."
+            ),
+            _(
+                "Incorrect PIN: check the PIN and Caps Lock. After several wrong attempts "
+                "the token may lock; contact your token provider to unlock it."
+            ),
+            _(
+                "Encrypted PDF: PDFSigner supports password-protected PDFs for signing and "
+                "validation. Enter the password when prompted; permissions are still "
+                "enforced and the owner password may be required. Validation errors "
+                "distinguish missing, incorrect and unsupported encryption."
+            ),
+            _(
+                "Timestamp error: the TSA server may be unavailable or unreachable. Check "
+                "the connection and the TSA URL in Preferences. A configured TSA that fails "
+                "aborts the signing request instead of silently omitting the signature "
+                "timestamp; archive timestamp failures are reported as warnings according "
+                "to the LTV fail-open setting."
+            ),
+            _(
+                "Missing visible signature: check that a visible stamp or template is "
+                "selected and that the page/position or custom placement is on a page in "
+                "the document. Invisible signatures are valid but do not appear on the "
+                "page; use Validate Signatures to inspect them."
+            ),
+            _(
+                "Untrusted signer: the signature is intact but the certificate chain is "
+                "not trusted. Import the issuing CA or use Trust Issuer… / Trust "
+                "self-signed…; network revocation or AIA fetching is opt-in."
+            ),
         )
     )
 
     # Legal Notice
     sections.append(_h2(_("Legal Notice"), accent))
     sections.append(_note(f"<b>{_('IMPORTANT INFORMATION')}</b>", tokens))
-    sections.append(_p(f"<b>{_('Certificate Requirements')}</b>"))
     sections.append(
-        _ul(
-            _("PDFSigner does NOT issue digital certificates."),
-            _("For full legal validity, use certificates from licensed certifiers."),
-            _("Argentine law (Ley 25.506) requires licensed certifier certificates."),
-        )
-    )
-    sections.append(_p(f"<b>{_('Licensed Certifiers (Argentina)')}</b>"))
-    sections.append(
-        _ul(
-            _("Free: AFIP, RENAPER, FDR (Firma Digital Remota)"),
-            _("Paid: Andreani, E-CERT, Certant, Escribanos CABA"),
-        )
-    )
-    sections.append(_p(f"<b>{_('Signature Types')}</b>"))
-    sections.append(
-        _ul(
+        _p(
             _(
-                "Digital Signature (with licensed cert): full legal validity, "
-                "reversed burden of proof, equivalent to handwritten signature"
-            ),
-            _("Electronic Signature (other certs): limited validity, normal burden of proof"),
+                "PDFSigner does not issue digital certificates. For full legal validity, use "
+                "certificates from licensed certifiers; Argentine law (Ley 25.506) requires "
+                "licensed certifier certificates. Digital Signature (with licensed cert): "
+                "full legal validity, reversed burden of proof, equivalent to handwritten "
+                "signature. Electronic Signature (other certs): limited validity, normal "
+                "burden of proof."
+            )
+        )
+    )
+    sections.append(
+        _p(
+            _(
+                "Licensed Certifiers (Argentina): Free — AFIP, RENAPER, FDR (Firma Digital "
+                "Remota); Paid — Andreani, E-CERT, Certant, Escribanos CABA."
+            )
         )
     )
     sections.append(
@@ -320,14 +422,9 @@ def help_html() -> str:
     )
     sections.append(
         _p(
-            f"<b>{_('Repository')}:</b> "
+            f"<b>{_('Repository and issue tracker')}:</b> "
             + '<a href="https://github.com/vdirienzo/pdfsigner">'
-            + "https://github.com/vdirienzo/pdfsigner</a>"
-        )
-    )
-    sections.append(
-        _p(
-            f"<b>{_('Report issues')}:</b> "
+            + "https://github.com/vdirienzo/pdfsigner</a> · "
             + '<a href="https://github.com/vdirienzo/pdfsigner/issues">'
             + "https://github.com/vdirienzo/pdfsigner/issues</a>"
         )

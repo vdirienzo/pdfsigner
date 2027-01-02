@@ -26,6 +26,74 @@ This directory contains comprehensive security documentation for PDFSigner, suit
 
 ---
 
+## Trust Store and Certificate Validation
+
+PDFSigner validates PDF signatures against explicit trust roots and keeps
+certificate trust separate from the PAdES format level (B-B/B-T/B-LT/B-LTA).
+
+### Native trust sources
+
+`core/platform/trust_sources.py` loads platform-native roots without adding
+third-party dependencies:
+
+- **Windows:** Windows certificate stores via `ssl.enum_certificates("ROOT")`
+  and `("CA")`, with existing OpenSSL bundle fallbacks.
+- **macOS:** macOS keychains via `/usr/bin/security find-certificate -a -p` for
+  system and login keychains with a bounded timeout, plus bundle fallbacks.
+- **Linux:** distribution trust bundles, Flatpak/sandbox host paths under
+  `/run/host`, `p11-kit trust extract` when available, and a `certifi`
+  fallback only when no other source returned certificates.
+
+Malformed entries are skipped individually; loaders are offline and deduplicate
+certificates by SHA-256. Validation contexts are always built with explicit
+trust roots (an empty explicit list fails closed rather than letting pyHanko
+fall back to its own discovery).
+
+### PDFSigner custom trust store
+
+`core/certificate/trust_store.py` combines native roots with PDFSigner's own
+store under the app config directory (`validation_custom_ca_dir` overrides the
+directory) and caches loaded roots for 300 seconds. Users can import a custom
+CA or trust a self-signed certificate in **Preferences → Security**.
+
+When a signature is cryptographically intact but its issuer is not trusted,
+the validation dialog offers **Trust Issuer…**. The dialog displays the issuer
+subject, validity dates and SHA-256 fingerprint, requires the user to confirm
+“I verified this fingerprint”, and stores the issuer certificate in
+PDFSigner's own trust store—not the operating system keychain—so every
+certificate issued by that issuer becomes trusted. Validation is refreshed
+after confirmation.
+
+### Validation policy
+
+- Offline by default (`validation_allow_network = false`); network OCSP/CRL/AIA
+  fetching is opt-in and bounded by `validation_network_timeout`.
+- `validation_revocation_mode` supports `soft-fail`, `hard-fail` and `require`.
+- Per-signature PAdES assessment checks signature timestamps, the signature's
+  own VRI/DSS evidence and archive timestamp coverage; `/DSS` presence alone is
+  not sufficient for B-LT/B-LTA.
+- Encrypted PDFs are authenticated with an in-memory password before
+  validation: GUI user-initiated prompts, CLI `getpass`/`--password-stdin`, and
+  API multipart `password` (`SecretStr`, never logged or returned; missing,
+  incorrect and unsupported encryption map to explicit 422 error codes).
+- Post-sign verification is offline and reports validity, trust and the
+  verified PAdES level separately; a verification failure never silently
+  downgrades to success.
+
+### API signing credentials
+
+REST API signing uses server-side credentials configured through
+`PDFSIGNER_API_*` environment variables (`signing_backend` = `pkcs11` or
+`pkcs12`, `pkcs12_path`/`pkcs12_password`, `pkcs11_pin`/`pkcs11_pin_file`,
+token/certificate selectors, `signing_max_concurrency`, and opt-in
+`allow_request_pin` restricted to loopback/TLS). Secret files must be mode
+`0600`; secrets are held as `SecretStr`/`repr=False`, built inside the worker,
+closed in `finally`, redacted from validation errors and never written to
+jobs, logs or API responses. Unconfigured signing returns `503` with
+`error_code=signing_not_configured`.
+
+---
+
 ## Document Relationships
 
 ```
@@ -113,7 +181,7 @@ Change Management
 - User database: `~/.config/pdfsigner/users.db`
   (Windows: `%APPDATA%\pdfsigner\users.db`)
 - Code repository: Git commit history with change references
-- Test results: `pytest` output, 3,500+ unit tests passing
+- Test results: `uv run pytest -q` output (offline unit/integration/e2e suites)
 
 **Key Verification Points:**
 - [ ] FIPS mode configuration (encryption-policy.md Section 5)
@@ -135,14 +203,15 @@ Change Management
 
 **Configuration Validation:**
 ```bash
-# Verify FIPS compliance
-uv run pdfsigner --check-fips
+# Inspect available CLI commands and options
+uv run pdfsigner --help
 
-# Validate configuration
-uv run pdfsigner --validate-config
+# Run the test suite (includes FIPS, audit integrity, API config and trust tests)
+uv run pytest -q
 
-# Test audit integrity
-uv run pdfsigner verify-audit
+# Focused security checks
+uv run pytest tests/unit/test_fips_provider.py tests/unit/test_audit_integrity.py \
+  tests/unit/test_api_config.py tests/unit/test_native_trust_sources.py -q
 ```
 
 ### For Management
@@ -245,10 +314,10 @@ Version history tracked in each document's Section 12/13/15 (varies by doc).
 - **eIDAS:** https://ec.europa.eu/digital-building-blocks/wikis/display/DIGITAL/eIDAS
 
 ### PDFSigner Documentation
-- **Main README:** `/home/user/projects/pdfsigner/README.md`
-- **Developer Guide:** `/home/user/projects/pdfsigner/CLAUDE.md`
-- **Compliance Plans:** `/home/user/projects/pdfsigner/docs/compliance/GOV_COMPLIANCE_PLAN.md`
-- **Security Features:** `/home/user/projects/pdfsigner/docs/SECURITY.md`
+- **Main README:** [`README.md`](../../README.md)
+- **Developer Guide:** [`CLAUDE.md`](../../CLAUDE.md)
+- **Compliance Plans:** [`docs/compliance/`](../compliance/)
+- **Security Features:** [`docs/SECURITY.md`](../SECURITY.md)
 
 ---
 

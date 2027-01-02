@@ -173,7 +173,18 @@ def _parse_dimension(raw: str | None, field_label: str) -> float | None:
     return value
 
 
-@router.post("/", response_model=SignResponse)
+@router.post(
+    "/",
+    response_model=SignResponse,
+    summary="Sign a PDF document",
+    description=(
+        "Create an asynchronous PDF signing job using the server-side PKCS#11 or "
+        "PKCS#12 credential. Supports appearance template/position, page selection, "
+        "existing /Sig fields, offline-verifiable QR payloads, LTV/archive timestamps, "
+        "optional TSA override and passwords for encrypted inputs. Completed jobs are "
+        "verified offline before download."
+    ),
+)
 async def sign_document(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(..., description="PDF file to sign"),

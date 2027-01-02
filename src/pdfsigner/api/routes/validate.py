@@ -143,7 +143,11 @@ def cleanup_temp_files(temp_paths: list[Path]) -> None:
     "/",
     response_model=ValidateResponse,
     summary="Validate single PDF",
-    description="Validate digital signatures in a PDF document.",
+    description=(
+        "Validate digital signatures and per-signature PAdES level in a PDF document. "
+        "Encrypted PDFs accept a multipart password field; missing, incorrect or "
+        "unsupported encryption returns 422 with a machine-readable error_code."
+    ),
 )
 async def validate_document(
     file: UploadFile = File(..., description="PDF file to validate"),
@@ -188,7 +192,11 @@ async def validate_document(
     "/batch",
     response_model=BatchValidateResponse,
     summary="Validate multiple PDFs",
-    description="Validate digital signatures in multiple PDF documents (max 50).",
+    description=(
+        "Validate digital signatures in multiple PDF documents (max 50). Encrypted "
+        "PDFs use the shared multipart password field and return per-file encryption "
+        "error codes."
+    ),
 )
 async def validate_batch(
     files: list[UploadFile] = File(..., description="PDF files to validate (max 50)"),
@@ -246,7 +254,10 @@ async def validate_batch(
     "/eidas",
     response_model=dict,
     summary="Validate PDF with eIDAS report",
-    description="Validate PDF signatures with eIDAS qualification detection (ETSI TS 119 102-2).",
+    description=(
+        "Validate PDF signatures with eIDAS qualification detection (ETSI TS 119 102-2). "
+        "Encrypted PDFs accept the multipart password field."
+    ),
 )
 async def validate_eidas(
     file: UploadFile = File(..., description="PDF file to validate"),

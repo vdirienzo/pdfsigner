@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.metadata
 import re
 from pathlib import Path
 
@@ -17,6 +16,7 @@ from PySide6.QtWidgets import (
     QTreeWidget,
 )
 
+from pdfsigner import __version__
 from pdfsigner.gui import theme
 from pdfsigner.gui.dialogs import about_dialog, help_dialog, shortcuts_dialog
 from pdfsigner.gui.dialogs.about_dialog import (
@@ -41,10 +41,8 @@ HEX_COLOR_PATTERN = re.compile(r"#[0-9A-Fa-f]{6}")
 
 
 def _expected_version() -> str:
-    try:
-        return importlib.metadata.version("pdfsigner")
-    except importlib.metadata.PackageNotFoundError:
-        return FALLBACK_VERSION
+    assert FALLBACK_VERSION == __version__
+    return __version__
 
 
 def _all_label_text(dialog: QDialog) -> str:
@@ -179,7 +177,11 @@ class TestHelpDialog:
                 "Requirements",
                 "How to sign a document?",
                 "Signature Options",
+                "Encrypted PDFs",
+                "QR verification",
                 "Validate Signatures",
+                "Output files",
+                "Command line",
                 "Troubleshooting",
                 "Legal Notice",
                 "About PDFSigner",
@@ -200,9 +202,20 @@ class TestHelpDialog:
             assert "Export Report" in text
             assert "Token not found" in text
             assert "Incorrect PIN" in text
-            assert "Protected PDF" in text
+            assert "Encrypted PDF" in text
             assert "Timestamp error" in text
             assert "Missing visible signature" in text
+            assert "PKCS#12" in text
+            assert "NSS" in text
+            assert "/Sig" in text
+            assert "_signed" in text
+            assert "file_signed (2).pdf" in text
+            assert "Trust Issuer" in text
+            assert "verify-qr" in text
+            assert "Legacy JSON" in text
+            assert "Local time" not in text
+            assert "Contact the document creator" not in text
+            assert "Adobe Reader" not in text
         finally:
             dialog.deleteLater()
 

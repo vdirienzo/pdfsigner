@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sys
-from importlib import metadata
 from pathlib import Path
 
 from loguru import logger
@@ -11,6 +10,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
+from pdfsigner import __version__
 from pdfsigner.config.settings import get_settings
 from pdfsigner.gui.main_window import MainWindow
 from pdfsigner.gui.theme import apply_theme
@@ -23,11 +23,8 @@ ICON_PATH = RESOURCES_DIR / "icon.png"
 
 
 def app_version() -> str:
-    """Best-effort application version for display and About dialog."""
-    try:
-        return metadata.version("pdfsigner")
-    except Exception:
-        return "1.1.0"
+    """Application version from the package single source."""
+    return __version__
 
 
 def setup_logging() -> None:

@@ -18,6 +18,7 @@ from typing import Any, Literal
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from pdfsigner import __version__
 from pdfsigner.core.platform import set_secure_permissions
 
 _LOOPBACK_HOSTNAMES = {"localhost", "localhost.localdomain", "ip6-localhost"}
@@ -104,11 +105,15 @@ class APISettings(BaseSettings):
         description="API title shown in OpenAPI docs",
     )
     api_version: str = Field(
-        default="1.0.0",
-        description="API version",
+        default=__version__,
+        description="API version (defaults to the PDFSigner package version)",
     )
     api_description: str = Field(
-        default="REST API for digital PDF signing with PKCS#11/NSS token support",
+        default=(
+            "REST API for digital PDF signing with PKCS#11/NSS tokens or server-side "
+            "PKCS#12 certificates, encrypted-PDF validation, offline QR verification "
+            "and compliance workflows"
+        ),
         description="API description shown in OpenAPI docs",
     )
     api_prefix: str = Field(
