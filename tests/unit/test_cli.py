@@ -338,10 +338,15 @@ class TestDryRunMode:
 
 class TestSignCommandPdfPasswords:
     def test_sign_help_has_no_password_option(self, capsys):
+        import re
+
         with patch.object(sys, "argv", ["pdfsigner", "sign", "--help"]):
             with pytest.raises(SystemExit):
                 main()
-        assert "--password" not in capsys.readouterr().out
+        output = capsys.readouterr().out
+        assert not re.search(r"--password(?![\w-])", output)
+        assert "--password-file" in output
+        assert "--password-stdin" in output
 
     def test_collect_pdf_passwords_prompts_only_encrypted(self, tmp_path, monkeypatch, capsys):
         plain = _make_pdf(tmp_path / "plain.pdf")

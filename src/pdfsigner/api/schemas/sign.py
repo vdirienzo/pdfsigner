@@ -55,6 +55,7 @@ class SignRequest(BaseModel):
             Requires embed_ltv=True
         pdf_password: Optional user/owner password for an encrypted input PDF
         pin: Optional per-request token PIN (only when allow_request_pin is enabled)
+        p12_password: Optional password for an uploaded per-request PKCS#12 bundle
     """
 
     model_config = ConfigDict(hide_input_in_errors=True)
@@ -117,6 +118,14 @@ class SignRequest(BaseModel):
         repr=False,
         description="Optional per-request token PIN when allow_request_pin is enabled",
     )
+    p12_password: SecretStr | None = Field(
+        None,
+        repr=False,
+        description=(
+            "Password for an uploaded per-request PKCS#12 bundle (memory only; "
+            "never logged or returned)"
+        ),
+    )
 
     @field_validator("tsa_url", mode="after")
     @classmethod
@@ -172,6 +181,13 @@ class SignRequest(BaseModel):
         """Archive timestamps require DSS/LTV embedding in the same signature."""
         if self.add_archive_ts and not self.embed_ltv:
             raise ValueError("add_archive_ts requires embed_ltv=True")
+        return self
+
+    @model_validator(mode="after")
+    def validate_uploaded_p12_conflicts(self) -> "SignRequest":
+        """Uploaded PKCS#12 credentials cannot be combined with a token PIN."""
+        if self.p12_password is not None and self.pin is not None:
+            raise ValueError("p12_password cannot be combined with pin")
         return self
 
     @model_validator(mode="after")

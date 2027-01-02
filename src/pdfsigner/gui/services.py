@@ -8,8 +8,9 @@ dataclasses consumed by Qt workers and widgets.
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from pdfsigner.core.certificate.pkcs12_certificate import (
     Pkcs12CertificateInfo,
     create_pkcs12_signer,
     inspect_pkcs12,
+    pkcs12_file_fingerprint,
 )
 from pdfsigner.core.mock import MockBatchManager, MockNSSHandler
 from pdfsigner.core.pdf_security import probe_pdf_access
@@ -185,6 +187,390 @@ def certificate_choice_from_pkcs12(
         p12_path=p12_path,
         cert_chain_complete=cert_chain_complete,
     )
+
+
+@dataclass
+class Pkcs12SessionEntry:
+    """In-memory PKCS#12 selection metadata with an optional hidden password."""
+
+    path: Path
+    fingerprint: str
+    label: str = ""
+    subject: str = ""
+    issuer: str = ""
+    serial_number: str = ""
+    not_before: str = ""
+    not_after: str = ""
+    days_until_expiry: int = 0
+    is_expiring_soon: bool = False
+    cert_chain_complete: bool | None = None
+    mtime_ns: int = 0
+    size: int = 0
+    password: str | None = field(default=None, repr=False)
+    expires_at: float | None = field(default=None, repr=False)
+    pending: bool = False
+
+    @property
+    def fingerprint_sha256(self) -> str:
+        """Alias matching certificate metadata naming."""
+        return self.fingerprint
+
+    @property
+    def has_password(self) -> bool:
+        """Whether a password is currently held for this entry."""
+        return bool(self.password)
+
+
+class Pkcs12Session:
+    """Process-memory PKCS#12 session keyed by canonical path and fingerprint.
+
+    The session stores only selection metadata and, optionally, the password
+    needed for an immediate signing batch (or an opt-in short-lived cache).
+    It never caches decrypted signers, private keys, keyring entries or data
+    written to disk. A changed file fingerprint yields no password, and
+    passwords are excluded from ``repr``/logs.
+    """
+
+    def __init__(
+        self,
+        *,
+        password_cache_enabled: bool = False,
+        password_cache_timeout_seconds: float = 300.0,
+        clock: Callable[[], float] | None = None,
+        fingerprint_reader: Callable[[Path], object] | None = None,
+    ) -> None:
+        self._lock = threading.RLock()
+        self._entries: dict[tuple[Path, str], Pkcs12SessionEntry] = {}
+        self._password_cache_enabled = bool(password_cache_enabled)
+        self._timeout_seconds = max(0.0, float(password_cache_timeout_seconds))
+        self._clock = clock or time.monotonic
+        self._fingerprint_reader = fingerprint_reader
+
+    # -- Introspection -------------------------------------------------
+    @property
+    def password_cache_enabled(self) -> bool:
+        return self._password_cache_enabled
+
+    @property
+    def password_cache_timeout_seconds(self) -> float:
+        return self._timeout_seconds
+
+    @property
+    def entries(self) -> tuple[Pkcs12SessionEntry, ...]:
+        """Snapshot of stored entries (passwords use ``repr=False``)."""
+        with self._lock:
+            self.clear_expired()
+            return tuple(self._entries.values())
+
+    def __len__(self) -> int:
+        with self._lock:
+            self.clear_expired()
+            return len(self._entries)
+
+    def __repr__(self) -> str:
+        with self._lock:
+            count = len(self._entries)
+            with_password = sum(1 for entry in self._entries.values() if entry.password)
+        return (
+            f"Pkcs12Session(entries={count}, with_password={with_password}, "
+            f"cache_enabled={self._password_cache_enabled})"
+        )
+
+    __str__ = __repr__
+
+    def configure_password_cache(
+        self,
+        enabled: bool,
+        timeout_seconds: float | None = None,
+    ) -> None:
+        """Update opt-in cache policy; disabling clears all stored passwords."""
+        with self._lock:
+            self._password_cache_enabled = bool(enabled)
+            if timeout_seconds is not None:
+                self._timeout_seconds = max(0.0, float(timeout_seconds))
+            if not self._password_cache_enabled:
+                self.clear_passwords()
+
+    # -- Internal helpers ----------------------------------------------
+    @staticmethod
+    def _canonical(path: Path) -> Path:
+        candidate = Path(path).expanduser()
+        try:
+            return candidate.resolve()
+        except OSError:
+            return candidate
+
+    def _fingerprint(self, path: Path) -> object:
+        if self._fingerprint_reader is not None:
+            return self._fingerprint_reader(path)
+        return pkcs12_file_fingerprint(path)
+
+    @staticmethod
+    def _fingerprint_parts(raw: object) -> tuple[str, int, int]:
+        if isinstance(raw, str):
+            return raw, 0, 0
+        sha256 = str(getattr(raw, "sha256", "") or "")
+        size = int(getattr(raw, "size", 0) or 0)
+        mtime_ns = int(getattr(raw, "mtime_ns", 0) or 0)
+        return sha256, size, mtime_ns
+
+    def _identity_for(self, certificate: object) -> tuple[Path, str, object] | None:
+        if getattr(certificate, "source", "token") != "pkcs12":
+            return None
+        raw_path = getattr(certificate, "p12_path", None)
+        if raw_path is None:
+            return None
+        path = self._canonical(Path(raw_path))
+        try:
+            raw_fingerprint = self._fingerprint(path)
+        except (CertificateLoadError, OSError):
+            return None
+        sha256, _size, _mtime = self._fingerprint_parts(raw_fingerprint)
+        if not sha256:
+            return None
+        return path, sha256, raw_fingerprint
+
+    def _prune_changed_path(self, path: Path, fingerprint: str) -> None:
+        stale = [key for key in self._entries if key[0] == path and key[1] != fingerprint]
+        for key in stale:
+            self._entries.pop(key, None)
+
+    def _expiry_deadline(self) -> float | None:
+        if self._timeout_seconds <= 0:
+            return None
+        return float(self._clock()) + self._timeout_seconds
+
+    def _entry_is_expired(self, entry: Pkcs12SessionEntry) -> bool:
+        return bool(
+            entry.password is not None
+            and entry.expires_at is not None
+            and float(self._clock()) >= entry.expires_at
+        )
+
+    # -- Mutations -----------------------------------------------------
+    def remember_import(
+        self, certificate: CertificateChoice, password: str
+    ) -> Pkcs12SessionEntry | None:
+        """Store selection metadata and the freshly entered import password.
+
+        The password is pending for the immediate signing action (one-shot
+        when the opt-in cache is disabled) and expires after the timeout.
+        """
+        identity = self._identity_for(certificate)
+        if identity is None:
+            return None
+        path, fingerprint, raw_fingerprint = identity
+        _, size, mtime_ns = self._fingerprint_parts(raw_fingerprint)
+        with self._lock:
+            self._prune_changed_path(path, fingerprint)
+            entry = self._entries.get((path, fingerprint))
+            if entry is None:
+                entry = Pkcs12SessionEntry(
+                    path=path,
+                    fingerprint=fingerprint,
+                    mtime_ns=mtime_ns,
+                    size=size,
+                )
+                self._entries[(path, fingerprint)] = entry
+            entry.label = str(
+                getattr(certificate, "label", "") or getattr(certificate, "display_name", "")
+            )
+            entry.subject = str(getattr(certificate, "subject", ""))
+            entry.issuer = str(getattr(certificate, "issuer", ""))
+            entry.serial_number = str(getattr(certificate, "serial_number", ""))
+            entry.not_before = str(getattr(certificate, "not_before", ""))
+            entry.not_after = str(getattr(certificate, "not_after", ""))
+            entry.days_until_expiry = int(getattr(certificate, "days_until_expiry", 0) or 0)
+            entry.is_expiring_soon = bool(getattr(certificate, "is_expiring_soon", False))
+            raw_complete = getattr(certificate, "cert_chain_complete", None)
+            entry.cert_chain_complete = raw_complete if isinstance(raw_complete, bool) else None
+            entry.mtime_ns = mtime_ns
+            entry.size = size
+            entry.password = password
+            entry.pending = True
+            entry.expires_at = self._expiry_deadline()
+            return entry
+
+    # Explicit alias for callers recording a password entered during signing.
+    store_password = remember_import
+    store_import = remember_import
+
+    def remember_metadata(self, certificate: CertificateChoice) -> Pkcs12SessionEntry | None:
+        """Store only selection metadata without touching any password."""
+        identity = self._identity_for(certificate)
+        if identity is None:
+            return None
+        path, fingerprint, raw_fingerprint = identity
+        _, size, mtime_ns = self._fingerprint_parts(raw_fingerprint)
+        with self._lock:
+            self._prune_changed_path(path, fingerprint)
+            entry = self._entries.get((path, fingerprint))
+            if entry is None:
+                entry = Pkcs12SessionEntry(path=path, fingerprint=fingerprint)
+                self._entries[(path, fingerprint)] = entry
+            entry.label = str(
+                getattr(certificate, "label", "") or getattr(certificate, "display_name", "")
+            )
+            entry.subject = str(getattr(certificate, "subject", ""))
+            entry.issuer = str(getattr(certificate, "issuer", ""))
+            entry.serial_number = str(getattr(certificate, "serial_number", ""))
+            entry.not_before = str(getattr(certificate, "not_before", ""))
+            entry.not_after = str(getattr(certificate, "not_after", ""))
+            entry.days_until_expiry = int(getattr(certificate, "days_until_expiry", 0) or 0)
+            entry.is_expiring_soon = bool(getattr(certificate, "is_expiring_soon", False))
+            raw_complete = getattr(certificate, "cert_chain_complete", None)
+            entry.cert_chain_complete = raw_complete if isinstance(raw_complete, bool) else None
+            entry.mtime_ns = mtime_ns
+            entry.size = size
+            return entry
+
+    def password_for(self, certificate: object) -> str | None:
+        """Return an available non-expired password without consuming it."""
+        identity = self._identity_for(certificate)
+        if identity is None:
+            return None
+        path, fingerprint, _ = identity
+        with self._lock:
+            self._prune_changed_path(path, fingerprint)
+            entry = self._entries.get((path, fingerprint))
+            if entry is None or entry.password is None:
+                return None
+            if self._entry_is_expired(entry):
+                entry.password = None
+                entry.pending = False
+                entry.expires_at = None
+                return None
+            return entry.password
+
+    get_password = password_for
+
+    def take_password(self, certificate: object) -> str | None:
+        """Return the password for a signing batch.
+
+        With the default one-shot policy the value is consumed immediately;
+        with the opt-in cache it stays until timeout or explicit clear.
+        """
+        identity = self._identity_for(certificate)
+        if identity is None:
+            return None
+        path, fingerprint, _ = identity
+        with self._lock:
+            self._prune_changed_path(path, fingerprint)
+            entry = self._entries.get((path, fingerprint))
+            if entry is None or entry.password is None:
+                return None
+            if self._entry_is_expired(entry):
+                entry.password = None
+                entry.pending = False
+                entry.expires_at = None
+                return None
+            password = entry.password
+            if self._password_cache_enabled:
+                entry.pending = False
+            else:
+                entry.password = None
+                entry.pending = False
+                entry.expires_at = None
+            return password
+
+    consume_password = take_password
+
+    def mark_batch_completed(self, certificate: object, *, success: bool = True) -> None:
+        """Drop one-shot credentials after a batch and clear failed attempts.
+
+        When the opt-in cache is enabled and signing succeeded, the password
+        remains cached until its timeout so the next batch needs no prompt.
+        """
+        identity = self._identity_for(certificate)
+        if identity is None:
+            return
+        path, fingerprint, _ = identity
+        with self._lock:
+            entry = self._entries.get((path, fingerprint))
+            if entry is None:
+                return
+            entry.pending = False
+            if success and self._password_cache_enabled:
+                if entry.expires_at is None:
+                    entry.expires_at = self._expiry_deadline()
+                return
+            entry.password = None
+            entry.expires_at = None
+
+    def forget_password(self, certificate_or_path: object) -> None:
+        """Clear any password for the matching certificate path/fingerprint."""
+        if isinstance(certificate_or_path, (str, Path)):
+            path = self._canonical(Path(certificate_or_path))
+            with self._lock:
+                for entry in self._entries.values():
+                    if entry.path == path:
+                        entry.password = None
+                        entry.expires_at = None
+                        entry.pending = False
+            return
+        identity = self._identity_for(certificate_or_path)
+        if identity is None:
+            if getattr(certificate_or_path, "p12_path", None) is not None:
+                self.forget_password(getattr(certificate_or_path, "p12_path"))
+            return
+        path, fingerprint, _ = identity
+        with self._lock:
+            found = self._entries.get((path, fingerprint))
+            if found is not None:
+                found.password = None
+                found.expires_at = None
+                found.pending = False
+
+    def clear_passwords(self) -> None:
+        """Clear every in-memory password while keeping selection metadata."""
+        with self._lock:
+            for entry in self._entries.values():
+                entry.password = None
+                entry.expires_at = None
+                entry.pending = False
+
+    def clear_expired(self) -> int:
+        """Clear expired passwords and return how many were removed."""
+        cleared = 0
+        with self._lock:
+            for entry in self._entries.values():
+                if self._entry_is_expired(entry):
+                    entry.password = None
+                    entry.expires_at = None
+                    entry.pending = False
+                    cleared += 1
+        return cleared
+
+    def remove_path(self, path: Path | str) -> bool:
+        """Remove all entries for a canonical path; return whether any existed."""
+        canonical = self._canonical(Path(path))
+        with self._lock:
+            keys = [key for key in self._entries if key[0] == canonical]
+            for key in keys:
+                self._entries.pop(key, None)
+            return bool(keys)
+
+    def remove(self, path: Path | str) -> bool:
+        return self.remove_path(path)
+
+    def clear(self) -> None:
+        """Forget all selections and passwords."""
+        with self._lock:
+            self._entries.clear()
+
+    def has_password(self, certificate: object) -> bool:
+        """Whether a non-expired password is available for the certificate."""
+        return self.password_for(certificate) is not None
+
+    def metadata_for(self, certificate: object) -> Pkcs12SessionEntry | None:
+        """Return selection metadata for the certificate's current fingerprint."""
+        identity = self._identity_for(certificate)
+        if identity is None:
+            return None
+        path, fingerprint, _ = identity
+        with self._lock:
+            self._prune_changed_path(path, fingerprint)
+            return self._entries.get((path, fingerprint))
 
 
 def load_certificates(

@@ -169,3 +169,98 @@ def collect_pdf_files(paths: list[Path], recursive: bool = False) -> list[Path]:
             logger.error(f"Path does not exist: {path}")
 
     return sorted(set(pdf_files))
+
+
+MAX_PASSWORD_FILE_BYTES = 64 * 1024
+
+
+def read_password_file(path: Path, *, max_bytes: int = MAX_PASSWORD_FILE_BYTES) -> str:
+    """Read a secret password from a bounded UTF-8 file (never logged).
+
+    Only trailing CR/LF line endings are stripped so passwords containing
+    spaces are preserved. Empty files are accepted only as an explicit empty
+    password; read/decoding errors raise ``ValueError`` without file content.
+    """
+    candidate = Path(path)
+    try:
+        stat_result = candidate.stat()
+        if not candidate.is_file():
+            raise ValueError("Password file is not a regular file")
+        if stat_result.st_size > max_bytes:
+            raise ValueError("Password file exceeds the maximum allowed size")
+        data = candidate.read_bytes()
+    except OSError as exc:
+        reason = exc.strerror or str(exc)
+        raise ValueError(f"Unable to read password file: {reason}") from exc
+    if len(data) > max_bytes:
+        raise ValueError("Password file exceeds the maximum allowed size")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("Password file is not valid UTF-8") from exc
+    return text.rstrip("\r\n")
+
+
+def read_pkcs12_password_from_stdin(stream=None) -> str | None:
+    """Read one PKCS#12 password line from stdin (preserves empty lines).
+
+    Returns ``None`` only when stdin is closed/EOF without any line.
+    """
+    source = stream if stream is not None else sys.stdin
+    try:
+        line = source.readline()
+    except (OSError, ValueError):
+        return None
+    if line == "":
+        return None
+    return line.rstrip("\r\n")
+
+
+def _prompt_p12_password(path: Path, getpass_fn=None) -> str:
+    prompt = _("Enter the PKCS#12 password for {}:").format(Path(path).name)
+    try:
+        reader = getpass_fn if getpass_fn is not None else getpass.getpass
+        return reader(f"{prompt} ")
+    except (KeyboardInterrupt, EOFError):
+        raise ValueError("PKCS#12 password entry cancelled") from None
+
+
+def resolve_pkcs12_password(
+    args,
+    p12_path: Path,
+    *,
+    stdin=None,
+    getpass_fn=None,
+) -> str:
+    """Resolve the PKCS#12 password from a file, stdin, or a tty prompt.
+
+    Multiple explicit sources are rejected. The password is never taken from
+    command-line arguments and is never included in error messages/logs.
+    """
+    password_file = getattr(args, "password_file", None)
+    use_stdin = bool(getattr(args, "password_stdin", False))
+    if password_file is not None and use_stdin:
+        raise ValueError(
+            "Use only one PKCS#12 password source: --password-file or --password-stdin"
+        )
+    if password_file is not None:
+        return read_password_file(Path(password_file))
+    if use_stdin:
+        password = read_pkcs12_password_from_stdin(stdin)
+        if password is None:
+            raise ValueError("No PKCS#12 password was provided on standard input")
+        return password
+    if stdin is None:
+        interactive = stdin_is_interactive()
+    else:
+        isatty = getattr(stdin, "isatty", None)
+        try:
+            interactive = bool(isatty()) if callable(isatty) else False
+        except (OSError, ValueError):
+            interactive = False
+    if not interactive:
+        raise ValueError(
+            "A PKCS#12 password is required: use --password-file, --password-stdin, "
+            "or run in an interactive terminal"
+        )
+    return _prompt_p12_password(Path(p12_path), getpass_fn=getpass_fn)

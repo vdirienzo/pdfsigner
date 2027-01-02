@@ -48,6 +48,28 @@ class ComplianceFieldsMixin:
         ),
     )
 
+    # --- PKCS#12 credentials ---
+    remember_pkcs12_profiles: bool = Field(
+        default=False,
+        description=(
+            "Remember recent PKCS#12 profiles (path, label, fingerprint, serial, mtime; "
+            "never the password) in a user-only file"
+        ),
+    )
+    p12_password_cache_enabled: bool = Field(
+        default=False,
+        description=(
+            "Reuse a PKCS#12 password within this process for a limited time instead of "
+            "prompting once per signing batch (never written to disk or the keyring)"
+        ),
+    )
+    p12_password_cache_timeout_seconds: int = Field(
+        default=300,
+        ge=1,
+        le=86400,
+        description="Seconds before an in-memory PKCS#12 password expires (1-86400)",
+    )
+
     # --- Revocation Checking ---
     revocation_check_enabled: bool = Field(
         default=False,

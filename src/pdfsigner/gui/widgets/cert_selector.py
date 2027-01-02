@@ -7,6 +7,7 @@ button that emits ``refresh_requested`` and a compact details area.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from html import escape
 from pathlib import Path
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QSizePolicy,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -136,6 +138,8 @@ class CertificateSelectorWidget(QWidget):
     selection_changed = Signal(object)
     refresh_requested = Signal()
     import_requested = Signal()
+    recent_requested = Signal(object)
+    recent_remove_requested = Signal(object)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -215,6 +219,42 @@ class CertificateSelectorWidget(QWidget):
         actions_row.addStretch(1)
         root.addLayout(actions_row)
 
+        self.recent_container = QWidget(self)
+        recent_layout = QHBoxLayout(self.recent_container)
+        recent_layout.setContentsMargins(0, 0, 0, 0)
+        recent_layout.setSpacing(6)
+        self.recent_combo = QComboBox(self.recent_container)
+        self.recent_combo.setObjectName("recentP12Combo")
+        self.recent_combo.setAccessibleName(_("Recent PKCS#12 profiles"))
+        self.recent_combo.setAccessibleDescription(
+            _("Choose a remembered PKCS#12 file to unlock and use again")
+        )
+        self.recent_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.recent_combo.setMinimumContentsLength(10)
+        self.recent_combo.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Fixed,
+        )
+        self.recent_combo.currentIndexChanged.connect(self._on_recent_index_changed)
+        recent_layout.addWidget(self.recent_combo, 1)
+        self.recent_remove_button = QToolButton(self.recent_container)
+        self.recent_remove_button.setObjectName("recentP12RemoveButton")
+        self.recent_remove_button.setToolTip(_("Remove this PKCS#12 profile from the recent list"))
+        self.recent_remove_button.setAccessibleName(_("Remove recent PKCS#12 profile"))
+        self.recent_remove_button.setAccessibleDescription(
+            _("Remove the selected PKCS#12 file from the recent list; the file is not deleted")
+        )
+        icons.apply_icon(self.recent_remove_button, "trash", tone="muted", size=15)
+        self.recent_remove_button.setEnabled(False)
+        self.recent_remove_button.clicked.connect(self._on_recent_remove_clicked)
+        recent_layout.addWidget(self.recent_remove_button)
+        self.recent_container.setVisible(False)
+        root.addWidget(self.recent_container)
+        self.recent_p12_combo = self.recent_combo
+        self.recent_p12_remove_button = self.recent_remove_button
+
         self.warning_label = QLabel(_("Expiring soon"), self)
         self.warning_label.setObjectName("statusBadge")
         self.warning_label.setProperty("status", "warning")
@@ -267,6 +307,90 @@ class CertificateSelectorWidget(QWidget):
                     self.combo.setCurrentIndex(index)
                 return True
         return False
+
+    def recent_profiles(self) -> list[object]:
+        """Return the profiles currently shown in the recent combo."""
+        profiles: list[object] = []
+        for index in range(self.recent_combo.count()):
+            data = self.recent_combo.itemData(index)
+            if data is not None:
+                profiles.append(data)
+        return profiles
+
+    def set_recent_profiles(self, profiles: Sequence[object]) -> None:
+        """Populate the optional recent PKCS#12 picker (hidden when empty)."""
+        items = list(profiles)
+        previous = self.recent_combo.currentData()
+        previous_path = getattr(previous, "path", None) if previous is not None else None
+        selected_index = 0
+        self.recent_combo.blockSignals(True)
+        try:
+            self.recent_combo.clear()
+            if items:
+                self.recent_combo.addItem(_("Recent PKCS#12…"), None)
+            for profile in items:
+                label = str(getattr(profile, "display_name", "") or "")
+                if not label:
+                    path = getattr(profile, "path", "")
+                    name = Path(str(path)).name if path else ""
+                    base_label = str(getattr(profile, "label", "") or name or path)
+                    label = f"{base_label} ({name})" if name and base_label != name else base_label
+                self.recent_combo.addItem(label, profile)
+                index = self.recent_combo.count() - 1
+                path_text = str(getattr(profile, "path", "") or "")
+                fingerprint = str(
+                    getattr(profile, "fingerprint", "")
+                    or getattr(profile, "fingerprint_sha256", "")
+                )
+                tooltip = path_text
+                if fingerprint:
+                    tooltip = f"{path_text}\n{fingerprint[:16]}…" if path_text else fingerprint
+                self.recent_combo.setItemData(index, tooltip, Qt.ItemDataRole.ToolTipRole)
+                if previous_path is not None and getattr(profile, "path", None) == previous_path:
+                    selected_index = index
+            if items:
+                self.recent_combo.setCurrentIndex(selected_index)
+        finally:
+            self.recent_combo.blockSignals(False)
+        self.recent_remove_button.setEnabled(
+            self.selected_recent_profile() is not None if items else False
+        )
+        self.recent_container.setVisible(bool(items))
+        if not items:
+            self.recent_combo.setEnabled(False)
+        else:
+            self.recent_combo.setEnabled(True)
+
+    def selected_recent_profile(self) -> object | None:
+        """Currently selected recent profile, or None for the placeholder."""
+        data = self.recent_combo.currentData()
+        return data if data is not None else None
+
+    def reset_recent_selection(self) -> None:
+        """Return the recent picker to its placeholder entry."""
+        if self.recent_combo.count() > 0:
+            self.recent_combo.setCurrentIndex(0)
+        self.recent_remove_button.setEnabled(False)
+
+    def set_recent_enabled(self, enabled: bool) -> None:
+        """Enable or disable the recent PKCS#12 picker."""
+        self.recent_container.setEnabled(bool(enabled))
+        if enabled and self.recent_combo.count() > 1:
+            self.recent_combo.setEnabled(True)
+
+    @Slot(int)
+    def _on_recent_index_changed(self, _index: int) -> None:
+        profile = self.selected_recent_profile()
+        self.recent_remove_button.setEnabled(profile is not None)
+        if profile is not None:
+            self.recent_requested.emit(profile)
+
+    @Slot()
+    def _on_recent_remove_clicked(self, _checked: bool = False) -> None:
+        profile = self.selected_recent_profile()
+        if profile is None:
+            return
+        self.recent_remove_requested.emit(profile)
 
     def set_import_enabled(self, enabled: bool) -> None:
         """Enable or disable PKCS#12 import (disabled in dry-run mode)."""

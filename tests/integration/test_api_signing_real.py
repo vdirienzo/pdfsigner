@@ -713,3 +713,248 @@ async def test_request_pin_denied_by_default_and_allowed_when_opted_in(
     job_status = await _wait_for_status(client, auth_headers, allowed.json()["job_id"])
     assert job_status["status"] == "completed", job_status
     assert auth_values == ["654321"]
+
+
+# ---------------------------------------------------------------------------
+# Per-request uploaded PKCS#12 credentials
+# ---------------------------------------------------------------------------
+UPLOAD_P12_PASSWORD = "upload-p12-secret"  # noqa: S105
+
+
+def _upload_p12_bytes(tmp_path: Path, password: str = UPLOAD_P12_PASSWORD) -> bytes:
+    path, _ = create_basic_pkcs12(
+        tmp_path / "uploaded-client.p12",
+        password=password,
+        common_name="Uploaded Client Signer",
+    )
+    return path.read_bytes()
+
+
+async def test_uploaded_p12_signs_job_without_persisting_secrets(
+    client,
+    auth_headers,
+    configured_signing: SimpleNamespace,
+    tmp_path: Path,
+    monkeypatch,
+):
+    from pdfsigner.api.services.signing_service import get_signing_service
+
+    uploaded_p12 = _upload_p12_bytes(tmp_path)
+    pdf_bytes = _make_pdf_bytes()
+    calls: list[tuple[Path, str]] = []
+    original = signing_service_module.create_pkcs12_signer
+
+    def recording_create(path, password):
+        calls.append((Path(path), password))
+        return original(path, password)
+
+    monkeypatch.setattr(signing_service_module, "create_pkcs12_signer", recording_create)
+
+    response = await client.post(
+        "/api/v1/sign/",
+        files={
+            "file": ("document.pdf", pdf_bytes, "application/pdf"),
+            "p12_file": ("client.p12", uploaded_p12, "application/x-pkcs12"),
+        },
+        data={"embed_ltv": "false", "p12_password": UPLOAD_P12_PASSWORD},
+        headers=auth_headers,
+    )
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert UPLOAD_P12_PASSWORD not in response.text
+    job_id = response.json()["job_id"]
+
+    job_status = await _wait_for_status(client, auth_headers, job_id)
+    assert job_status["status"] == "completed", job_status
+    assert job_status["verified"] is True
+    assert job_status["trusted"] is False
+    assert job_status["pades_level"] == "B-B"
+    assert UPLOAD_P12_PASSWORD not in str(job_status)
+
+    assert len(calls) == 1
+    uploaded_path, uploaded_password = calls[0]
+    assert uploaded_path != configured_signing.p12_path
+    assert uploaded_path.name.startswith("p12_")
+    assert uploaded_password == UPLOAD_P12_PASSWORD
+    assert not uploaded_path.exists()
+    assert list(configured_signing.temp_dir.glob("p12_*")) == []
+    assert list(configured_signing.temp_dir.glob("upload_*")) == []
+
+    job = get_signing_service().get_job(job_id)
+    assert job is not None
+    job_repr = repr(job)
+    assert UPLOAD_P12_PASSWORD not in job_repr
+    assert not hasattr(job, "p12_password")
+
+    download = await client.get(job_status["download_url"], headers=auth_headers)
+    assert download.status_code == status.HTTP_200_OK
+    assert UPLOAD_P12_PASSWORD.encode() not in download.content
+
+    # Server-side credentials still work for subsequent jobs without an upload.
+    follow_up = await client.post(
+        "/api/v1/sign/",
+        files={"file": ("document.pdf", pdf_bytes, "application/pdf")},
+        data={"embed_ltv": "false"},
+        headers=auth_headers,
+    )
+    assert follow_up.status_code == status.HTTP_200_OK, follow_up.text
+    follow_status = await _wait_for_status(client, auth_headers, follow_up.json()["job_id"])
+    assert follow_status["status"] == "completed", follow_status
+
+
+async def test_uploaded_p12_works_without_server_side_pkcs12_configured(
+    client,
+    auth_headers,
+    configured_signing: SimpleNamespace,
+    tmp_path: Path,
+    monkeypatch,
+):
+    settings = get_api_settings()
+    monkeypatch.setattr(settings, "signing_backend", "pkcs12")
+    monkeypatch.setattr(settings, "pkcs12_path", None)
+    monkeypatch.setattr(settings, "pkcs12_password", None)
+    uploaded_p12 = _upload_p12_bytes(tmp_path)
+
+    response = await client.post(
+        "/api/v1/sign/",
+        files={
+            "file": ("document.pdf", _make_pdf_bytes(), "application/pdf"),
+            "p12_file": ("client.p12", uploaded_p12, "application/x-pkcs12"),
+        },
+        data={"embed_ltv": "false", "p12_password": UPLOAD_P12_PASSWORD},
+        headers=auth_headers,
+    )
+    assert response.status_code == status.HTTP_200_OK, response.text
+    job_status = await _wait_for_status(client, auth_headers, response.json()["job_id"])
+    assert job_status["status"] == "completed", job_status
+    assert list(configured_signing.temp_dir.glob("p12_*")) == []
+
+
+async def test_uploaded_p12_wrong_or_missing_password_returns_422_without_job(
+    client,
+    auth_headers,
+    configured_signing: SimpleNamespace,
+    tmp_path: Path,
+    monkeypatch,
+):
+    from pdfsigner.api.services.signing_service import SigningService
+
+    created: list[str] = []
+    original_create_job = SigningService.create_job
+
+    def spy_create_job(self, *args, **kwargs):
+        created.append("job")
+        return original_create_job(self, *args, **kwargs)
+
+    monkeypatch.setattr(SigningService, "create_job", spy_create_job)
+    uploaded_p12 = _upload_p12_bytes(tmp_path)
+    pdf_bytes = _make_pdf_bytes()
+
+    missing = await client.post(
+        "/api/v1/sign/",
+        files={
+            "file": ("document.pdf", pdf_bytes, "application/pdf"),
+            "p12_file": ("client.p12", uploaded_p12, "application/x-pkcs12"),
+        },
+        data={"embed_ltv": "false"},
+        headers=auth_headers,
+    )
+    assert missing.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert missing.json()["detail"]["error_code"] == "p12_password_required"
+
+    wrong_secret = "definitely-wrong-p12-secret"  # noqa: S105
+    wrong = await client.post(
+        "/api/v1/sign/",
+        files={
+            "file": ("document.pdf", pdf_bytes, "application/pdf"),
+            "p12_file": ("client.p12", uploaded_p12, "application/x-pkcs12"),
+        },
+        data={"embed_ltv": "false", "p12_password": wrong_secret},
+        headers=auth_headers,
+    )
+    assert wrong.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert wrong.json()["detail"]["error_code"] == "signing_credentials_invalid"
+    assert wrong_secret not in wrong.text
+    assert UPLOAD_P12_PASSWORD not in wrong.text
+
+    password_only = await client.post(
+        "/api/v1/sign/",
+        files={"file": ("document.pdf", pdf_bytes, "application/pdf")},
+        data={"embed_ltv": "false", "p12_password": "some-password"},
+        headers=auth_headers,
+    )
+    assert password_only.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert password_only.json()["detail"]["error_code"] == "p12_file_required"
+
+    assert created == []
+    assert list(configured_signing.temp_dir.glob("p12_*")) == []
+    assert list(configured_signing.temp_dir.glob("upload_*")) == []
+
+
+async def test_uploaded_p12_conflicts_with_token_backend_and_request_pin(
+    client,
+    auth_headers,
+    configured_signing: SimpleNamespace,
+    tmp_path: Path,
+    monkeypatch,
+):
+    uploaded_p12 = _upload_p12_bytes(tmp_path)
+    pdf_bytes = _make_pdf_bytes()
+
+    pin_conflict = await client.post(
+        "/api/v1/sign/",
+        files={
+            "file": ("document.pdf", pdf_bytes, "application/pdf"),
+            "p12_file": ("client.p12", uploaded_p12, "application/x-pkcs12"),
+        },
+        data={
+            "embed_ltv": "false",
+            "p12_password": UPLOAD_P12_PASSWORD,
+            "pin": "654321",
+        },
+        headers=auth_headers,
+    )
+    assert pin_conflict.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert pin_conflict.json()["detail"]["error_code"] == "conflicting_credentials"
+    assert UPLOAD_P12_PASSWORD not in pin_conflict.text
+    assert "654321" not in pin_conflict.text
+
+    settings = get_api_settings()
+    monkeypatch.setattr(settings, "signing_backend", "pkcs11")
+    token_conflict = await client.post(
+        "/api/v1/sign/",
+        files={
+            "file": ("document.pdf", pdf_bytes, "application/pdf"),
+            "p12_file": ("client.p12", uploaded_p12, "application/x-pkcs12"),
+        },
+        data={"embed_ltv": "false", "p12_password": UPLOAD_P12_PASSWORD},
+        headers=auth_headers,
+    )
+    assert token_conflict.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert token_conflict.json()["detail"]["error_code"] == "conflicting_credentials"
+    assert list(configured_signing.temp_dir.glob("p12_*")) == []
+    assert list(configured_signing.temp_dir.glob("upload_*")) == []
+
+
+async def test_uploaded_p12_size_limit_rejects_and_cleans_up(
+    client,
+    auth_headers,
+    configured_signing: SimpleNamespace,
+    tmp_path: Path,
+):
+    from pdfsigner.core.certificate.pkcs12_certificate import MAX_PKCS12_BYTES
+
+    oversized = b"\x30" * (MAX_PKCS12_BYTES + 1)
+    response = await client.post(
+        "/api/v1/sign/",
+        files={
+            "file": ("document.pdf", _make_pdf_bytes(), "application/pdf"),
+            "p12_file": ("big.p12", oversized, "application/x-pkcs12"),
+        },
+        data={"embed_ltv": "false", "p12_password": UPLOAD_P12_PASSWORD},
+        headers=auth_headers,
+    )
+    assert response.status_code == status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+    assert response.json()["detail"]["error_code"] == "p12_too_large"
+    assert UPLOAD_P12_PASSWORD not in response.text
+    assert list(configured_signing.temp_dir.glob("p12_*")) == []
+    assert list(configured_signing.temp_dir.glob("upload_*")) == []

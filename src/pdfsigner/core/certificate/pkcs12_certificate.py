@@ -8,6 +8,7 @@ persisted or included in returned metadata or error messages.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -64,6 +65,15 @@ def _load_key_and_certificates(data: bytes, passphrase: bytes | None):
 
 
 @dataclass(frozen=True)
+class Pkcs12FileFingerprint:
+    """Stable fingerprint for a PKCS#12 file without decrypting it."""
+
+    sha256: str
+    size: int
+    mtime_ns: int
+
+
+@dataclass(frozen=True)
 class Pkcs12CertificateInfo:
     """Validated metadata for the signing certificate in a PKCS#12 bundle."""
 
@@ -92,6 +102,28 @@ def _read_bounded(path: Path) -> bytes:
     if not data:
         raise CertificateLoadError(f"PKCS#12 file '{path}' is empty")
     return data
+
+
+def pkcs12_file_fingerprint(path: Path) -> Pkcs12FileFingerprint:
+    """Return a bounded SHA-256 fingerprint plus size and mtime for a bundle.
+
+    Used to key in-memory credentials and recent profiles so a changed or
+    replaced PKCS#12 file can never reuse an old password or metadata.
+    """
+    path = Path(path)
+    try:
+        stat_result = path.stat()
+    except OSError as exc:
+        reason = exc.strerror or str(exc)
+        raise CertificateLoadError(f"Unable to read PKCS#12 file '{path}': {reason}") from exc
+    if not path.is_file():
+        raise CertificateLoadError(f"PKCS#12 path '{path}' is not a regular file")
+    data = _read_bounded(path)
+    return Pkcs12FileFingerprint(
+        sha256=hashlib.sha256(data).hexdigest(),
+        size=len(data),
+        mtime_ns=int(stat_result.st_mtime_ns),
+    )
 
 
 def _validate_pfx_structure(data: bytes, path: Path) -> None:

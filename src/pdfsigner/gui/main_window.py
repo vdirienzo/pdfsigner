@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 from pdfsigner.config.settings import Settings, get_settings
+from pdfsigner.core.certificate.pkcs12_certificate import pkcs12_file_fingerprint
 from pdfsigner.core.signer.appearance_defaults import appearance_from_settings
 from pdfsigner.core.token.pin_cache import clear_global_cache, get_pin_cache
 from pdfsigner.core.validator.pades_expectation import predict_pades_level
@@ -47,6 +48,7 @@ from pdfsigner.core.validator.pdf_validator import (
     SignatureStatus,
     ValidationResult,
 )
+from pdfsigner.exceptions import CertificateLoadError
 from pdfsigner.gui import icons
 from pdfsigner.gui.dialogs.about_dialog import AboutDialog
 from pdfsigner.gui.dialogs.conflict_dialog import ConflictChoice, ConflictDialog
@@ -72,7 +74,12 @@ from pdfsigner.gui.models import (
     normalize_pdf_path,
 )
 from pdfsigner.gui.recent_files import get_recent_files_store
-from pdfsigner.gui.services import find_output_conflicts
+from pdfsigner.gui.recent_pkcs12 import (
+    RecentPkcs12Profile,
+    get_recent_pkcs12_store,
+    validate_pkcs12_profile,
+)
+from pdfsigner.gui.services import Pkcs12Session, find_output_conflicts
 from pdfsigner.gui.signature_options import (
     SignatureOptionsResult,
     format_pades_expectation,
@@ -112,6 +119,19 @@ class MainWindow(QMainWindow):
         self._cert_load_p12_path: Path | None = None
         self._p12_import_path: Path | None = None
         self._p12_import_previous: CertificateChoice | None = None
+        self._p12_load_password: str | None = None
+        self._last_selected_key: tuple[str, Path | None, bytes] | None = None
+        self._p12_session = Pkcs12Session(
+            password_cache_enabled=bool(
+                getattr(self.settings, "p12_password_cache_enabled", False)
+            ),
+            password_cache_timeout_seconds=float(
+                getattr(self.settings, "p12_password_cache_timeout_seconds", 300) or 300
+            ),
+        )
+        self._p12_cache_timer = QTimer(self)
+        self._p12_cache_timer.setSingleShot(True)
+        self._p12_cache_timer.timeout.connect(self._on_p12_cache_timeout)
         self._pending_sign: tuple[SignatureOptionsResult, str | None] | None = None
         self._pending_p12_sign: tuple[SignatureOptionsResult, CertificateChoice, bool] | None = None
         self._sign_source = "token"
@@ -158,6 +178,7 @@ class MainWindow(QMainWindow):
         self._build_menus()
         self._connect_signals()
         self._update_action_states()
+        self._refresh_recent_p12_profiles()
         self._update_dry_run_indicator()
 
         if self.settings.dry_run:
@@ -566,7 +587,9 @@ class MainWindow(QMainWindow):
         self.file_list.info_requested.connect(self._on_file_info_requested)
         self.cert_selector.refresh_requested.connect(self.refresh_certificates)
         self.cert_selector.import_requested.connect(self._import_p12_certificate)
-        self.cert_selector.selection_changed.connect(self._update_signing_summary)
+        self.cert_selector.recent_requested.connect(self._on_recent_p12_requested)
+        self.cert_selector.recent_remove_requested.connect(self._on_recent_p12_remove_requested)
+        self.cert_selector.selection_changed.connect(self._on_certificate_selection_changed)
         self.job_panel.cancel_requested.connect(self._on_cancel_signing)
         self.job_panel.open_folder_requested.connect(self._open_folder)
         self.job_panel.dismissed.connect(self._on_job_dismissed)
@@ -750,6 +773,7 @@ class MainWindow(QMainWindow):
             return
         if self.settings.dry_run:
             self._clear_p12_import_state()
+            self._p12_session.clear()
             self._start_certificate_load(dry_run=True, pin=None)
             return
         pin = ask_pin(
@@ -759,6 +783,7 @@ class MainWindow(QMainWindow):
         if pin is None:
             return
         self._clear_p12_import_state()
+        self._p12_session.clear()
         self._start_certificate_load(dry_run=False, pin=pin, cache_pin=True)
 
     def _load_dry_run_certificates(self) -> None:
@@ -769,6 +794,131 @@ class MainWindow(QMainWindow):
         self._p12_import_path = None
         self._p12_import_previous = None
         self._cert_load_p12_path = None
+        self._p12_load_password = None
+        if hasattr(self, "cert_selector"):
+            self.cert_selector.reset_recent_selection()
+
+    def _on_certificate_selection_changed(self, certificate: object) -> None:
+        """Clear PKCS#12 passwords when selection or credential source changes."""
+        cert = certificate if isinstance(certificate, CertificateChoice) else None
+        key = cert.selection_key if cert is not None else None
+        if key != self._last_selected_key:
+            self._p12_session.clear_passwords()
+            self._p12_cache_timer.stop()
+            if cert is None or cert.source != "pkcs12":
+                self._p12_session.clear()
+            self._last_selected_key = key
+        self._update_signing_summary()
+
+    def _on_p12_cache_timeout(self) -> None:
+        self._p12_session.clear_passwords()
+        self._update_signing_summary()
+
+    def _schedule_p12_cache_timer(self) -> None:
+        if self._p12_session.password_cache_enabled:
+            timeout = int(self._p12_session.password_cache_timeout_seconds * 1000)
+            if timeout > 0:
+                self._p12_cache_timer.start(timeout)
+                return
+        self._p12_cache_timer.stop()
+
+    def _refresh_recent_p12_profiles(self) -> None:
+        """Refresh the recent PKCS#12 picker without selecting anything."""
+        if not hasattr(self, "cert_selector"):
+            return
+        if not bool(getattr(self.settings, "remember_pkcs12_profiles", False)):
+            self.cert_selector.set_recent_profiles([])
+            return
+        try:
+            profiles = list(get_recent_pkcs12_store().profiles())
+        except Exception as exc:  # pragma: no cover - defensive UI refresh
+            logger.debug(f"Could not read recent PKCS#12 profiles: {exc}")
+            profiles = []
+        self.cert_selector.set_recent_profiles(profiles)
+
+    def _record_recent_p12_profile(self, certificate: CertificateChoice) -> None:
+        if not bool(getattr(self.settings, "remember_pkcs12_profiles", False)):
+            return
+        path = certificate.p12_path
+        if path is None:
+            return
+        try:
+            fingerprint = pkcs12_file_fingerprint(Path(path))
+            get_recent_pkcs12_store().add_profile(
+                Path(path),
+                label=certificate.display_name or certificate.label,
+                fingerprint=fingerprint.sha256,
+                serial=certificate.serial_number,
+                mtime=fingerprint.mtime_ns,
+            )
+        except Exception as exc:  # pragma: no cover - non-critical metadata
+            logger.debug(f"Could not remember recent PKCS#12 profile: {exc}")
+        self._refresh_recent_p12_profiles()
+
+    def _remove_recent_p12_path(self, path: Path | None) -> None:
+        if path is None:
+            return
+        try:
+            store = get_recent_pkcs12_store()
+            if store.remove(Path(path)):
+                self.statusBar().showMessage(_("Recent PKCS#12 profile removed"), 2500)
+        except Exception as exc:  # pragma: no cover - defensive cleanup
+            logger.debug(f"Could not remove recent PKCS#12 profile: {exc}")
+        self._refresh_recent_p12_profiles()
+
+    def _on_recent_p12_requested(self, profile: object) -> None:
+        """Unlock a remembered PKCS#12 bundle with a fresh password prompt."""
+        if self._cert_loading or self._signing_active:
+            self.cert_selector.reset_recent_selection()
+            return
+        if self.settings.dry_run:
+            self.cert_selector.reset_recent_selection()
+            message = _("PKCS#12 import is unavailable in simulation mode.")
+            self.statusBar().showMessage(message, 4000)
+            self.show_toast(message, tone="warning")
+            return
+        if not isinstance(profile, RecentPkcs12Profile):
+            path_value = getattr(profile, "path", None)
+            if path_value is None:
+                self.cert_selector.reset_recent_selection()
+                return
+            profile_path = Path(path_value)
+            expected_fingerprint = str(getattr(profile, "fingerprint", "") or "")
+            if not profile_path.is_file():
+                status = "missing"
+            elif expected_fingerprint:
+                try:
+                    current = pkcs12_file_fingerprint(profile_path)
+                    status = "ok" if current.sha256 == expected_fingerprint else "changed"
+                except CertificateLoadError:
+                    status = "missing"
+            else:
+                status = "ok"
+        else:
+            status = validate_pkcs12_profile(profile)
+        if status != "ok":
+            path = getattr(profile, "path", None)
+            if path is not None:
+                self._remove_recent_p12_path(Path(path))
+            else:
+                self._refresh_recent_p12_profiles()
+            self.cert_selector.reset_recent_selection()
+            message = _("Recent PKCS#12 file is missing or changed")
+            self.statusBar().showMessage(message, 4000)
+            self.show_toast(message, tone="warning")
+            return
+        path = Path(getattr(profile, "path"))
+        self._p12_import_path = path
+        self._p12_import_previous = self.cert_selector.selected_certificate()
+        self._prompt_p12_password(path)
+
+    def _on_recent_p12_remove_requested(self, profile: object) -> None:
+        """Remove one remembered PKCS#12 entry without touching the file."""
+        path = getattr(profile, "path", None)
+        if path is None:
+            return
+        self._remove_recent_p12_path(Path(path))
+        self.cert_selector.reset_recent_selection()
 
     def _import_p12_certificate(self) -> None:
         """Choose a PKCS#12 file and load its certificate after password entry."""
@@ -812,6 +962,9 @@ class MainWindow(QMainWindow):
 
     def _cancel_p12_import(self) -> None:
         previous = self._p12_import_previous
+        cancelled_path = self._p12_import_path or self._cert_load_p12_path
+        if cancelled_path is not None:
+            self._p12_session.forget_password(cancelled_path)
         self._cert_loading = False
         self._cert_load_silent = False
         self._cert_load_pin_for_cache = None
@@ -825,6 +978,9 @@ class MainWindow(QMainWindow):
 
     def _on_certificate_password_rejected(self, message: str) -> None:
         path = self._p12_import_path or self._cert_load_p12_path
+        if path is not None:
+            self._p12_session.forget_password(path)
+        self._p12_load_password = None
         self._cert_loading = False
         self._cert_load_silent = False
         self._cert_load_pin_for_cache = None
@@ -855,6 +1011,12 @@ class MainWindow(QMainWindow):
         self._cert_load_silent = silent
         self._cert_load_pin_for_cache = pin if cache_pin else None
         self._cert_load_p12_path = Path(p12_path) if p12_path is not None else None
+        self._p12_load_password = (
+            str(p12_password) if p12_path is not None and p12_password is not None else None
+        )
+        if p12_path is None:
+            self._p12_session.clear()
+            self._p12_cache_timer.stop()
         if p12_path is not None:
             loading_message = _("Reading PKCS#12 certificate…")
             self.cert_selector.set_loading(True, message=loading_message)
@@ -878,13 +1040,25 @@ class MainWindow(QMainWindow):
 
     def _on_certificates_loaded(self, certificates: object) -> None:
         certs = list(certificates) if isinstance(certificates, (list, tuple)) else []
+        loaded_p12_path = self._cert_load_p12_path
+        loaded_p12_password = self._p12_load_password
         self._cert_load_p12_path = None
+        self._p12_load_password = None
         self._p12_import_path = None
         self._p12_import_previous = None
         self._cert_loading = False
         self._cert_load_silent = False
         self.cert_selector.set_loading(False)
         self.cert_selector.set_certificates(certs)
+        if loaded_p12_path is not None:
+            loaded_cert = next((cert for cert in certs if cert.source == "pkcs12"), None)
+            if loaded_cert is not None and loaded_p12_password is not None:
+                self._p12_session.remember_import(loaded_cert, loaded_p12_password)
+                self._schedule_p12_cache_timer()
+                self._record_recent_p12_profile(loaded_cert)
+            elif loaded_cert is None:
+                self._p12_session.forget_password(loaded_p12_path)
+            loaded_p12_password = None
         if self._cert_load_pin_for_cache and self.settings.pin_cache_enabled:
             get_pin_cache(self.settings.pin_cache_timeout_seconds).store(
                 self._cert_load_pin_for_cache
@@ -934,6 +1108,10 @@ class MainWindow(QMainWindow):
 
     def _on_certificates_failed(self, message: str) -> None:
         p12_path = self._cert_load_p12_path
+        if p12_path is not None:
+            self._p12_session.forget_password(p12_path)
+            self._p12_session.remove_path(p12_path)
+        self._p12_load_password = None
         self._cert_load_p12_path = None
         self._p12_import_path = None
         self._p12_import_previous = None
@@ -950,6 +1128,8 @@ class MainWindow(QMainWindow):
         self._update_action_states()
         self.statusBar().showMessage(_("Could not load certificates"), 4000)
         self.show_toast(_("Could not load certificates"), tone="error")
+        if p12_path is not None:
+            self._remove_recent_p12_path(p12_path)
         if not silent:
             title = _("Certificate error") if p12_path is not None else _("Token error")
             self._show_error(title, message)
@@ -967,10 +1147,13 @@ class MainWindow(QMainWindow):
         self._pending_options = None
         self._pdf_inspections.clear()
 
-    def _clear_pending_sign(self) -> None:
+    def _clear_pending_sign(self, *, clear_p12_session: bool = True) -> None:
         self._pending_sign = None
         self._pending_p12_sign = None
         self._session_pin = None
+        if clear_p12_session:
+            self._p12_session.clear_passwords()
+            self._p12_cache_timer.stop()
         self._clear_pdf_password_state()
 
     def _request_signing_pin(self) -> str | None:
@@ -1069,7 +1252,8 @@ class MainWindow(QMainWindow):
         if not self._preflight_active:
             return
         self._preflight_worker = None
-        valid = [item for item in inspections or [] if isinstance(item, PdfInspection)]
+        raw_inspections = inspections if isinstance(inspections, (list, tuple)) else []
+        valid = [item for item in raw_inspections if isinstance(item, PdfInspection)]
         for inspection in valid:
             canonical = normalize_pdf_path(inspection.path)
             self._preflight_results[canonical] = inspection
@@ -1237,7 +1421,9 @@ class MainWindow(QMainWindow):
             return
 
         if selected_cert.source == "pkcs12":
-            password = self._ask_p12_signing_password(selected_cert)
+            password = self._p12_session.take_password(selected_cert)
+            if password is None:
+                password = self._ask_p12_signing_password(selected_cert)
             if password is None:
                 self._clear_pending_sign()
                 self.statusBar().showMessage(_("Signing cancelled"), 3000)
@@ -1278,6 +1464,8 @@ class MainWindow(QMainWindow):
             self._on_sign_failed(message)
             return
         options, cert, overwrite = context
+        self._p12_session.forget_password(cert)
+        self._p12_cache_timer.stop()
         self.job_panel.reset()
         self._update_signing_summary()
         password = self._ask_p12_signing_password(cert, error=message)
@@ -1379,6 +1567,9 @@ class MainWindow(QMainWindow):
         self._sign_pin = None if is_p12 else pin
         self._sign_source = "pkcs12" if is_p12 else "token"
         self._pending_p12_sign = (options, cert, overwrite) if is_p12 else None
+        if is_p12:
+            self._p12_session.remember_import(cert, p12_password)
+            self._schedule_p12_cache_timer()
         self._session_pin = None
         self._update_action_states()
         self.job_panel.start(_("Signing {} file(s)").format(len(all_files)), len(all_files))
@@ -1413,6 +1604,8 @@ class MainWindow(QMainWindow):
 
     def _on_cancel_signing(self) -> None:
         self._session_pin = None
+        self._p12_session.clear_passwords()
+        self._p12_cache_timer.stop()
         self._pdf_passwords.clear()
         self._preflight_failed.clear()
         if self._sign_worker is not None:
@@ -1567,6 +1760,7 @@ class MainWindow(QMainWindow):
                 cancelled=outcome.cancelled,
             )
         source = self._sign_source
+        p12_context = self._pending_p12_sign
         self._signing_active = False
         self._sign_worker = None
         self._update_action_states()
@@ -1720,9 +1914,15 @@ class MainWindow(QMainWindow):
         if outcome.failed or outcome.cancelled:
             if outcome.failed and source == "token":
                 clear_global_cache()
+        if source == "pkcs12" and p12_context is not None:
+            _options, p12_cert, _overwrite = p12_context
+            self._p12_session.mark_batch_completed(
+                p12_cert,
+                success=bool(outcome.successful > 0 and not outcome.cancelled),
+            )
         self._sign_pin = None
         self._sign_source = "token"
-        self._clear_pending_sign()
+        self._clear_pending_sign(clear_p12_session=source != "pkcs12")
 
     def _on_sign_failed(self, message: str) -> None:
         files = list(self._active_sign_files)
@@ -2164,8 +2364,7 @@ class MainWindow(QMainWindow):
         except (TypeError, ValueError):
             parameters = {}
         accepts_password = "password" in parameters or any(
-            parameter.kind == inspect.Parameter.VAR_KEYWORD
-            for parameter in parameters.values()
+            parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
         )
         if accepts_password:
             return ValidationDialog(self, result=result, password=password)
@@ -2180,9 +2379,7 @@ class MainWindow(QMainWindow):
         dialog = self._create_validation_dialog(result, password)
         trust_signal = getattr(dialog, "trust_updated", None)
         if trust_signal is not None and hasattr(trust_signal, "connect"):
-            trust_signal.connect(
-                lambda _cert, path=result.file_path: self._on_trust_updated(path)
-            )
+            trust_signal.connect(lambda _cert, path=result.file_path: self._on_trust_updated(path))
         self._validation_dialog = dialog
         self._validation_dialog_path = result.file_path
         try:
@@ -2316,8 +2513,25 @@ class MainWindow(QMainWindow):
 
     def _on_settings_saved(self, settings: object) -> None:
         previous_nss = getattr(self.settings, "nss_db_path", None)
+        previous_remember_p12 = bool(getattr(self.settings, "remember_pkcs12_profiles", False))
         new_settings: Settings = settings if isinstance(settings, Settings) else get_settings()
         self.settings = new_settings
+        self._p12_session.configure_password_cache(
+            bool(getattr(self.settings, "p12_password_cache_enabled", False)),
+            float(getattr(self.settings, "p12_password_cache_timeout_seconds", 300) or 300),
+        )
+        if previous_remember_p12 and not bool(
+            getattr(self.settings, "remember_pkcs12_profiles", False)
+        ):
+            try:
+                get_recent_pkcs12_store().clear()
+            except Exception as exc:  # pragma: no cover - defensive cleanup
+                logger.debug(f"Could not clear recent PKCS#12 profiles: {exc}")
+        self._refresh_recent_p12_profiles()
+        self._schedule_p12_cache_timer()
+        if bool(getattr(self.settings, "dry_run", False)):
+            self._p12_session.clear()
+            self._p12_cache_timer.stop()
         if previous_nss is not None and previous_nss != self.settings.nss_db_path:
             self._clear_p12_import_state()
             self.cert_selector.set_empty_state(
@@ -2333,6 +2547,7 @@ class MainWindow(QMainWindow):
         enabled = bool(self.settings.dry_run)
         self.dry_run_badge.setVisible(enabled)
         self.cert_selector.set_import_enabled(not enabled)
+        self.cert_selector.set_recent_enabled(not enabled)
         self._update_signing_summary()
 
     # ------------------------------------------------------- help/about
@@ -2445,6 +2660,9 @@ class MainWindow(QMainWindow):
                 return
         self._preflight_active = False
         self._preflight_worker = None
+        self._p12_cache_timer.stop()
+        self._p12_session.clear()
+        self._p12_load_password = None
         self._clear_pending_sign()
         self._clear_pdf_password_state()
         super().closeEvent(event)

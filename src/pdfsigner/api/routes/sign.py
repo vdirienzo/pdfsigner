@@ -8,6 +8,9 @@ inside the background worker; per-request secrets are never stored or logged.
 
 import asyncio
 import math
+import os
+import tempfile
+from pathlib import Path
 from typing import Any
 
 from fastapi import (
@@ -33,10 +36,15 @@ from pdfsigner.api.services.signing_service import (
     get_signing_service,
 )
 from pdfsigner.api.services.upload_handler import validate_and_save_upload
+from pdfsigner.core.certificate.pkcs12_certificate import (
+    MAX_PKCS12_BYTES,
+    create_pkcs12_signer,
+)
 from pdfsigner.core.pdf_security import PdfAccessInfo, probe_pdf_access
 from pdfsigner.core.rbac import Permission, check_permission
 from pdfsigner.core.signer.appearance_defaults import validate_template_name
 from pdfsigner.core.users.user_model import User
+from pdfsigner.exceptions import CertificateError
 
 router = APIRouter(prefix="/api/v1/sign", tags=["signing"])
 
@@ -87,6 +95,8 @@ def _map_validation_error(exc: ValidationError) -> tuple[str, str]:
             code = "invalid_dimensions"
         elif "pdf_password" in location:
             code = "invalid_password"
+        elif "p12_password" in location or "p12_password" in raw_message:
+            code = "conflicting_credentials" if "pin" in raw_message else "invalid_password"
     message = "; ".join(messages) if messages else "Invalid signing request"
     return code, message
 
@@ -149,6 +159,49 @@ def _cleanup_temp_input(temp_path: Any) -> None:
         logger.warning(f"Could not clean up rejected upload: {exc}")
 
 
+async def _save_pkcs12_upload(p12_file: UploadFile, username: str) -> Path:
+    """Stream an uploaded PKCS#12 bundle to a bounded temp file (mode 0600)."""
+    settings = get_api_settings()
+    temp_dir = settings.temp_dir
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(
+        suffix=".p12",
+        prefix=f"p12_{username}_",
+        dir=str(temp_dir),
+    )
+    temp_path = Path(temp_name)
+    total = 0
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            while chunk := await p12_file.read(8192):
+                total += len(chunk)
+                if total > MAX_PKCS12_BYTES:
+                    raise _http_error(
+                        status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        "p12_too_large",
+                        f"PKCS#12 file exceeds the maximum size of {MAX_PKCS12_BYTES} bytes",
+                    )
+                handle.write(chunk)
+        if total == 0:
+            raise _http_error(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "invalid_p12_file",
+                "Uploaded PKCS#12 file is empty",
+            )
+    except HTTPException:
+        _cleanup_temp_input(temp_path)
+        raise
+    except OSError as exc:
+        _cleanup_temp_input(temp_path)
+        logger.error(f"Failed to save uploaded PKCS#12 file: {type(exc).__name__}")
+        raise _http_error(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "signing_job_failed",
+            "Failed to save uploaded PKCS#12 file",
+        ) from None
+    return temp_path
+
+
 def _parse_dimension(raw: str | None, field_label: str) -> float | None:
     """Parse a form dimension without echoing raw input in validation errors."""
     if raw is None:
@@ -203,6 +256,11 @@ async def sign_document(
     embed_ltv: bool = Form(True),
     add_archive_ts: bool = Form(False),
     pdf_password: SecretStr | None = Form(None),
+    p12_file: UploadFile | None = File(
+        None,
+        description="Optional per-request PKCS#12 (.p12/.pfx) bundle (max 5 MB)",
+    ),
+    p12_password: SecretStr | None = Form(None),
     pin: SecretStr | None = Form(None),
     current_user: User = Depends(get_current_user_or_api_key),
     _perm: None = Depends(check_permission(Permission.SIGN)),
@@ -220,8 +278,43 @@ async def sign_document(
     accepted per request when ``allow_request_pin`` is enabled.
     """
     api_settings = get_api_settings()
-    if not signing_status(api_settings)["configured"]:
-        raise _signing_not_configured_error()
+    backend = getattr(api_settings, "signing_backend", "pkcs11")
+    uploaded_p12 = p12_file is not None
+
+    if uploaded_p12:
+        if pin is not None:
+            raise _http_error(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "conflicting_credentials",
+                "Uploaded PKCS#12 cannot be combined with a token PIN",
+            )
+        if backend == "pkcs11":
+            raise _http_error(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "conflicting_credentials",
+                "Uploaded PKCS#12 cannot be combined with the token backend",
+            )
+        if p12_password is None:
+            raise _http_error(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "p12_password_required",
+                "A password is required for the uploaded PKCS#12 file",
+            )
+        if len(p12_password.get_secret_value()) > 1024:
+            raise _http_error(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "invalid_password",
+                "PKCS#12 password exceeds the maximum allowed length",
+            )
+    else:
+        if p12_password is not None:
+            raise _http_error(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "p12_file_required",
+                "p12_password requires an uploaded p12_file",
+            )
+        if not signing_status(api_settings)["configured"]:
+            raise _signing_not_configured_error()
 
     if pin is not None:
         if not getattr(api_settings, "allow_request_pin", False):
@@ -267,6 +360,7 @@ async def sign_document(
             add_archive_ts=add_archive_ts,
             pdf_password=pdf_password,
             pin=pin,
+            p12_password=p12_password if uploaded_p12 else None,
         )
     except ValidationError as exc:
         code, message = _map_validation_error(exc)
@@ -294,6 +388,8 @@ async def sign_document(
         else None
     )
     scheduled = False
+    p12_temp_path: Path | None = None
+    p12_owned_by_job = False
     try:
         probe = await asyncio.to_thread(
             probe_pdf_access,
@@ -325,6 +421,33 @@ async def sign_document(
                     f"the document page count ({page_count})",
                 )
 
+        if uploaded_p12:
+            if p12_file is None or p12_password is None:
+                raise _http_error(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    "p12_password_required",
+                    "A password is required for the uploaded PKCS#12 file",
+                )
+            p12_temp_path = await _save_pkcs12_upload(p12_file, current_user.username)
+            try:
+                await asyncio.to_thread(
+                    create_pkcs12_signer,
+                    p12_temp_path,
+                    p12_password.get_secret_value(),
+                )
+            except CertificateError:
+                raise _http_error(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    "signing_credentials_invalid",
+                    "PKCS#12 password is incorrect or the bundle is invalid",
+                ) from None
+            except Exception:
+                raise _http_error(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    "signing_credentials_invalid",
+                    "PKCS#12 credentials could not be loaded",
+                ) from None
+
         # Create job and schedule background signing
         job_id = signing_service.create_job(
             filename=safe_filename,
@@ -336,8 +459,10 @@ async def sign_document(
             signing_service.sign_pdf_background,
             job_id=job_id,
             request=sign_request,
+            uploaded_p12_path=p12_temp_path,
         )
         scheduled = True
+        p12_owned_by_job = p12_temp_path is not None
 
         logger.info(f"Created signing job {job_id} for user {current_user.username}")
 
@@ -351,10 +476,16 @@ async def sign_document(
     except HTTPException:
         if not scheduled:
             _cleanup_temp_input(temp_path)
+            if p12_temp_path is not None and not p12_owned_by_job:
+                _cleanup_temp_input(p12_temp_path)
+            sign_request.p12_password = None
         raise
     except Exception:
         if not scheduled:
             _cleanup_temp_input(temp_path)
+            if p12_temp_path is not None and not p12_owned_by_job:
+                _cleanup_temp_input(p12_temp_path)
+            sign_request.p12_password = None
         logger.error("Failed to create signing job")
         raise _http_error(
             status.HTTP_500_INTERNAL_SERVER_ERROR,

@@ -20,6 +20,7 @@ from pdfsigner.gui.dialogs.conflict_dialog import ConflictChoice
 from pdfsigner.gui.dialogs.password_dialog import PasswordDialog, ask_password
 from pdfsigner.gui.models import CertificateChoice
 from pdfsigner.gui.recent_files import RecentFilesStore
+from pdfsigner.gui.recent_pkcs12 import RecentPkcs12Profile, RecentPkcs12Store
 from pdfsigner.gui.signature_options import SignatureOptionsResult
 from pdfsigner.gui.widgets.cert_selector import CertificateSelectorWidget
 from tests.fixtures.test_certificates import create_basic_pkcs12
@@ -131,22 +132,30 @@ def p12_choice(p12_credentials: tuple[Path, str]) -> CertificateChoice:
 def window_factory(qapp, tmp_path, monkeypatch):
     created: list[object] = []
 
-    def _create(*, dry_run: bool = False):
+    def _create(*, dry_run: bool = False, settings_overrides: dict | None = None):
         nss_dir = tmp_path / f".nss-{len(created)}"
         nss_dir.mkdir()
-        settings = Settings(
-            nss_db_path=nss_dir,
-            dry_run=dry_run,
-            recent_files_enabled=False,
-            pin_cache_enabled=True,
-            system_notifications_enabled=False,
-            log_level="WARNING",
-            theme="light",
-            signature_template="default",
-        )
+        values = {
+            "nss_db_path": nss_dir,
+            "dry_run": dry_run,
+            "recent_files_enabled": False,
+            "pin_cache_enabled": True,
+            "system_notifications_enabled": False,
+            "log_level": "WARNING",
+            "theme": "light",
+            "signature_template": "default",
+        }
+        if settings_overrides:
+            values.update(settings_overrides)
+        settings = Settings(**values)
         monkeypatch.setattr("pdfsigner.config.settings._settings", settings)
         store = RecentFilesStore(path=tmp_path / f"recent-{len(created)}.json")
         monkeypatch.setattr("pdfsigner.gui.main_window.get_recent_files_store", lambda: store)
+        recent_p12_store = RecentPkcs12Store(path=tmp_path / f"recent-p12-{len(created)}.json")
+        monkeypatch.setattr(
+            "pdfsigner.gui.main_window.get_recent_pkcs12_store",
+            lambda: recent_p12_store,
+        )
         errors: list[tuple[str, str]] = []
         monkeypatch.setattr(
             "pdfsigner.gui.main_window.QMessageBox.critical",
@@ -964,3 +973,403 @@ class TestMainWindowP12:
         assert "cancelled" in window.statusBar().currentMessage().lower()
         assert errors == []
         assert window.job_panel.status == "idle"
+
+
+class TestCertificateSelectorRecentP12:
+    def test_recent_picker_signals_removal_and_accessibility(self, qapp: object, tmp_path: Path):
+        widget = CertificateSelectorWidget()
+        try:
+            profiles = [
+                RecentPkcs12Profile(
+                    path=tmp_path / "first.p12",
+                    label="First Signer",
+                    fingerprint="a" * 64,
+                    serial="01",
+                    mtime=123,
+                    added_at=__import__("datetime").datetime.now(__import__("datetime").UTC),
+                ),
+                RecentPkcs12Profile(
+                    path=tmp_path / "second.p12",
+                    label="Second Signer",
+                    fingerprint="b" * 64,
+                    serial="02",
+                    mtime=456,
+                    added_at=__import__("datetime").datetime.now(__import__("datetime").UTC),
+                ),
+            ]
+            assert widget.recent_container.isHidden() is True
+            widget.set_recent_profiles(profiles)
+            assert widget.recent_container.isHidden() is False
+            assert widget.recent_combo.count() == 3
+            assert widget.recent_combo.currentIndex() == 0
+            assert widget.recent_combo.currentData() is None
+            assert widget.recent_combo.accessibleName()
+            assert widget.recent_combo.accessibleDescription()
+            assert widget.recent_remove_button.accessibleName()
+            assert widget.recent_remove_button.accessibleDescription()
+            assert widget.recent_remove_button.isEnabled() is False
+            assert "First Signer" in widget.recent_combo.itemText(1)
+
+            requested: list[object] = []
+            removed: list[object] = []
+            widget.recent_requested.connect(lambda profile: requested.append(profile))
+            widget.recent_remove_requested.connect(lambda profile: removed.append(profile))
+            widget.recent_combo.setCurrentIndex(1)
+            assert requested == [profiles[0]]
+            assert widget.recent_remove_button.isEnabled() is True
+            widget.recent_remove_button.click()
+            assert removed == [profiles[0]]
+
+            widget.set_recent_profiles([])
+            assert widget.recent_container.isHidden() is True
+            assert widget.recent_combo.count() == 0
+        finally:
+            widget.deleteLater()
+            qapp.processEvents()
+
+
+class TestMainWindowP12SessionAndRecent:
+    def test_import_then_sign_reuses_pending_password_without_second_prompt(
+        self,
+        window_factory,
+        p12_credentials: tuple[Path, str],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        from PySide6.QtWidgets import QApplication
+
+        from pdfsigner.gui.models import SignFileResult, SignOutcome
+
+        app = QApplication.instance()
+        window, _settings, errors = window_factory(dry_run=False)
+        p12_path, password = p12_credentials
+        monkeypatch.setattr(
+            "pdfsigner.gui.main_window.QFileDialog.getOpenFileName",
+            lambda *args, **kwargs: (str(p12_path), "PKCS#12 certificates (*.p12 *.pfx)"),
+        )
+        password_calls: list[dict[str, object]] = []
+
+        def fake_ask_password(parent, *, title, message, placeholder="", error=None):
+            password_calls.append({"title": title, "error": error})
+            return password
+
+        monkeypatch.setattr(PasswordDialog, "ask_password", staticmethod(fake_ask_password))
+        window._import_p12_certificate()
+        assert _wait_until(
+            app,
+            lambda: len(password_calls) == 1
+            and not window._cert_loading
+            and window.cert_selector.selected_certificate() is not None
+            and _threads_idle(window),
+        )
+        cert = window.cert_selector.selected_certificate()
+        assert cert is not None
+        assert cert.source == "pkcs12"
+        assert window._p12_session.password_for(cert) == password
+
+        pdf = _make_pdf(tmp_path / "import-sign.pdf")
+        window.add_files([str(pdf)])
+        _patch_options_dialog(monkeypatch)
+        captured: list[dict[str, object]] = []
+
+        def fake_sign(request, *, progress_callback=None, cancel_event=None):
+            captured.append(
+                {
+                    "path": request.p12_path,
+                    "password": request.p12_password,
+                    "pin": request.pin,
+                    "source": request.certificate_source,
+                }
+            )
+            return SignOutcome(
+                total=1,
+                successful=1,
+                failed=0,
+                results=[
+                    SignFileResult(
+                        success=True,
+                        input_path=pdf,
+                        output_path=tmp_path / "import-sign_signed.pdf",
+                        verified=True,
+                        trusted=True,
+                        pades_level="B-B",
+                    )
+                ],
+                dry_run=False,
+            )
+
+        monkeypatch.setattr("pdfsigner.gui.workers.sign_files", fake_sign)
+        window.sign_files()
+        assert _wait_until(
+            app, lambda: captured and not window._signing_active and _threads_idle(window)
+        )
+
+        # One prompt total: the import password was transferred to signing.
+        assert len(password_calls) == 1
+        assert captured[0]["path"] == p12_path
+        assert captured[0]["password"] == password
+        assert captured[0]["pin"] == ""
+        assert captured[0]["source"] == "pkcs12"
+        # Default policy: no password reuse after the batch completes.
+        assert window._p12_session.password_for(cert) is None
+        assert window._p12_session.take_password(cert) is None
+        assert errors == []
+
+        # Signing again prompts again because the one-shot password was cleared.
+        window.sign_files()
+        assert _wait_until(
+            app,
+            lambda: len(captured) == 2 and not window._signing_active and _threads_idle(window),
+        )
+        assert len(password_calls) == 2
+        assert window._p12_session.password_for(cert) is None
+
+    def test_selection_change_cancel_and_shutdown_clear_session(
+        self,
+        window_factory,
+        p12_credentials: tuple[Path, str],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        from PySide6.QtWidgets import QApplication
+
+        app = QApplication.instance()
+        window, _settings, _errors = window_factory(dry_run=False)
+        p12_path, password = p12_credentials
+        monkeypatch.setattr(
+            "pdfsigner.gui.main_window.QFileDialog.getOpenFileName",
+            lambda *args, **kwargs: (str(p12_path), "PKCS#12 certificates (*.p12 *.pfx)"),
+        )
+        monkeypatch.setattr(
+            PasswordDialog,
+            "ask_password",
+            staticmethod(lambda parent, **kwargs: password),
+        )
+        window._import_p12_certificate()
+        assert _wait_until(
+            app,
+            lambda: not window._cert_loading
+            and window.cert_selector.selected_certificate() is not None
+            and _threads_idle(window),
+        )
+        cert = window.cert_selector.selected_certificate()
+        assert cert is not None
+        assert window._p12_session.password_for(cert) == password
+
+        # Selection change / source switch to token clears PKCS#12 credentials.
+        window.cert_selector.set_certificates(_token_certificates())
+        assert window.cert_selector.selected_certificate().source == "token"
+        assert window._p12_session.password_for(cert) is None
+        assert len(window._p12_session) == 0
+
+        # Re-import, then cancel/window shutdown clears the pending password.
+        window.cert_selector.set_empty_state("No certificate")
+        window._import_p12_certificate()
+        assert _wait_until(
+            app,
+            lambda: not window._cert_loading
+            and window.cert_selector.selected_certificate() is not None
+            and _threads_idle(window),
+        )
+        cert = window.cert_selector.selected_certificate()
+        assert cert is not None
+        assert window._p12_session.password_for(cert) == password
+        window._clear_pending_sign()
+        assert window._p12_session.password_for(cert) is None
+
+        window._import_p12_certificate()
+        assert _wait_until(
+            app,
+            lambda: not window._cert_loading
+            and window.cert_selector.selected_certificate() is not None
+            and _threads_idle(window),
+        )
+        cert = window.cert_selector.selected_certificate()
+        assert cert is not None
+        assert window._p12_session.password_for(cert) == password
+        window.close()
+        assert window._p12_session.password_for(cert) is None
+        assert len(window._p12_session) == 0
+
+    def test_opt_in_password_cache_reuses_until_timeout(
+        self,
+        window_factory,
+        p12_credentials: tuple[Path, str],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        from PySide6.QtWidgets import QApplication
+
+        from pdfsigner.gui.models import SignFileResult, SignOutcome
+
+        app = QApplication.instance()
+        window, _settings, _errors = window_factory(
+            dry_run=False,
+            settings_overrides={
+                "p12_password_cache_enabled": True,
+                "p12_password_cache_timeout_seconds": 60,
+            },
+        )
+        p12_path, password = p12_credentials
+        monkeypatch.setattr(
+            "pdfsigner.gui.main_window.QFileDialog.getOpenFileName",
+            lambda *args, **kwargs: (str(p12_path), "PKCS#12 certificates (*.p12 *.pfx)"),
+        )
+        password_calls: list[dict[str, object]] = []
+
+        def fake_ask_password(parent, *, title, message, placeholder="", error=None):
+            password_calls.append({"title": title})
+            return password
+
+        monkeypatch.setattr(PasswordDialog, "ask_password", staticmethod(fake_ask_password))
+        window._import_p12_certificate()
+        assert _wait_until(
+            app,
+            lambda: not window._cert_loading
+            and window.cert_selector.selected_certificate() is not None
+            and _threads_idle(window),
+        )
+        cert = window.cert_selector.selected_certificate()
+        pdf = _make_pdf(tmp_path / "cache-sign.pdf")
+        window.add_files([str(pdf)])
+        _patch_options_dialog(monkeypatch)
+        captured: list[object] = []
+
+        def fake_sign(request, *, progress_callback=None, cancel_event=None):
+            captured.append(request.p12_password)
+            return SignOutcome(
+                total=1,
+                successful=1,
+                failed=0,
+                results=[
+                    SignFileResult(
+                        success=True,
+                        input_path=pdf,
+                        output_path=tmp_path / "cache-sign_signed.pdf",
+                        verified=True,
+                        trusted=True,
+                        pades_level="B-B",
+                    )
+                ],
+                dry_run=False,
+            )
+
+        monkeypatch.setattr("pdfsigner.gui.workers.sign_files", fake_sign)
+        window.sign_files()
+        assert _wait_until(app, lambda: len(captured) == 1 and not window._signing_active)
+        assert len(password_calls) == 1
+        assert window._p12_session.password_for(cert) == password
+        assert window._p12_cache_timer.isActive() is True
+
+        window.sign_files()
+        assert _wait_until(app, lambda: len(captured) == 2 and not window._signing_active)
+        assert len(password_calls) == 1
+        assert window._p12_session.password_for(cert) == password
+
+        # Expire through the session clock and timeout handler.
+        window._p12_session._clock = lambda: 10**12
+        window._on_p12_cache_timeout()
+        assert window._p12_session.password_for(cert) is None
+
+    def test_recent_profiles_no_autoselect_prompt_remove_and_stale_reset(
+        self,
+        window_factory,
+        p12_credentials: tuple[Path, str],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        from PySide6.QtWidgets import QApplication
+
+        app = QApplication.instance()
+        window, _settings, errors = window_factory(
+            dry_run=False,
+            settings_overrides={"remember_pkcs12_profiles": True},
+        )
+        p12_path, password = p12_credentials
+        monkeypatch.setattr(
+            "pdfsigner.gui.main_window.QFileDialog.getOpenFileName",
+            lambda *args, **kwargs: (str(p12_path), "PKCS#12 certificates (*.p12 *.pfx)"),
+        )
+        password_calls: list[dict[str, object]] = []
+
+        def fake_ask_password(parent, *, title, message, placeholder="", error=None):
+            password_calls.append({"title": title, "error": error})
+            return password
+
+        monkeypatch.setattr(PasswordDialog, "ask_password", staticmethod(fake_ask_password))
+        window._import_p12_certificate()
+        assert _wait_until(
+            app,
+            lambda: not window._cert_loading
+            and window.cert_selector.selected_certificate() is not None
+            and _threads_idle(window),
+        )
+        from pdfsigner.gui.main_window import get_recent_pkcs12_store
+
+        store = get_recent_pkcs12_store()
+        profiles = store.profiles()
+        assert len(profiles) == 1
+        assert profiles[0].path == p12_path.resolve()
+        assert profiles[0].label == "Test Signer"
+        assert password not in store.path.read_text(encoding="utf-8")
+        assert window.cert_selector.recent_container.isHidden() is False
+        assert window.cert_selector.recent_combo.count() == 2
+
+        # A fresh window with remembered profiles must not auto-select or prompt.
+        profile_path = profiles[0]
+        window2, _settings2, errors2 = window_factory(
+            dry_run=False,
+            settings_overrides={"remember_pkcs12_profiles": True},
+        )
+        # Point window2 at the same store file and refresh its picker.
+        store2 = RecentPkcs12Store(path=store.path)
+        monkeypatch.setattr(
+            "pdfsigner.gui.main_window.get_recent_pkcs12_store",
+            lambda: store2,
+        )
+        window2._refresh_recent_p12_profiles()
+        assert window2.cert_selector.selected_certificate() is None
+        assert window2.cert_selector.recent_container.isHidden() is False
+        assert window2.cert_selector.recent_combo.currentIndex() == 0
+        assert len(password_calls) == 1
+        assert errors2 == []
+
+        # Choosing the recent profile prompts for the password and loads it.
+        window2.cert_selector.recent_combo.setCurrentIndex(1)
+        assert _wait_until(
+            app,
+            lambda: len(password_calls) == 2
+            and not window2._cert_loading
+            and window2.cert_selector.selected_certificate() is not None
+            and _threads_idle(window2),
+        )
+        assert window2.cert_selector.selected_certificate().source == "pkcs12"
+        assert (
+            window2._p12_session.password_for(window2.cert_selector.selected_certificate())
+            == password
+        )
+
+        # Removal deletes only the remembered entry, never the file.
+        window2._on_recent_p12_remove_requested(profile_path)
+        assert store2.profiles() == []
+        assert window2.cert_selector.recent_container.isHidden() is True
+        assert p12_path.is_file()
+        assert errors == []
+
+        # Changed file is reset instead of prompting with stale metadata.
+        store2.add_profile(
+            p12_path,
+            label=profile_path.label,
+            fingerprint=profile_path.fingerprint,
+            serial=profile_path.serial,
+            mtime=profile_path.mtime,
+        )
+        stale = store2.profiles()[0]
+        original_bytes = p12_path.read_bytes()
+        try:
+            p12_path.write_bytes(original_bytes + b"changed")
+            window2._on_recent_p12_requested(stale)
+        finally:
+            p12_path.write_bytes(original_bytes)
+        assert store2.profiles() == []
+        assert len(password_calls) == 2
+        assert "missing or changed" in window2.statusBar().currentMessage().lower()

@@ -191,8 +191,22 @@ class PasswordDialog(QDialog):
         self.password_entry.selectAll()
 
     def clear(self) -> None:
-        """Clear the password field."""
+        """Clear the password field and reset visibility to masked."""
         self.password_entry.clear()
+        self.password_entry.setEchoMode(QLineEdit.EchoMode.Password)
+        if hasattr(self, "show_password_toggle"):
+            self.show_password_toggle.blockSignals(True)
+            try:
+                self.show_password_toggle.setChecked(False)
+            finally:
+                self.show_password_toggle.blockSignals(False)
+        self.error_label.clear()
+        self.error_label.setVisible(False)
+
+    def reject(self) -> None:  # noqa: D102 - Qt override
+        # Drop any typed secret as soon as the user cancels.
+        self.clear()
+        super().reject()
 
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 - Qt override
         super().showEvent(event)
