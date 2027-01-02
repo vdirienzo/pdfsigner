@@ -716,3 +716,27 @@ msgstr "Page {page} sur {total} · champ {name}"
 
 msgid "Page {page} · field {name}"
 msgstr "Page {page} · champ {name}"
+
+msgid "Text stamp (no template)"
+msgstr "Tampon texte (sans modèle)"
+
+msgid "Text-only signature stamp"
+msgstr "Tampon de signature texte uniquement"
+
+msgid "Invisible (metadata only)"
+msgstr "Invisible (métadonnées uniquement)"
+
+msgid "Visible stamp ({width} × {height} mm). Use Preview to place it manually on a page."
+msgstr "Tampon visible ({width} × {height} mm). Utilisez Aperçu pour le placer manuellement sur une page."
+
+msgid "Signatures are invisible by default. Enable \"Visible signature by default\" to use this stamp."
+msgstr "Les signatures sont invisibles par défaut. Activez \"Signature visible par défaut\" pour utiliser ce tampon."
+
+msgid "The selected template controls the stamp layout, size, image and QR code."
+msgstr "Le modèle sélectionné contrôle la mise en page, la taille, l'image et le code QR du tampon."
+
+msgid "No template selected: a visible text stamp uses the width, height, image and QR settings below."
+msgstr "Aucun modèle sélectionné : un tampon texte visible utilise les paramètres de largeur, hauteur, image et QR ci-dessous."
+
+msgid "Master switch for visible signatures. When disabled, the selected stamp style is not rendered."
+msgstr "Interrupteur principal pour les signatures visibles. Lorsqu'il est désactivé, le style de tampon sélectionné n'est pas rendu."

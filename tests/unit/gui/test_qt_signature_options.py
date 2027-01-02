@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -22,6 +23,7 @@ from pdfsigner.gui import signature_options as options_mod
 from pdfsigner.gui.dialogs import signature_options_dialog as dialog_mod
 from pdfsigner.gui.dialogs.signature_options_dialog import SignatureOptionsDialog
 from pdfsigner.gui.signature_options import (
+    TEXT_STAMP_VALUE,
     SignatureOptionsResult,
     build_signature_appearance,
     coerce_named_preference,
@@ -158,7 +160,8 @@ class TestPureHelpers:
         assert result.height_mm == 25.0
         assert result.position_preference is PositionPreference.CUSTOM
         assert result.custom_position == position
-        assert result.image_path == Path("/files/seal.png")
+        assert result.template == "corporate"
+        assert result.image_path is None
         assert result.show_date is False
         assert result.show_name is False
         assert result.qr_enabled is True
@@ -181,6 +184,7 @@ class TestPureHelpers:
         assert invisible.position_preference is not PositionPreference.CUSTOM
         assert invisible.width_mm == 44
         assert invisible.height_mm == 22
+        assert invisible.template == ""
         assert invisible.image_path == Path("/files/seal.png")
         assert invisible.show_date is False
         assert invisible.qr_enabled is True
@@ -193,6 +197,78 @@ class TestPureHelpers:
 
         with pytest.raises(ValueError):
             build_signature_appearance(default, "corporate", "last", "custom", None, 60.0, 25.0)
+
+    def test_build_signature_appearance_text_stamp_is_visible_without_template(self):
+        default = SignatureAppearance(
+            visible=False,
+            width_mm=44,
+            height_mm=22,
+            image_path=Path("/files/seal.png"),
+            qr_enabled=True,
+        )
+
+        result = build_signature_appearance(
+            default,
+            TEXT_STAMP_VALUE,
+            "first",
+            "top_left",
+            None,
+            70.0,
+            30.0,
+            visible=True,
+        )
+
+        assert result.visible is True
+        assert result.template == ""
+        assert result.page == "first"
+        assert result.width_mm == 70.0
+        assert result.height_mm == 30.0
+        assert result.image_path == Path("/files/seal.png")
+        assert result.qr_enabled is True
+        assert result.position_preference is PositionPreference.TOP_LEFT
+
+    def test_build_signature_appearance_empty_template_with_visible_true_is_text_stamp(self):
+        default = SignatureAppearance(visible=True)
+
+        result = build_signature_appearance(
+            default,
+            "",
+            "last",
+            "auto",
+            None,
+            55.0,
+            21.0,
+            visible=True,
+        )
+
+        assert result.visible is True
+        assert result.template == ""
+        assert result.width_mm == 55.0
+        assert result.height_mm == 21.0
+
+    def test_build_signature_appearance_template_qr_overrides_and_clears_image(self):
+        default = SignatureAppearance(
+            visible=True,
+            image_path=Path("/files/seal.png"),
+            qr_enabled=False,
+        )
+
+        qr_template = build_signature_appearance(
+            default, "with_qr", "last", "auto", None, 70.0, 25.0
+        )
+        assert qr_template.template == "with_qr"
+        assert qr_template.width_mm == 70.0
+        assert qr_template.height_mm == 25.0
+        assert qr_template.qr_enabled is True
+        assert qr_template.image_path is None
+
+        raw_qr = replace(default, qr_enabled=True)
+        plain_template = build_signature_appearance(
+            raw_qr, "corporate", "last", "auto", None, 60.0, 25.0
+        )
+        assert plain_template.template == "corporate"
+        assert plain_template.qr_enabled is True
+        assert plain_template.image_path is None
 
     def test_get_template_choices_labels_and_user_suffix(self, monkeypatch):
         monkeypatch.setattr(
@@ -207,6 +283,7 @@ class TestPureHelpers:
         )
         choices = get_template_choices()
         assert choices[0] == ("", "Invisible (metadata only)")
+        assert choices[1] == (TEXT_STAMP_VALUE, "Text stamp (no template)")
         by_id = dict(choices)
         assert by_id["default"] == "Default (simple text)"
         assert by_id["corporate"] == "Corporate"
@@ -219,7 +296,10 @@ class TestPureHelpers:
             raise ImportError("boom")
 
         monkeypatch.setattr("pdfsigner.core.signature.list_all_templates", fail)
-        assert get_template_choices() == [("", "Invisible (metadata only)")]
+        assert get_template_choices() == [
+            ("", "Invisible (metadata only)"),
+            (TEXT_STAMP_VALUE, "Text stamp (no template)"),
+        ]
 
     def test_page_and_position_choices_contain_all_ids(self):
         assert [value for value, _label in get_page_choices()] == [
@@ -356,6 +436,7 @@ class TestSignatureOptionsDialog:
     def test_template_page_and_position_combos_drive_appearance(self, qapp):
         default = SignatureAppearance(
             visible=True,
+            template="default",
             page="first",
             width_mm=44,
             height_mm=22,
@@ -407,6 +488,7 @@ class TestSignatureOptionsDialog:
     ):
         default = SignatureAppearance(
             visible=True,
+            template="default",
             width_mm=44,
             height_mm=22,
             position_preference=PositionPreference.BOTTOM_LEFT,
@@ -567,7 +649,9 @@ class TestSignatureOptionsDialog:
         )
         result = SignatureOptionsDialog.ask(
             preview_files=[],
-            default_appearance=SignatureAppearance(visible=True, page="first"),
+            default_appearance=SignatureAppearance(
+                visible=True, template="default", page="first"
+            ),
             settings=_settings(default_signature_reason="  Approve  "),
         )
         assert result is not None
@@ -1653,3 +1737,198 @@ class TestSignaturePreviewPanelFieldOverlay:
             assert panel.page_index == 1
         finally:
             panel.deleteLater()
+
+
+class TestSignatureOptionsAppearanceDefaults:
+    def _settings(self, tmp_path, **overrides):
+        values = {
+            "default_visible": True,
+            "default_page": "last",
+            "signature_width_mm": 50,
+            "signature_height_mm": 20,
+            "signature_image_path": None,
+            "qr_enabled": False,
+            "qr_position": "left",
+            "signature_template": "",
+            "default_signature_reason": "",
+            "default_signature_location": "",
+            "default_signature_contact": "",
+        }
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    def test_defaults_initialize_visible_text_stamp_from_resolver(self, qapp, tmp_path):
+        image = tmp_path / "seal.png"
+        image.write_bytes(b"png")
+        settings = self._settings(
+            tmp_path,
+            default_visible=True,
+            default_page="first",
+            signature_width_mm=44,
+            signature_height_mm=22,
+            signature_image_path=image,
+            qr_enabled=True,
+            qr_position="right",
+        )
+        dialog = SignatureOptionsDialog(settings=settings)
+        try:
+            assert dialog.template_combo.currentData() == TEXT_STAMP_VALUE
+            assert dialog.get_selected_template() == ""
+            assert dialog.page_combo.currentData() == "first"
+
+            appearance = dialog.get_appearance()
+            assert appearance.visible is True
+            assert appearance.template == ""
+            assert appearance.page == "first"
+            assert appearance.width_mm == 44
+            assert appearance.height_mm == 22
+            assert appearance.image_path == image
+            assert appearance.qr_enabled is True
+            assert appearance.qr_position == "right"
+
+            result = dialog.get_result()
+            assert result.template == ""
+            assert result.visible is True
+            assert result.page == "first"
+            assert "Visible stamp" in dialog.template_tip_label.text()
+        finally:
+            dialog.deleteLater()
+
+    def test_configured_template_wins_dimensions_image_and_qr(self, qapp, tmp_path):
+        image = tmp_path / "raw.png"
+        image.write_bytes(b"png")
+        settings = self._settings(
+            tmp_path,
+            default_visible=True,
+            signature_template="corporate",
+            signature_width_mm=90,
+            signature_height_mm=40,
+            signature_image_path=image,
+            qr_enabled=False,
+        )
+        dialog = SignatureOptionsDialog(settings=settings)
+        try:
+            assert dialog.template_combo.currentData() == "corporate"
+            appearance = dialog.get_appearance()
+            assert appearance.visible is True
+            assert appearance.template == "corporate"
+            assert appearance.width_mm == 60
+            assert appearance.height_mm == 25
+            assert appearance.image_path is None
+            assert appearance.qr_enabled is False
+
+            dialog.template_combo.setCurrentIndex(dialog.template_combo.findData(TEXT_STAMP_VALUE))
+            text_appearance = dialog.get_appearance()
+            assert text_appearance.visible is True
+            assert text_appearance.template == ""
+            assert text_appearance.width_mm == 90
+            assert text_appearance.height_mm == 40
+            assert text_appearance.image_path == image
+            assert text_appearance.qr_enabled is False
+        finally:
+            dialog.deleteLater()
+
+    def test_template_qr_does_not_leak_to_text_stamp_after_switching(self, qapp, tmp_path):
+        settings = self._settings(
+            tmp_path,
+            default_visible=True,
+            signature_template="with_qr",
+            qr_enabled=False,
+        )
+        dialog = SignatureOptionsDialog(settings=settings)
+        try:
+            assert dialog.template_combo.currentData() == "with_qr"
+            assert dialog.get_appearance().qr_enabled is True
+
+            dialog.template_combo.setCurrentIndex(dialog.template_combo.findData(TEXT_STAMP_VALUE))
+            appearance = dialog.get_appearance()
+            assert appearance.visible is True
+            assert appearance.template == ""
+            assert appearance.qr_enabled is False
+            assert dialog.get_selected_template() == ""
+        finally:
+            dialog.deleteLater()
+
+    def test_default_visible_false_starts_invisible_until_template_selected(self, qapp, tmp_path):
+        settings = self._settings(
+            tmp_path,
+            default_visible=False,
+            signature_template="corporate",
+        )
+        dialog = SignatureOptionsDialog(settings=settings)
+        try:
+            assert dialog.template_combo.currentData() == ""
+            appearance = dialog.get_appearance()
+            assert appearance.visible is False
+            assert appearance.template == ""
+            assert dialog.page_label.isHidden() is True
+
+            dialog.template_combo.setCurrentIndex(dialog.template_combo.findData("corporate"))
+            selected = dialog.get_appearance()
+            assert selected.visible is True
+            assert selected.template == "corporate"
+            assert selected.width_mm == 60
+            result = dialog.get_result()
+            assert result.visible is True
+            assert result.template == "corporate"
+            assert result.page == "last"
+        finally:
+            dialog.deleteLater()
+
+    def test_explicit_caller_appearance_is_preserved(self, qapp, tmp_path):
+        image = tmp_path / "custom.png"
+        image.write_bytes(b"png")
+        settings = self._settings(
+            tmp_path,
+            default_visible=False,
+            signature_template="corporate",
+            signature_width_mm=90,
+            signature_height_mm=40,
+        )
+        default = SignatureAppearance(
+            visible=True,
+            page="1,3",
+            width_mm=33,
+            height_mm=17,
+            position_preference=PositionPreference.TOP_RIGHT,
+            image_path=image,
+            show_date=False,
+            qr_enabled=True,
+            qr_position="right",
+        )
+        dialog = SignatureOptionsDialog(settings=settings, default_appearance=default)
+        try:
+            assert dialog.template_combo.currentData() == TEXT_STAMP_VALUE
+            assert dialog.page_combo.currentData() == "custom"
+            assert dialog.custom_page_entry.text() == "1,3"
+            assert dialog.position_combo.currentData() == "top_right"
+
+            appearance = dialog.get_appearance()
+            assert appearance.visible is True
+            assert appearance.template == ""
+            assert appearance.page == "1,3"
+            assert appearance.width_mm == 33
+            assert appearance.height_mm == 17
+            assert appearance.image_path == image
+            assert appearance.show_date is False
+            assert appearance.qr_enabled is True
+            assert appearance.qr_position == "right"
+            assert appearance.position_preference is PositionPreference.TOP_RIGHT
+        finally:
+            dialog.deleteLater()
+
+    def test_result_exposes_visible_and_page_defaults(self):
+        appearance = SignatureAppearance(visible=True, page="first")
+        result = SignatureOptionsResult(appearance=appearance, template="")
+
+        assert result.visible is True
+        assert result.page == "first"
+
+        explicit = SignatureOptionsResult(
+            appearance=SignatureAppearance(visible=False),
+            template="corporate",
+            visible=True,
+            page="all",
+        )
+        assert explicit.visible is True
+        assert explicit.page == "all"

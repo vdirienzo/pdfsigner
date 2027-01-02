@@ -99,7 +99,12 @@ def preprocess_pdf_with_stamps(
     import os
     import tempfile
 
-    template_name = template_override or get_settings().signature_template or "default"
+    if template_override is not None:
+        template_name = template_override
+    else:
+        template_name = getattr(appearance, "template", "") or ""
+    if not isinstance(template_name, str) or not template_name:
+        template_name = "default"
     stamp_image_path = render_template_stamp(
         template_name,
         signer_name,
@@ -802,7 +807,7 @@ def log_signing_success(
         user_cn=signer_name,
         success=True,
         details={
-            "template": template_override or get_settings().signature_template or "none",
+            "template": template_override or "none",
             "output": str(output_path),
             "reason": reason,
             "location": location,

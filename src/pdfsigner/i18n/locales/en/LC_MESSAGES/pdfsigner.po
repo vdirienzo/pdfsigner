@@ -715,3 +715,27 @@ msgstr "Page {page} of {total} · field {name}"
 
 msgid "Page {page} · field {name}"
 msgstr "Page {page} · field {name}"
+
+msgid "Text stamp (no template)"
+msgstr "Text stamp (no template)"
+
+msgid "Text-only signature stamp"
+msgstr "Text-only signature stamp"
+
+msgid "Invisible (metadata only)"
+msgstr "Invisible (metadata only)"
+
+msgid "Visible stamp ({width} × {height} mm). Use Preview to place it manually on a page."
+msgstr "Visible stamp ({width} × {height} mm). Use Preview to place it manually on a page."
+
+msgid "Signatures are invisible by default. Enable \"Visible signature by default\" to use this stamp."
+msgstr "Signatures are invisible by default. Enable \"Visible signature by default\" to use this stamp."
+
+msgid "The selected template controls the stamp layout, size, image and QR code."
+msgstr "The selected template controls the stamp layout, size, image and QR code."
+
+msgid "No template selected: a visible text stamp uses the width, height, image and QR settings below."
+msgstr "No template selected: a visible text stamp uses the width, height, image and QR settings below."
+
+msgid "Master switch for visible signatures. When disabled, the selected stamp style is not rendered."
+msgstr "Master switch for visible signatures. When disabled, the selected stamp style is not rendered."

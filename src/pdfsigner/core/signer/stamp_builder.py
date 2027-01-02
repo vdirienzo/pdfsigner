@@ -18,7 +18,9 @@ from typing import TYPE_CHECKING
 from loguru import logger
 from PIL import Image
 
-from pdfsigner.config.settings import get_settings
+# Retained as a module attribute for backwards-compatible test monkeypatching;
+# build_stamp_style never consults global settings.
+from pdfsigner.config.settings import get_settings  # noqa: F401
 from pdfsigner.exceptions import SigningError
 
 if TYPE_CHECKING:
@@ -427,12 +429,14 @@ def build_stamp_style(
     from pyhanko import stamp
     from pyhanko.pdf_utils import images
 
-    # Use override template if provided, otherwise check settings
+    # Explicit override wins; otherwise the resolved appearance owns the
+    # template selection (never global settings).
     if template_override is not None:
         template_name = template_override
     else:
-        settings = get_settings()
-        template_name = settings.signature_template
+        template_name = getattr(appearance, "template", "") or ""
+    if not isinstance(template_name, str):
+        template_name = ""
 
     has_template = bool(template_name)
 

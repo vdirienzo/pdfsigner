@@ -14,6 +14,10 @@ from loguru import logger
 from pdfsigner.core.pdf_analyzer.page_geometry import CustomPosition
 from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
 from pdfsigner.core.signature import load_template
+from pdfsigner.core.signer.appearance_defaults import (
+    TEXT_STAMP_VALUE,
+    get_template_properties,
+)
 from pdfsigner.core.signer.pdf_signer import SignatureAppearance
 from pdfsigner.core.signer.signature_fields import SignatureFieldInfo
 from pdfsigner.i18n import _
@@ -42,6 +46,14 @@ class SignatureOptionsResult:
     template: str
     metadata: dict[str, str] = field(default_factory=dict)
     field_name: str | None = None
+    visible: bool | None = None
+    page: int | str | None = None
+
+    def __post_init__(self) -> None:
+        if self.visible is None:
+            self.visible = bool(self.appearance.visible)
+        if self.page is None:
+            self.page = self.appearance.page
 
     @property
     def reason(self) -> str:
@@ -102,12 +114,25 @@ def build_signature_appearance(
     custom_position: CustomPosition | None,
     width_mm: float,
     height_mm: float,
+    visible: bool | None = None,
 ) -> SignatureAppearance:
-    """Build an appearance from dialog selections, preserving default fields."""
-    if not template_id:
+    """Build an appearance from dialog selections, preserving default fields.
+
+    ``TEXT_STAMP_VALUE`` (or an empty template with ``visible=True``) builds a
+    visible text stamp without a template. An empty template with visibility
+    omitted keeps the legacy invisible behavior.
+    """
+    normalized_template = (
+        "" if template_id in ("", TEXT_STAMP_VALUE) else str(template_id)
+    )
+    if visible is None:
+        visible = bool(template_id)
+
+    if not visible:
         return replace(
             default_appearance,
             visible=False,
+            template="",
             page="last",
             width_mm=default_appearance.width_mm,
             height_mm=default_appearance.height_mm,
@@ -124,12 +149,42 @@ def build_signature_appearance(
         preference = coerce_named_preference(position_id)
         resolved_custom = None
 
+    if normalized_template:
+        properties = get_template_properties(
+            normalized_template,
+            loader=load_template,
+        )
+        if properties is not None:
+            template_width, template_height, template_has_qr = properties
+            resolved_width = template_width
+            resolved_height = template_height
+            resolved_qr = True if template_has_qr else bool(default_appearance.qr_enabled)
+            resolved_image = None
+        else:
+            resolved_width = float(width_mm)
+            resolved_height = float(height_mm)
+            resolved_qr = bool(default_appearance.qr_enabled)
+            resolved_image = default_appearance.image_path
+        return replace(
+            default_appearance,
+            visible=True,
+            template=normalized_template,
+            page=page or "last",
+            width_mm=resolved_width,
+            height_mm=resolved_height,
+            image_path=resolved_image,
+            qr_enabled=resolved_qr,
+            position_preference=preference,
+            custom_position=resolved_custom,
+        )
+
     return replace(
         default_appearance,
         visible=True,
+        template="",
         page=page or "last",
-        width_mm=width_mm,
-        height_mm=height_mm,
+        width_mm=float(width_mm),
+        height_mm=float(height_mm),
         position_preference=preference,
         custom_position=resolved_custom,
     )
@@ -144,8 +199,11 @@ def get_template_choices() -> list[tuple[str, str]]:
     except ImportError:
         templates = []
 
-    # Start with "invisible" option (no stamp)
-    choices = [("", _("Invisible (metadata only)"))]
+    # Invisible metadata-only, then visible text stamp without a template.
+    choices = [
+        ("", _("Invisible (metadata only)")),
+        (TEXT_STAMP_VALUE, _("Text stamp (no template)")),
+    ]
 
     template_labels = {
         "default": _("Default (simple text)"),

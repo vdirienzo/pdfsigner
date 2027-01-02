@@ -1741,3 +1741,81 @@ class TestValidationTrustSettings:
             assert parsed["validation_network_timeout"] == 15
         finally:
             dialog.deleteLater()
+
+
+class TestSettingsSignatureVisibilitySync:
+    def test_initial_template_and_invisible_helper(self, qapp, monkeypatch, tmp_path):
+        settings = _isolated_settings(default_visible=False, signature_template="corporate")
+        dialog = _make_dialog(monkeypatch, tmp_path, settings=settings)
+        try:
+            assert dialog.default_visible_check.isChecked() is False
+            assert dialog.template_combo.currentData() == "corporate"
+            assert "invisible" in dialog.template_hint.text().lower()
+        finally:
+            dialog.deleteLater()
+
+    def test_selecting_template_enables_visible_and_updates_helper(
+        self, qapp, monkeypatch, tmp_path
+    ):
+        dialog = _make_dialog(monkeypatch, tmp_path)
+        try:
+            assert dialog.default_visible_check.isChecked() is False
+            assert dialog.template_combo.currentData() == ""
+
+            dialog.template_combo.setCurrentIndex(dialog.template_combo.findData("default"))
+
+            assert dialog.default_visible_check.isChecked() is True
+            assert "template" in dialog.template_hint.text().lower()
+            updates = dialog.collect_updates()
+            assert updates["default_visible"] is True
+            assert updates["signature_template"] == "default"
+        finally:
+            dialog.deleteLater()
+
+    def test_selecting_text_stamp_enables_visible_text_stamp(
+        self, qapp, monkeypatch, tmp_path
+    ):
+        settings = _isolated_settings(default_visible=True, signature_template="corporate")
+        dialog = _make_dialog(monkeypatch, tmp_path, settings=settings)
+        try:
+            dialog.template_combo.setCurrentIndex(dialog.template_combo.findData(""))
+
+            assert dialog.default_visible_check.isChecked() is True
+            assert dialog.template_combo.currentData() == ""
+            assert "text stamp" in dialog.template_hint.text().lower()
+            updates = dialog.collect_updates()
+            assert updates["default_visible"] is True
+            assert updates["signature_template"] == ""
+        finally:
+            dialog.deleteLater()
+
+    def test_unchecking_visible_keeps_template_and_explains_invisible(
+        self, qapp, monkeypatch, tmp_path
+    ):
+        settings = _isolated_settings(default_visible=True, signature_template="corporate")
+        dialog = _make_dialog(monkeypatch, tmp_path, settings=settings)
+        try:
+            dialog.default_visible_check.setChecked(False)
+
+            assert dialog.template_combo.currentData() == "corporate"
+            assert "invisible" in dialog.template_hint.text().lower()
+            updates = dialog.collect_updates()
+            assert updates["default_visible"] is False
+            assert updates["signature_template"] == "corporate"
+        finally:
+            dialog.deleteLater()
+
+    def test_reset_signature_page_keeps_default_visible_false(
+        self, qapp, monkeypatch, tmp_path
+    ):
+        settings = _isolated_settings(default_visible=True, signature_template="corporate")
+        dialog = _make_dialog(monkeypatch, tmp_path, settings=settings)
+        try:
+            dialog.nav_list.setCurrentRow(1)
+            dialog.reset_button.click()
+
+            assert dialog.default_visible_check.isChecked() is False
+            assert dialog.template_combo.currentData() == ""
+            assert "invisible" in dialog.template_hint.text().lower()
+        finally:
+            dialog.deleteLater()

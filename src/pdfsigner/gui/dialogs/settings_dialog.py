@@ -63,6 +63,7 @@ from pdfsigner.core.signature import (
     save_user_template,
 )
 from pdfsigner.core.signature.template_loader import load_template_from_path
+from pdfsigner.core.signer.appearance_defaults import TEXT_STAMP_VALUE
 from pdfsigner.gui import icons, settings_store
 from pdfsigner.gui import theme as gui_theme
 from pdfsigner.gui.components import IconLabel, repolish
@@ -313,6 +314,7 @@ class SettingsDialog(QDialog):
         self._initial_state: tuple[dict[str, Any], tuple[Any, ...]] | None = None
         self._previewed_theme: str | None = None
         self._applied_theme = str(self.settings.theme)
+        self._syncing_signature_controls = True
 
         self.setModal(True)
         self.resize(900, 640)
@@ -327,9 +329,14 @@ class SettingsDialog(QDialog):
         self._build_setting_index()
         self._connect_signals()
         self._connect_dirty_tracking()
-        self._refresh_templates(select_name=self.settings.signature_template or "")
+        initial_template = self.settings.signature_template or ""
+        if initial_template == TEXT_STAMP_VALUE:
+            initial_template = ""
+        self._refresh_templates(select_name=initial_template)
         self._update_territories_label()
         self._update_dependencies()
+        self._update_signature_helper()
+        self._syncing_signature_controls = False
         self._apply_search("")
         self._initial_state = self._snapshot_state()
         self._update_dirty_state()
@@ -917,6 +924,8 @@ class SettingsDialog(QDialog):
         )
         template_hint = QLabel(_("Choose a visual style for the signature stamp"))
         template_hint.setObjectName("caption")
+        template_hint.setWordWrap(True)
+        self.template_hint = template_hint
         template_layout.addWidget(template_hint)
 
         self.template_combo = QComboBox()
@@ -991,6 +1000,12 @@ class SettingsDialog(QDialog):
         self.default_visible_check = QCheckBox(_("Visible signature by default"))
         self.default_visible_check.setObjectName("defaultVisibleCheck")
         self.default_visible_check.setChecked(settings.default_visible)
+        self.default_visible_check.setAccessibleDescription(
+            _(
+                "Master switch for visible signatures. When disabled, the selected "
+                "stamp style is not rendered."
+            )
+        )
         self._add_check(visible_form, self.default_visible_check)
 
         self.page_combo = self._make_combo(page_options(), settings.default_page)
@@ -1590,6 +1605,7 @@ class SettingsDialog(QDialog):
         self.signature_image_browse_button.clicked.connect(self._on_browse_signature_image)
 
         self.template_combo.currentIndexChanged.connect(self._on_template_selection_changed)
+        self.default_visible_check.toggled.connect(self._on_default_visible_toggled)
         self.import_template_button.clicked.connect(self._on_import_template)
         self.create_template_button.clicked.connect(self._on_create_template)
         self.edit_template_button.clicked.connect(self._on_edit_template)
@@ -1679,7 +1695,7 @@ class SettingsDialog(QDialog):
     # Signature page handlers
     # ------------------------------------------------------------------
     def _build_template_choices(self) -> tuple[list[tuple[str, str]], dict[str, str]]:
-        choices: list[tuple[str, str]] = [("", _("Invisible (metadata only)"))]
+        choices: list[tuple[str, str]] = [("", _("Text stamp (no template)"))]
         sources: dict[str, str] = {}
         try:
             templates = list_all_templates()
@@ -1720,11 +1736,49 @@ class SettingsDialog(QDialog):
         self._template_choices = [value for value, _label in choices]
         self._template_sources = sources
         self._on_template_selection_changed()
+        self._update_signature_helper()
+
+    def _current_template_name(self) -> str:
+        value = self.template_combo.currentData()
+        if value is None:
+            return ""
+        text = str(value)
+        return "" if text == TEXT_STAMP_VALUE else text
 
     def _on_template_selection_changed(self, *_args: object) -> None:
         self._update_template_preview()
         self._update_template_actions()
+        if not self._syncing_signature_controls and not self.default_visible_check.isChecked():
+            self.default_visible_check.setChecked(True)
+        self._update_signature_helper()
         self._update_dirty_state()
+
+    def _on_default_visible_toggled(self, _checked: bool = False) -> None:
+        if self._syncing_signature_controls:
+            return
+        self._update_signature_helper()
+        self._update_dirty_state()
+
+    def _update_signature_helper(self) -> None:
+        if not hasattr(self, "template_hint") or not hasattr(
+            self, "default_visible_check"
+        ):
+            return
+        if not self.default_visible_check.isChecked():
+            text = _(
+                "Signatures are invisible by default. Enable \"Visible signature by "
+                "default\" to use this stamp."
+            )
+        elif self._current_template_name():
+            text = _(
+                "The selected template controls the stamp layout, size, image and QR code."
+            )
+        else:
+            text = _(
+                "No template selected: a visible text stamp uses the width, height, "
+                "image and QR settings below."
+            )
+        self.template_hint.setText(text)
 
     def _update_template_actions(self) -> None:
         name = self.template_combo.currentData()
@@ -2393,9 +2447,17 @@ class SettingsDialog(QDialog):
         if not 0 <= page_index < len(self._page_keys):
             return
         defaults = _default_settings_values()
-        for key in self._page_keys[page_index]:
-            if key in defaults:
-                self._apply_default_value(key, defaults[key])
+        previous_sync = self._syncing_signature_controls
+        if page_index == 1:
+            self._syncing_signature_controls = True
+        try:
+            for key in self._page_keys[page_index]:
+                if key in defaults:
+                    self._apply_default_value(key, defaults[key])
+            if page_index == 1:
+                self._update_signature_helper()
+        finally:
+            self._syncing_signature_controls = previous_sync
         if page_index == 0:
             tsa_index = _tsa_preset_index(str(defaults.get("tsa_url", "") or ""))
             blocked = self.tsa_preset_combo.blockSignals(True)
@@ -2463,6 +2525,8 @@ class SettingsDialog(QDialog):
         )
         template_value = self.template_combo.currentData()
         template_name = "" if template_value is None else str(template_value)
+        if template_name == TEXT_STAMP_VALUE:
+            template_name = ""
 
         return {
             "nss_db_path": nss_path,

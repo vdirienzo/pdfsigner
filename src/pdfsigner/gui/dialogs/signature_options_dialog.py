@@ -32,6 +32,7 @@ from pdfsigner.config.settings import get_settings
 from pdfsigner.core.pdf_analyzer.page_geometry import CustomPosition
 from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
 from pdfsigner.core.signature import get_builtin_templates_dir, load_template, render_preview
+from pdfsigner.core.signer.appearance_defaults import appearance_from_settings
 from pdfsigner.core.signer.pdf_signer import SignatureAppearance
 from pdfsigner.core.signer.signature_fields import SignatureFieldInfo, list_signature_fields
 from pdfsigner.gui import icons
@@ -40,6 +41,7 @@ from pdfsigner.gui.models import normalize_pdf_passwords, normalize_pdf_path
 from pdfsigner.gui.signature_options import (
     CUSTOM_POSITION_ID,
     NEW_FIELD_VALUE,
+    TEXT_STAMP_VALUE,
     SignatureOptionsResult,
     build_signature_appearance,
     format_signature_field_info,
@@ -78,7 +80,19 @@ class SignatureOptionsDialog(QDialog):
         self.setWindowTitle(_("Signature Options"))
         self.setModal(True)
 
-        self.default_appearance = default_appearance or SignatureAppearance()
+        settings_obj = settings if settings is not None else get_settings()
+        self._settings = settings_obj
+        self._explicit_default_appearance = default_appearance is not None
+        resolved_default = (
+            default_appearance
+            if default_appearance is not None
+            else appearance_from_settings(settings_obj)
+        )
+        self.default_appearance = resolved_default
+        self._text_default_appearance = self._build_text_default_appearance(
+            resolved_default,
+            settings_obj,
+        )
         self.preview_files: list[Path] = list(preview_files) if preview_files else []
         self._pdf_passwords: dict[Path, str] = normalize_pdf_passwords(pdf_passwords)
 
@@ -113,9 +127,8 @@ class SignatureOptionsDialog(QDialog):
                 else PositionPreference.AUTO.value
             )
 
-        settings_obj = settings if settings is not None else get_settings()
-        self._settings = settings_obj
-        self.default_template = getattr(settings_obj, "signature_template", "") or ""
+        self.default_template = getattr(resolved_default, "template", "") or ""
+        self._initial_template_choice = self._initial_template_choice_for(resolved_default)
         self._template_choices = get_template_choices()
 
         self._build_ui(settings_obj)
@@ -125,6 +138,37 @@ class SignatureOptionsDialog(QDialog):
         self._refresh_live_preview()
         passwords_ref = self._pdf_passwords
         self.destroyed.connect(lambda *_args, p=passwords_ref: p.clear())
+
+    def _build_text_default_appearance(
+        self,
+        resolved_default: SignatureAppearance,
+        settings_obj: Any,
+    ) -> SignatureAppearance:
+        """Return raw text-stamp defaults used when no template is selected."""
+        template = getattr(resolved_default, "template", "") or ""
+        if not self._explicit_default_appearance:
+            return appearance_from_settings(settings_obj, template="")
+        if not template:
+            return resolved_default
+        raw = appearance_from_settings(settings_obj, template="")
+        return replace(
+            raw,
+            visible=resolved_default.visible,
+            page=resolved_default.page,
+            position_preference=resolved_default.position_preference,
+            custom_position=resolved_default.custom_position,
+            show_date=resolved_default.show_date,
+            show_name=resolved_default.show_name,
+            qr_position=resolved_default.qr_position,
+            replace_field_appearance=resolved_default.replace_field_appearance,
+        )
+
+    @staticmethod
+    def _initial_template_choice_for(appearance: SignatureAppearance) -> str:
+        if not appearance.visible:
+            return ""
+        template = getattr(appearance, "template", "") or ""
+        return template or TEXT_STAMP_VALUE
 
     @property
     def pdf_passwords(self) -> dict[Path, str]:
@@ -218,7 +262,15 @@ class SignatureOptionsDialog(QDialog):
         self.template_combo = QComboBox(self)
         for value, label in self._template_choices:
             self.template_combo.addItem(label, value)
-        template_index = self.template_combo.findData(self.default_template)
+        template_index = self.template_combo.findData(self._initial_template_choice)
+        if template_index < 0 and self._initial_template_choice not in ("", TEXT_STAMP_VALUE):
+            self.template_combo.addItem(
+                self._initial_template_choice,
+                self._initial_template_choice,
+            )
+            template_index = self.template_combo.count() - 1
+        if template_index < 0:
+            template_index = self.template_combo.findData(TEXT_STAMP_VALUE)
         self.template_combo.setCurrentIndex(template_index if template_index >= 0 else 0)
         self.template_combo.setAccessibleName(_("Stamp template"))
         self.template_combo.setAccessibleDescription(_("Select the visual stamp template"))
@@ -589,8 +641,8 @@ class SignatureOptionsDialog(QDialog):
     def _update_template_preview(self) -> None:
         if not hasattr(self, "template_preview_label"):
             return
-        template_id = self.get_selected_template()
-        if not template_id:
+        choice = self.get_selected_template_choice()
+        if not choice:
             self.template_preview_label.clear()
             self.template_preview_label.setText(_("Text-only signature stamp"))
             self.template_tip_label.setText(
@@ -602,7 +654,7 @@ class SignatureOptionsDialog(QDialog):
             return
 
         try:
-            width_mm, height_mm = self._effective_dimensions(template_id)
+            width_mm, height_mm = self._effective_dimensions(choice)
             self.template_tip_label.setText(
                 _(
                     "Visible stamp ({width} × {height} mm). Use Preview to place it "
@@ -613,8 +665,14 @@ class SignatureOptionsDialog(QDialog):
                 )
             )
         except Exception as exc:
-            logger.debug(f"Could not resolve template dimensions for '{template_id}': {exc}")
+            logger.debug(f"Could not resolve template dimensions for '{choice}': {exc}")
 
+        if choice == TEXT_STAMP_VALUE:
+            self.template_preview_label.clear()
+            self.template_preview_label.setText(_("Text-only signature stamp"))
+            return
+
+        template_id = choice
         try:
             template = load_template(template_id)
             if template is None:
@@ -641,8 +699,7 @@ class SignatureOptionsDialog(QDialog):
             self.template_preview_label.setText(_("Text-only signature stamp"))
 
     def _update_position_options_visibility(self) -> None:
-        template_id = self.get_selected_template()
-        is_visible = bool(template_id)
+        is_visible = bool(self.get_selected_template_choice())
         field_selected = self.get_selected_field() is not None
 
         for widget in (
@@ -726,10 +783,14 @@ class SignatureOptionsDialog(QDialog):
     # -- Preview integration ---------------------------------------------
 
     def _effective_dimensions(self, template_id: str) -> tuple[float, float]:
+        fallback_width = float(self._text_default_appearance.width_mm)
+        fallback_height = float(self._text_default_appearance.height_mm)
+        if template_id in ("", TEXT_STAMP_VALUE):
+            return fallback_width, fallback_height
         return resolve_template_dimensions(
             template_id,
-            float(self.default_appearance.width_mm),
-            float(self.default_appearance.height_mm),
+            fallback_width,
+            fallback_height,
         )
 
     def _first_preview_path(self) -> Path | None:
@@ -751,34 +812,75 @@ class SignatureOptionsDialog(QDialog):
     def _password_for_path(self, path: Path) -> str | None:
         return self._pdf_passwords.get(normalize_pdf_path(path))
 
-    def _build_preview_appearance(self) -> SignatureAppearance:
-        template_id = self.get_selected_template()
-        width_mm, height_mm = self._effective_dimensions(template_id)
+    def _build_selected_appearance(self) -> SignatureAppearance:
+        choice = self.get_selected_template_choice()
+        width_mm, height_mm = self._effective_dimensions(choice)
+        page = self._resolve_page_spec()
         position_id = self._get_position_id()
-        if position_id == CUSTOM_POSITION_ID and isinstance(self._custom_position, CustomPosition):
-            preference = PositionPreference.CUSTOM
-            custom = self._custom_position
+        custom = (
+            self._custom_position
+            if position_id == CUSTOM_POSITION_ID
+            and isinstance(self._custom_position, CustomPosition)
+            else None
+        )
+        if not choice:
+            appearance = build_signature_appearance(
+                self.default_appearance,
+                "",
+                page,
+                position_id,
+                custom,
+                width_mm,
+                height_mm,
+                visible=False,
+            )
+        elif choice == TEXT_STAMP_VALUE:
+            appearance = build_signature_appearance(
+                self._text_default_appearance,
+                TEXT_STAMP_VALUE,
+                page,
+                position_id,
+                custom,
+                width_mm,
+                height_mm,
+                visible=True,
+            )
         else:
-            try:
-                preference = PositionPreference(position_id)
-            except ValueError:
-                preference = PositionPreference.AUTO
-            if preference is PositionPreference.CUSTOM:
-                preference = PositionPreference.AUTO
-            custom = None
+            base = self._base_for_template_choice(choice)
+            appearance = build_signature_appearance(
+                base,
+                choice,
+                page,
+                position_id,
+                custom,
+                width_mm,
+                height_mm,
+                visible=True,
+            )
         replace_checkbox = getattr(self, "replace_appearance_checkbox", None)
         replace_field_appearance = bool(replace_checkbox.isChecked()) if replace_checkbox else False
-        try:
-            return replace(
-                self.default_appearance,
-                visible=bool(template_id),
-                page=self._resolve_page_spec(),
-                width_mm=width_mm,
-                height_mm=height_mm,
-                position_preference=preference,
-                custom_position=custom,
+        if appearance.replace_field_appearance != replace_field_appearance:
+            appearance = replace(
+                appearance,
                 replace_field_appearance=replace_field_appearance,
             )
+        return appearance
+
+    def _base_for_template_choice(self, choice: str) -> SignatureAppearance:
+        base_template = getattr(self.default_appearance, "template", "") or ""
+        if self._explicit_default_appearance and choice == base_template:
+            return self.default_appearance
+        raw_qr = bool(getattr(self._text_default_appearance, "qr_enabled", False))
+        if bool(getattr(self.default_appearance, "qr_enabled", False)) == raw_qr:
+            return self.default_appearance
+        try:
+            return replace(self.default_appearance, qr_enabled=raw_qr)
+        except Exception:
+            return self.default_appearance
+
+    def _build_preview_appearance(self) -> SignatureAppearance:
+        try:
+            return self._build_selected_appearance()
         except Exception as exc:
             logger.debug(f"Could not build preview appearance: {exc}")
             return self.default_appearance
@@ -786,6 +888,7 @@ class SignatureOptionsDialog(QDialog):
     def _refresh_live_preview(self, *_args: object) -> None:
         if not hasattr(self, "preview_panel"):
             return
+        choice = self.get_selected_template_choice()
         template_id = self.get_selected_template()
         appearance = self._build_preview_appearance()
         custom = (
@@ -797,7 +900,7 @@ class SignatureOptionsDialog(QDialog):
         self.preview_panel.set_preview(
             template_id,
             self._resolve_page_spec(),
-            bool(template_id),
+            bool(choice),
             appearance=appearance,
             custom_position=custom,
             field_info=self.get_selected_field(),
@@ -851,8 +954,8 @@ class SignatureOptionsDialog(QDialog):
     def _on_preview_clicked(self, _checked: bool = False) -> None:
         if self.get_selected_field() is not None:
             return
-        template_id = self.get_selected_template()
-        if not template_id:
+        choice = self.get_selected_template_choice()
+        if not choice:
             return
         current_position = self._get_position_id()
         restore_id = (
@@ -861,10 +964,11 @@ class SignatureOptionsDialog(QDialog):
         self._open_position_preview(restore_id)
 
     def _open_position_preview(self, restore_position_id: str | None = None) -> bool:
-        template_id = self.get_selected_template()
-        if not template_id:
+        choice = self.get_selected_template_choice()
+        if not choice:
             self._restore_previous_position(restore_position_id)
             return False
+        template_id = self.get_selected_template()
 
         pdf_path = self._first_preview_path()
         if pdf_path is None:
@@ -872,7 +976,7 @@ class SignatureOptionsDialog(QDialog):
             return False
 
         page_spec = self._resolve_page_spec()
-        width_mm, height_mm = self._effective_dimensions(template_id)
+        width_mm, height_mm = self._effective_dimensions(choice)
         self._preview_restore_position_id = restore_position_id
         try:
             dialog = PositionPreviewDialog(
@@ -925,12 +1029,17 @@ class SignatureOptionsDialog(QDialog):
 
     # -- Public interface ------------------------------------------------
 
+    def get_selected_template_choice(self) -> str:
+        """Return the raw combo choice, including the text-stamp pseudo value."""
+        choice = self.template_combo.currentData()
+        return choice if isinstance(choice, str) else ""
+
     def get_selected_template(self) -> str:
-        """Get the selected template name."""
-        template_id = self.template_combo.currentData()
-        if isinstance(template_id, str):
-            return template_id
-        return ""
+        """Get the selected template name (empty for text stamp/invisible)."""
+        choice = self.get_selected_template_choice()
+        if choice in ("", TEXT_STAMP_VALUE):
+            return ""
+        return choice
 
     def get_signature_metadata(self) -> dict[str, str]:
         """Get signature metadata (reason, location, contact_info)."""
@@ -942,30 +1051,18 @@ class SignatureOptionsDialog(QDialog):
 
     def get_appearance(self) -> SignatureAppearance:
         """Get the selected configuration."""
-        template_id = self.get_selected_template()
-        page = self._resolve_page_spec()
-        position_id = self._get_position_id()
-        width_mm, height_mm = self._effective_dimensions(template_id)
-        appearance = build_signature_appearance(
-            self.default_appearance,
-            template_id,
-            page,
-            position_id,
-            self._custom_position,
-            width_mm,
-            height_mm,
-        )
-        replace_checkbox = getattr(self, "replace_appearance_checkbox", None)
-        replace_field_appearance = bool(replace_checkbox.isChecked()) if replace_checkbox else False
-        return replace(appearance, replace_field_appearance=replace_field_appearance)
+        return self._build_selected_appearance()
 
     def get_result(self) -> SignatureOptionsResult:
         """Return appearance, template and metadata as a result object."""
+        appearance = self.get_appearance()
         return SignatureOptionsResult(
-            appearance=self.get_appearance(),
+            appearance=appearance,
             template=self.get_selected_template(),
             metadata=self.get_signature_metadata(),
             field_name=self.get_selected_field_name(),
+            visible=appearance.visible,
+            page=appearance.page,
         )
 
     @classmethod

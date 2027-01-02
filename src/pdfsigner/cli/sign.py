@@ -16,9 +16,9 @@ from pdfsigner.cli.utils import collect_pdf_files, collect_pdf_passwords, get_pi
 from pdfsigner.config.settings import get_settings
 from pdfsigner.core.audit import AuditEventType, get_audit_logger
 from pdfsigner.core.phi import get_phi_scanner
+from pdfsigner.core.signer.appearance_defaults import appearance_from_settings
 from pdfsigner.core.signer.batch_manager import BatchManager
 from pdfsigner.core.signer.lta_handler import create_lta_handler_from_settings
-from pdfsigner.core.signer.pdf_signer import SignatureAppearance
 from pdfsigner.core.token.cert_selector import CertificateSelector
 from pdfsigner.core.token.nss_handler import NSSHandler
 from pdfsigner.exceptions import PDFSignerError
@@ -87,14 +87,13 @@ def _sign_dry_run(args: argparse.Namespace, pdf_files: list[Path]) -> int:
     cert = certs[0] if certs else create_mock_certificate()
     print(f"\n[DRY-RUN] Using simulated certificate: {cert.display_name}")
 
-    page = _parse_page(args.page)
+    appearance = _resolve_cli_appearance(args)
+    page = appearance.page
+    qr_enabled = appearance.qr_enabled
+    visible = appearance.visible
     batch_manager = MockBatchManager()
 
-    # If QR is requested but not visible, enable visible automatically
-    qr_enabled = getattr(args, "qr_code", False)
-    visible = args.visible or qr_enabled
-
-    if qr_enabled and not args.visible:
+    if getattr(args, "qr_code", None) and not getattr(args, "visible", None):
         print("[DRY-RUN] QR code requires visible signature, enabling --visible")
 
     def progress_callback(progress):
@@ -115,6 +114,8 @@ def _sign_dry_run(args: argparse.Namespace, pdf_files: list[Path]) -> int:
         visible=visible,
         page=page,
         qr_enabled=qr_enabled,
+        appearance=appearance,
+        template_override=appearance.template,
         progress_callback=progress_callback,
         field_name=getattr(args, "field", None),
         passwords={},
@@ -286,20 +287,9 @@ def _sign_real(args: argparse.Namespace, pdf_files: list[Path]) -> int:
         logger.warning(f"TSA not available: {e}")
         lta_handler = None
 
-    page = _parse_page(args.page)
-
-    # If QR is requested but not visible, enable visible automatically
-    qr_enabled = getattr(args, "qr_code", False)
-    visible = args.visible or qr_enabled  # QR requires visible signature
-
-    if qr_enabled and not args.visible:
+    appearance = _resolve_cli_appearance(args)
+    if getattr(args, "qr_code", None) and not getattr(args, "visible", None):
         logger.info("QR code requires visible signature, enabling --visible")
-
-    appearance = SignatureAppearance(
-        visible=visible,
-        page=page,
-        qr_enabled=qr_enabled,
-    )
 
     # Get metadata fields from CLI args
     reason = getattr(args, "reason", None)
@@ -413,3 +403,19 @@ def _parse_page(page: str) -> str | int:
         return int(page) - 1
     except ValueError:
         return "last"
+
+
+def _resolve_cli_appearance(args: argparse.Namespace):
+    """Resolve appearance from settings plus only explicit CLI overrides."""
+    visible = getattr(args, "visible", None)
+    qr_enabled = getattr(args, "qr_code", None)
+    if qr_enabled:
+        visible = True
+    raw_page = getattr(args, "page", None)
+    page = _parse_page(raw_page) if raw_page is not None else None
+    return appearance_from_settings(
+        get_settings(),
+        visible=visible,
+        page=page,
+        qr_enabled=qr_enabled,
+    )
