@@ -82,8 +82,8 @@ class JobPanel(QFrame):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 10, 12, 10)
-        root.setSpacing(8)
+        root.setContentsMargins(12, 8, 12, 8)
+        root.setSpacing(6)
 
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
@@ -175,7 +175,7 @@ class JobPanel(QFrame):
     def _set_icon(self, name: str, tone: str) -> None:
         self.icon_label.set_icon(name, tone=tone, size=18)
 
-    def show_idle(self, text: str = "") -> None:
+    def show_idle(self, text: str = "", *, tooltip: str | None = None) -> None:
         """Show the idle hint (or a readiness hint when ``text`` is given)."""
         self.busy = False
         self._folder = None
@@ -184,6 +184,8 @@ class JobPanel(QFrame):
         self._set_icon("info", "muted")
         hint = text.strip() if text and text.strip() else _(_DEFAULT_IDLE_HINT)
         self.message_label.setText(hint)
+        self.message_label.setToolTip(tooltip or "")
+        self.message_label.setAccessibleDescription(tooltip or hint)
         self._clear_warnings()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
@@ -193,7 +195,7 @@ class JobPanel(QFrame):
         self.cancel_button.setEnabled(True)
         self.open_folder_button.setVisible(False)
         self.dismiss_button.setVisible(False)
-        self.setAccessibleDescription(hint)
+        self.setAccessibleDescription(tooltip or hint)
         self._set_state("idle", "idle")
 
     def start(self, title: str, total: int, *, cancellable: bool = True) -> None:

@@ -21,6 +21,7 @@ from pdfsigner.core.signer.appearance_defaults import (
 )
 from pdfsigner.core.signer.pdf_signer import SignatureAppearance
 from pdfsigner.core.signer.signature_fields import SignatureFieldInfo
+from pdfsigner.core.validator.pades_expectation import PAdESExpectation, predict_pades_level
 from pdfsigner.i18n import _
 
 # Combo-box value for creating a new signature field automatically.
@@ -49,12 +50,20 @@ class SignatureOptionsResult:
     field_name: str | None = None
     visible: bool | None = None
     page: int | str | None = None
+    pades_expectation: PAdESExpectation | None = None
 
     def __post_init__(self) -> None:
         if self.visible is None:
             self.visible = bool(self.appearance.visible)
         if self.page is None:
             self.page = self.appearance.page
+
+    @property
+    def expected_pades_level(self) -> str | None:
+        """Expected pre-signing PAdES level label, or None when unavailable."""
+        if self.pades_expectation is None:
+            return None
+        return self.pades_expectation.level.value
 
     @property
     def reason(self) -> str:
@@ -70,6 +79,55 @@ class SignatureOptionsResult:
     def contact_info(self) -> str:
         """Signature contact metadata."""
         return self.metadata.get("contact_info", "")
+
+
+def pades_expectation_headline(expectation: PAdESExpectation) -> str:
+    """Short pre-signing expectation label; never presented as achieved."""
+    return _(
+        "Expected PAdES level: {level} (pre-signing expectation; verify after signing)"
+    ).format(level=expectation.level.value)
+
+
+def format_pades_expectation(
+    expectation: PAdESExpectation,
+    *,
+    include_reasons: bool = True,
+    max_caveats: int | None = None,
+) -> str:
+    """Format an expectation with reasons and caveats for display."""
+    lines = [pades_expectation_headline(expectation)]
+    if include_reasons and expectation.reasons:
+        lines.append(_("Reasons: {reasons}").format(reasons="; ".join(expectation.reasons)))
+    caveats = list(expectation.caveats)
+    if caveats:
+        if max_caveats is not None and len(caveats) > max_caveats:
+            shown = caveats[:max_caveats]
+            extra = len(caveats) - max_caveats
+            lines.append(
+                _("Caveats: {caveats} (+{count} more)").format(
+                    caveats="; ".join(shown),
+                    count=extra,
+                )
+            )
+        else:
+            lines.append(_("Caveats: {caveats}").format(caveats="; ".join(caveats)))
+    return "\n".join(lines)
+
+
+def predict_and_format_pades_expectation(
+    settings: object,
+    *,
+    cert_chain_complete: bool | None = None,
+    include_reasons: bool = True,
+    max_caveats: int | None = None,
+) -> tuple[PAdESExpectation, str]:
+    """Predict the expected PAdES level and format it for the UI."""
+    expectation = predict_pades_level(settings, cert_chain_complete=cert_chain_complete)
+    return expectation, format_pades_expectation(
+        expectation,
+        include_reasons=include_reasons,
+        max_caveats=max_caveats,
+    )
 
 
 def coerce_named_preference(position_id: str | None) -> PositionPreference:
@@ -133,9 +191,7 @@ def build_signature_appearance(
     visible text stamp without a template. An empty template with visibility
     omitted keeps the legacy invisible behavior.
     """
-    normalized_template = (
-        "" if template_id in ("", TEXT_STAMP_VALUE) else str(template_id)
-    )
+    normalized_template = "" if template_id in ("", TEXT_STAMP_VALUE) else str(template_id)
     if visible is None:
         visible = bool(template_id)
 

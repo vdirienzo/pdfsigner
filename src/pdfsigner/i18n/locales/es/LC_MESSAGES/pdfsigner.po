@@ -891,3 +891,111 @@ msgstr "Interruptor principal para firmas visibles. Si está desactivado, no se 
 
 msgid "The selected template controls the stamp layout, size and image. Enable the QR code option to overlay a QR code."
 msgstr "La plantilla seleccionada controla el diseño, tamaño e imagen del sello. Activa la opción de código QR para superponer uno."
+
+msgid "Signature timestamp (TSA) failed: {}"
+msgstr "Falló la marca de tiempo de firma (TSA): {}"
+
+msgid "Archive timestamp skipped: automatic archive timestamps (archive_ts_auto) are disabled."
+msgstr "Marca de tiempo de archivo omitida: las marcas de tiempo automáticas (archive_ts_auto) están desactivadas."
+
+msgid "Archive timestamp skipped: archive timestamp settings are disabled."
+msgstr "Marca de tiempo de archivo omitida: la configuración de marcas de tiempo de archivo está desactivada."
+
+msgid "Archive timestamp failed: {}"
+msgstr "Falló la marca de tiempo de archivo: {}"
+
+msgid "Archive timestamp skipped: no TSA URL configured"
+msgstr "Marca de tiempo de archivo omitida: no hay URL de TSA configurada"
+
+msgid "Archive timestamp failed (continuing): {}"
+msgstr "Falló la marca de tiempo de archivo (continuando): {}"
+
+msgid "No TSA URL configured: signature will not include a trusted timestamp (B-T)."
+msgstr "No hay URL de TSA configurada: la firma no incluirá una marca de tiempo confiable (B-T)."
+
+msgid "LTV skipped: encrypted PDF"
+msgstr "LTV omitido: PDF cifrado"
+
+msgid "LTV skipped: no certificate chain available"
+msgstr "LTV omitido: no hay cadena de certificados disponible"
+
+msgid "LTV warning: incomplete certificate chain (missing issuer or root certificates); embedding available certificates"
+msgstr "Advertencia LTV: cadena de certificados incompleta (faltan certificados emisor o raíz); se incorporan los certificados disponibles"
+
+msgid "LTV embedding failed (continuing): {}"
+msgstr "Falló la incorporación de LTV (continuando): {}"
+
+msgid "Archive timestamp skipped: encrypted PDF"
+msgstr "Marca de tiempo de archivo omitida: PDF cifrado"
+
+msgid "Baseline PAdES B-B signature."
+msgstr "Firma PAdES B-B básica."
+
+msgid "Signature timestamp (B-T) will be requested from the configured TSA."
+msgstr "Se solicitará la marca de tiempo de firma (B-T) a la TSA configurada."
+
+msgid "No TSA URL configured: B-T signature timestamp will not be requested."
+msgstr "No hay URL de TSA configurada: no se solicitará la marca de tiempo de firma (B-T)."
+
+msgid "Certificate chain is incomplete: B-LT is not expected because complete chain evidence cannot be embedded."
+msgstr "La cadena de certificados está incompleta: no se espera B-LT porque no se pueden incorporar pruebas completas de la cadena."
+
+msgid "LTV embedding is enabled: B-LT validation evidence will be embedded."
+msgstr "La incorporación LTV está activada: se incorporarán pruebas de validación B-LT."
+
+msgid "Certificate chain completeness is unknown before signing; B-LT requires a complete chain at signing time."
+msgstr "La integridad de la cadena de certificados es desconocida antes de firmar; B-LT requiere una cadena completa al firmar."
+
+msgid "LTV embedding is disabled: B-LT will not be attempted."
+msgstr "La incorporación LTV está desactivada: no se intentará B-LT."
+
+msgid "LTV embedding requires B-T (configured TSA): B-LT cannot be expected without a TSA."
+msgstr "La incorporación LTV requiere B-T (TSA configurada): no se puede esperar B-LT sin una TSA."
+
+msgid "Archive timestamp is enabled and automatic: B-LTA archive timestamp will be requested."
+msgstr "La marca de tiempo de archivo está activada y es automática: se solicitará la marca de tiempo de archivo B-LTA."
+
+msgid "Archive timestamps are disabled: B-LTA will not be added."
+msgstr "Las marcas de tiempo de archivo están desactivadas: no se añadirá B-LTA."
+
+msgid "Archive timestamp auto-embedding is disabled: B-LTA will not be added automatically."
+msgstr "La incorporación automática de marca de tiempo de archivo está desactivada: no se añadirá B-LTA automáticamente."
+
+msgid "No archive TSA URL configured: B-LTA archive timestamp will not be attempted."
+msgstr "No hay URL de TSA de archivo configurada: no se intentará la marca de tiempo de archivo B-LTA."
+
+msgid "Archive timestamp requires B-LT: B-LTA cannot be expected without B-LT evidence."
+msgstr "La marca de tiempo de archivo requiere B-LT: no se puede esperar B-LTA sin pruebas B-LT."
+
+msgid "ltv_fail_open is enabled: signing continues if LTV or archive timestamp embedding fails, so the verified level may be lower than expected."
+msgstr "ltv_fail_open está activado: la firma continúa si falla la incorporación de LTV o la marca de tiempo de archivo, por lo que el nivel verificado puede ser inferior al esperado."
+
+msgid "Pre-signing expectation only; verify the actual PAdES level after signing."
+msgstr "Solo expectativa previa a la firma; verifica el nivel PAdES real después de firmar."
+
+msgid "Expected PAdES level: {level} (pre-signing expectation; verify after signing)"
+msgstr "Nivel PAdES esperado: {level} (expectativa previa a la firma; verificar después de firmar)"
+
+msgid "Reasons: {reasons}"
+msgstr "Motivos: {reasons}"
+
+msgid "Caveats: {caveats}"
+msgstr "Advertencias: {caveats}"
+
+msgid "Expected PAdES level"
+msgstr "Nivel PAdES esperado"
+
+msgid "One URL per line"
+msgstr "Una URL por línea"
+
+msgid "Fallback archive TSA URLs"
+msgstr "URLs de TSA de archivo alternativas"
+
+msgid "Additional TSA URLs for archive timestamps, tried after the primary TSA"
+msgstr "URLs de TSA adicionales para marcas de tiempo de archivo, intentadas después de la TSA principal"
+
+msgid "Additional TSA URLs for archive timestamps, one per line; the primary TSA is tried first"
+msgstr "URLs de TSA adicionales para marcas de tiempo de archivo, una por línea; la TSA principal se intenta primero"
+
+msgid "Caveats: {caveats} (+{count} more)"
+msgstr "Advertencias: {caveats} (+{count} más)"

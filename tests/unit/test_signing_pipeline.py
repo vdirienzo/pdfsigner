@@ -8,10 +8,12 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+import requests
 from cryptography.hazmat.primitives.serialization import Encoding
 from pyhanko.pdf_utils.reader import PdfFileReader
 
 from pdfsigner.core.certificate.pkcs12_certificate import create_pkcs12_signer
+from pdfsigner.core.signer.archive_ts_manager import ArchiveTimestampManager
 from pdfsigner.core.signer.batch_manager import BatchManager
 from pdfsigner.core.signer.pdf_signer import PDFSigner
 from pdfsigner.core.signer.signing_pipeline import (
@@ -126,7 +128,8 @@ class TestRealSigningWithInjectedSigner:
         assert result.success is True, result.error
         assert result.output_path == output_path
         assert output_path.exists()
-        assert result.warnings == []
+        assert any("no tsa url" in warning.lower() for warning in result.warnings)
+        assert not any("ltv" in warning.lower() for warning in result.warnings)
         assert _signature_count(output_path) == 1
 
     def test_batch_manager_signs_two_pdfs_with_one_injected_signer(
@@ -255,7 +258,8 @@ class TestCertificateChainExtraction:
         )
 
         assert result.success is True, result.error
-        assert result.warnings == []
+        assert any("no tsa url" in warning.lower() for warning in result.warnings)
+        assert not any("ltv" in warning.lower() for warning in result.warnings)
         assert len(captured) == 1
         assert _certificate_ders(captured[0]) == _certificate_ders(
             [chain["leaf_cert"], chain["intermediate_cert"], chain["root_cert"]]
@@ -406,3 +410,190 @@ class TestIncompleteChainLtvPolicy:
         assert output_path.exists()
         assert captured == []
         assert any("no certificate chain" in warning.lower() for warning in result.warnings)
+
+
+class TestSigningWarningsAndArchiveOverrides:
+    def test_missing_tsa_url_adds_warning(
+        self, sample_pdf: Path, p12_signer, tmp_path: Path, monkeypatch
+    ):
+        _patch_settings(monkeypatch, tsa_url="")
+        output_path = tmp_path / "missing_tsa.pdf"
+
+        result = PDFSigner(signer=p12_signer).sign_pdf(
+            sample_pdf,
+            output_path=output_path,
+            embed_ltv=False,
+        )
+
+        assert result.success is True, result.error
+        assert any("no tsa url configured" in warning.lower() for warning in result.warnings)
+        assert not any("ltv" in warning.lower() for warning in result.warnings)
+
+    def test_configured_tsa_failure_fails_signing_without_downgrade(
+        self, sample_pdf: Path, p12_signer, tmp_path: Path, monkeypatch
+    ):
+        _patch_settings(
+            monkeypatch,
+            tsa_url="https://tsa.example.test/tsr",
+            ltv_enabled=False,
+        )
+        output_path = tmp_path / "tsa_failed.pdf"
+
+        def failing_post(*args, **kwargs):
+            raise requests.exceptions.ConnectionError("TSA offline")
+
+        monkeypatch.setattr("requests.post", failing_post)
+
+        result = PDFSigner(signer=p12_signer).sign_pdf(
+            sample_pdf,
+            output_path=output_path,
+            embed_ltv=False,
+        )
+
+        assert result.success is False
+        assert result.output_path is None
+        assert not output_path.exists()
+        assert "timestamp" in (result.error or "").lower()
+        assert any(
+            "signature timestamp (tsa) failed" in warning.lower() for warning in result.warnings
+        )
+
+    def test_archive_enabled_without_auto_warns_without_attempting(
+        self, sample_pdf: Path, p12_signer, tmp_path: Path, monkeypatch
+    ):
+        _patch_settings(
+            monkeypatch,
+            tsa_url="",
+            ltv_enabled=False,
+            archive_ts_enabled=True,
+            archive_ts_auto=False,
+        )
+        output_path = tmp_path / "archive_auto_disabled.pdf"
+
+        def forbidden_manager(*args, **kwargs):
+            raise AssertionError("archive manager must not be instantiated")
+
+        monkeypatch.setattr(
+            "pdfsigner.core.signer.pdf_signer.ArchiveTimestampManager",
+            forbidden_manager,
+        )
+
+        result = PDFSigner(signer=p12_signer).sign_pdf(
+            sample_pdf,
+            output_path=output_path,
+            embed_ltv=False,
+        )
+
+        assert result.success is True, result.error
+        assert any("archive_ts_auto" in warning for warning in result.warnings)
+        assert not any(
+            "archive timestamp skipped: encrypted" in warning for warning in result.warnings
+        )
+
+    @pytest.mark.parametrize("fail_open", [True, False])
+    def test_archive_failure_fail_open_warning_vs_fail_closed_error(
+        self, sample_pdf: Path, p12_signer, tmp_path: Path, monkeypatch, fail_open: bool
+    ):
+        _patch_settings(
+            monkeypatch,
+            tsa_url="",
+            ltv_enabled=False,
+            ltv_fail_open=fail_open,
+            archive_ts_enabled=True,
+            archive_ts_auto=True,
+            archive_ts_tsa_urls=["https://archive.example.test/tsr"],
+        )
+        output_path = tmp_path / f"archive_failure_{fail_open}.pdf"
+
+        def failing_add(self, pdf_path, *args, **kwargs):
+            raise RuntimeError("archive TSA unavailable")
+
+        def forbidden_post(*args, **kwargs):
+            raise AssertionError("archive manager failure must be simulated offline")
+
+        monkeypatch.setattr(ArchiveTimestampManager, "add_archive_timestamp", failing_add)
+        monkeypatch.setattr("requests.post", forbidden_post)
+
+        result = PDFSigner(signer=p12_signer).sign_pdf(
+            sample_pdf,
+            output_path=output_path,
+            embed_ltv=False,
+        )
+
+        if fail_open:
+            assert result.success is True, result.error
+            assert output_path.exists()
+            assert any(
+                "archive timestamp failed (continuing)" in warning.lower()
+                for warning in result.warnings
+            )
+        else:
+            assert result.success is False
+            assert result.output_path is None
+            assert not output_path.exists()
+            assert any("archive timestamp failed" in warning.lower() for warning in result.warnings)
+            assert "archive tsa unavailable" in (result.error or "").lower()
+
+    def test_archive_uses_handler_timestampers_with_explicit_override_urls(
+        self, sample_pdf: Path, p12_signer, tmp_path: Path, monkeypatch
+    ):
+        _patch_settings(
+            monkeypatch,
+            tsa_url="",
+            ltv_enabled=False,
+            ltv_fail_open=True,
+            archive_ts_enabled=False,
+            archive_ts_auto=False,
+        )
+        handler = MagicMock()
+        handler.tsa_config.url = ""
+        handler.get_archive_timestampers.return_value = []
+        output_path = tmp_path / "archive_override.pdf"
+
+        result = PDFSigner(signer=p12_signer, lta_handler=handler).sign_pdf(
+            sample_pdf,
+            output_path=output_path,
+            embed_ltv=False,
+            add_archive_ts=True,
+            archive_ts_tsa_urls=["https://override.example.test/tsr"],
+        )
+
+        assert result.success is True, result.error
+        handler.get_archive_timestampers.assert_called_once_with(
+            ["https://override.example.test/tsr"]
+        )
+        assert any(
+            "archive timestamp skipped: no tsa url configured" in warning.lower()
+            for warning in result.warnings
+        )
+
+    def test_add_archive_ts_false_suppresses_configured_auto_archive(
+        self, sample_pdf: Path, p12_signer, tmp_path: Path, monkeypatch
+    ):
+        _patch_settings(
+            monkeypatch,
+            tsa_url="",
+            ltv_enabled=False,
+            archive_ts_enabled=True,
+            archive_ts_auto=True,
+            archive_ts_tsa_urls=["https://archive.example.test/tsr"],
+        )
+        output_path = tmp_path / "archive_disabled_override.pdf"
+
+        def forbidden_manager(*args, **kwargs):
+            raise AssertionError("archive timestamp must be suppressed")
+
+        monkeypatch.setattr(
+            "pdfsigner.core.signer.pdf_signer.ArchiveTimestampManager",
+            forbidden_manager,
+        )
+
+        result = PDFSigner(signer=p12_signer).sign_pdf(
+            sample_pdf,
+            output_path=output_path,
+            embed_ltv=False,
+            add_archive_ts=False,
+        )
+
+        assert result.success is True, result.error
+        assert not any("archive timestamp" in warning.lower() for warning in result.warnings)

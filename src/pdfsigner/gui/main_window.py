@@ -69,7 +69,12 @@ from pdfsigner.gui.models import (
 )
 from pdfsigner.gui.recent_files import get_recent_files_store
 from pdfsigner.gui.services import find_output_conflicts
-from pdfsigner.gui.signature_options import SignatureOptionsResult
+from pdfsigner.gui.signature_options import (
+    SignatureOptionsResult,
+    format_pades_expectation,
+    pades_expectation_headline,
+    predict_and_format_pades_expectation,
+)
 from pdfsigner.gui.widgets.cert_selector import CertificateSelectorWidget
 from pdfsigner.gui.widgets.file_list import FileListWidget
 from pdfsigner.gui.widgets.job_panel import JobPanel
@@ -635,19 +640,29 @@ class MainWindow(QMainWindow):
             return
         count = self.file_list.get_file_count()
         dry_run = bool(self.settings.dry_run)
+        certificate = self.cert_selector.selected_certificate()
         if count == 0:
             text = _("Add PDF files to get started.")
         elif dry_run:
             text = _("Simulation mode · {} file(s) ready.").format(count)
+        elif certificate is None:
+            text = _("{} file(s) ready · load a certificate to sign.").format(count)
         else:
-            certificate = self.cert_selector.selected_certificate()
-            if certificate is None:
-                text = _("{} file(s) ready · load a certificate to sign.").format(count)
-            else:
-                text = _("Ready to sign {} file(s) with {}.").format(
-                    count, certificate.display_name
-                )
-        self.job_panel.show_idle(text)
+            text = _("Ready to sign {} file(s) with {}.").format(count, certificate.display_name)
+        detail_text = ""
+        if count > 0:
+            chain_complete = getattr(certificate, "cert_chain_complete", None)
+            if not isinstance(chain_complete, bool):
+                chain_complete = None
+            expectation, _expectation_text = predict_and_format_pades_expectation(
+                self.settings,
+                cert_chain_complete=chain_complete,
+                include_reasons=False,
+                max_caveats=1,
+            )
+            detail_text = format_pades_expectation(expectation, include_reasons=True)
+            text = f"{text}\n{pades_expectation_headline(expectation)}"
+        self.job_panel.show_idle(text, tooltip=detail_text or None)
 
     def _update_action_states(self) -> None:
         count = self.file_list.get_file_count()
@@ -1159,6 +1174,7 @@ class MainWindow(QMainWindow):
             default_appearance=appearance_from_settings(self.settings),
             settings=self.settings,
             pdf_passwords=dict(self._pdf_passwords),
+            certificate=self.cert_selector.selected_certificate(),
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             self._clear_pending_sign()

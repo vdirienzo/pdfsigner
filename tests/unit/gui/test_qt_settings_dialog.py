@@ -65,6 +65,9 @@ REQUIRED_UPDATE_KEYS = {
     "ltv_ocsp_timeout",
     "ltv_crl_timeout",
     "ltv_prefer_ocsp",
+    "archive_ts_enabled",
+    "archive_ts_auto",
+    "archive_ts_tsa_urls",
     "audit_enabled",
     "audit_retention_days",
     "fips_mode_enabled",
@@ -942,7 +945,11 @@ class TestSettingsSearchAndCards:
             assert not dialog.nss_path_edit.isVisible()
             assert not dialog.theme_combo.isVisible()
             assert dialog.nav_list.item(0).isHidden() is False
-            assert all(dialog.nav_list.item(i).isHidden() for i in range(1, 5))
+            # Fallback archive TSA URLs are also part of the TSA settings.
+            assert dialog.nav_list.item(2).isHidden() is False
+            assert dialog.nav_list.item(1).isHidden() is True
+            assert dialog.nav_list.item(3).isHidden() is True
+            assert dialog.nav_list.item(4).isHidden() is True
             nss_group = dialog.findChild(QGroupBox, "nssGroup")
             appearance_group = dialog.findChild(QGroupBox, "appearanceGroup")
             tsa_group = dialog.findChild(QGroupBox, "tsaGroup")
@@ -1781,9 +1788,7 @@ class TestSettingsSignatureVisibilitySync:
         finally:
             dialog.deleteLater()
 
-    def test_selecting_text_stamp_enables_visible_text_stamp(
-        self, qapp, monkeypatch, tmp_path
-    ):
+    def test_selecting_text_stamp_enables_visible_text_stamp(self, qapp, monkeypatch, tmp_path):
         settings = _isolated_settings(default_visible=True, signature_template="corporate")
         dialog = _make_dialog(monkeypatch, tmp_path, settings=settings)
         try:
@@ -1814,9 +1819,7 @@ class TestSettingsSignatureVisibilitySync:
         finally:
             dialog.deleteLater()
 
-    def test_reset_signature_page_keeps_default_visible_false(
-        self, qapp, monkeypatch, tmp_path
-    ):
+    def test_reset_signature_page_keeps_default_visible_false(self, qapp, monkeypatch, tmp_path):
         settings = _isolated_settings(default_visible=True, signature_template="corporate")
         dialog = _make_dialog(monkeypatch, tmp_path, settings=settings)
         try:
@@ -1849,9 +1852,7 @@ class TestSettingsSignatureVisibilitySync:
         finally:
             dialog.deleteLater()
 
-    def test_switching_back_to_text_stamp_reenables_raw_controls(
-        self, qapp, monkeypatch, tmp_path
-    ):
+    def test_switching_back_to_text_stamp_reenables_raw_controls(self, qapp, monkeypatch, tmp_path):
         settings = _isolated_settings(default_visible=True, signature_template="corporate")
         dialog = _make_dialog(monkeypatch, tmp_path, settings=settings)
         try:
@@ -1868,5 +1869,81 @@ class TestSettingsSignatureVisibilitySync:
             assert dialog.qr_position_combo.isEnabled() is True
             dialog.qr_enabled_check.setChecked(False)
             assert dialog.qr_position_combo.isEnabled() is False
+        finally:
+            dialog.deleteLater()
+
+
+class TestArchiveTsaUrlSettings:
+    def test_archive_fallback_urls_display_parse_and_dependency(self, qapp, monkeypatch, tmp_path):
+        settings = _isolated_settings(
+            archive_ts_enabled=True,
+            archive_ts_auto=True,
+            archive_ts_tsa_urls=[
+                "https://archive1.example.test/tsr",
+                "https://archive2.example.test/tsr",
+            ],
+        )
+        dialog = _make_dialog(monkeypatch, tmp_path, settings=settings)
+        try:
+            edit = dialog.archive_ts_tsa_urls_edit
+            assert edit.text().splitlines() == [
+                "https://archive1.example.test/tsr",
+                "https://archive2.example.test/tsr",
+            ]
+            assert edit.isEnabled() is True
+
+            dialog.archive_ts_enabled_check.setChecked(False)
+            assert edit.isEnabled() is False
+            dialog.archive_ts_enabled_check.setChecked(True)
+            assert edit.isEnabled() is True
+
+            edit.setText(
+                "https://archive3.example.test/tsr\n"
+                "https://archive4.example.test/tsr, https://archive3.example.test/tsr"
+            )
+            assert dialog.collect_updates()["archive_ts_tsa_urls"] == [
+                "https://archive3.example.test/tsr",
+                "https://archive4.example.test/tsr",
+            ]
+
+            settings_blank = _isolated_settings(archive_ts_enabled=False)
+            dialog2 = _make_dialog(monkeypatch, tmp_path, settings=settings_blank)
+            try:
+                assert dialog2.archive_ts_tsa_urls_edit.text() == ""
+                assert dialog2.archive_ts_tsa_urls_edit.isEnabled() is False
+                assert dialog2.collect_updates()["archive_ts_tsa_urls"] == []
+            finally:
+                dialog2.deleteLater()
+        finally:
+            dialog.deleteLater()
+
+    def test_archive_fallback_urls_persist_to_toml(self, qapp, monkeypatch, tmp_path):
+        config_path = tmp_path / "config.toml"
+        dialog = SettingsDialog(config_path=config_path)
+        try:
+            dialog.archive_ts_enabled_check.setChecked(True)
+            dialog.archive_ts_auto_check.setChecked(True)
+            dialog.archive_ts_tsa_urls_edit.setText(
+                "https://archive1.example.test/tsr\nhttps://archive2.example.test/tsr"
+            )
+            monkeypatch.setattr(
+                sd,
+                "reload_settings",
+                lambda: _isolated_settings(
+                    archive_ts_enabled=True,
+                    archive_ts_auto=True,
+                    archive_ts_tsa_urls=[
+                        "https://archive1.example.test/tsr",
+                        "https://archive2.example.test/tsr",
+                    ],
+                ),
+            )
+            monkeypatch.setattr(sd, "apply_theme", lambda app, theme: None)
+            assert dialog.save() is True
+            parsed = tomllib.loads(config_path.read_text(encoding="utf-8"))
+            assert parsed["archive_ts_tsa_urls"] == [
+                "https://archive1.example.test/tsr",
+                "https://archive2.example.test/tsr",
+            ]
         finally:
             dialog.deleteLater()

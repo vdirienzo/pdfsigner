@@ -250,6 +250,16 @@ def _tsa_preset_index(url: str) -> int:
     return len(options) - 1
 
 
+def parse_archive_tsa_urls(text: str) -> list[str]:
+    """Parse multiline/comma-separated fallback archive TSA URLs."""
+    urls: list[str] = []
+    for chunk in str(text or "").replace(",", "\n").splitlines():
+        url = chunk.strip()
+        if url and url not in urls:
+            urls.append(url)
+    return urls
+
+
 def _default_settings_values() -> dict[str, Any]:
     """Return pure field defaults without reading any config file or environment."""
     return {
@@ -1263,6 +1273,26 @@ class SettingsDialog(QDialog):
         self.archive_ts_auto_check.setObjectName("archiveTsAutoCheck")
         self.archive_ts_auto_check.setChecked(settings.archive_ts_auto)
         self._add_check(archive_form, self.archive_ts_auto_check)
+        self.archive_ts_tsa_urls_edit = QLineEdit(self)
+        self.archive_ts_tsa_urls_edit.setObjectName("archiveTsTsaUrlsEdit")
+        self.archive_ts_tsa_urls_edit.setPlaceholderText(_("One URL per line"))
+        self.archive_ts_tsa_urls_edit.setAccessibleName(_("Fallback archive TSA URLs"))
+        self.archive_ts_tsa_urls_edit.setAccessibleDescription(
+            _("Additional TSA URLs for archive timestamps, tried after the primary TSA")
+        )
+        configured_urls = getattr(settings, "archive_ts_tsa_urls", None) or []
+        self.archive_ts_tsa_urls_edit.setText(
+            "\n".join(str(url) for url in configured_urls if str(url).strip())
+        )
+        self._add_row(
+            archive_form,
+            _("Fallback archive TSA URLs"),
+            self.archive_ts_tsa_urls_edit,
+            _(
+                "Additional TSA URLs for archive timestamps, one per line; "
+                "the primary TSA is tried first"
+            ),
+        )
         layout.addWidget(archive_group)
 
         audit_group, audit_form = self._form_group(_("Audit Trail"), "auditGroup")
@@ -1797,14 +1827,12 @@ class SettingsDialog(QDialog):
         self._update_dirty_state()
 
     def _update_signature_helper(self) -> None:
-        if not hasattr(self, "template_hint") or not hasattr(
-            self, "default_visible_check"
-        ):
+        if not hasattr(self, "template_hint") or not hasattr(self, "default_visible_check"):
             return
         if not self.default_visible_check.isChecked():
             text = _(
-                "Signatures are invisible by default. Enable \"Visible signature by "
-                "default\" to use this stamp."
+                'Signatures are invisible by default. Enable "Visible signature by '
+                'default" to use this stamp.'
             )
         elif self._current_template_name():
             if self._current_template_has_qr():
@@ -2203,6 +2231,7 @@ class SettingsDialog(QDialog):
             "ltv_prefer_ocsp": self.ltv_prefer_ocsp_check,
             "archive_ts_enabled": self.archive_ts_enabled_check,
             "archive_ts_auto": self.archive_ts_auto_check,
+            "archive_ts_tsa_urls": self.archive_ts_tsa_urls_edit,
             "audit_enabled": self.audit_enabled_check,
             "audit_retention_days": self.audit_retention_spin,
             "fips_mode_enabled": self.fips_mode_check,
@@ -2280,6 +2309,7 @@ class SettingsDialog(QDialog):
                 "ltv_prefer_ocsp",
                 "archive_ts_enabled",
                 "archive_ts_auto",
+                "archive_ts_tsa_urls",
                 "audit_enabled",
                 "audit_retention_days",
                 "fips_mode_enabled",
@@ -2360,9 +2390,9 @@ class SettingsDialog(QDialog):
         ):
             self._set_control_enabled(control, ltv_on)
 
-        self._set_control_enabled(
-            self.archive_ts_auto_check, self.archive_ts_enabled_check.isChecked()
-        )
+        archive_on = self.archive_ts_enabled_check.isChecked()
+        self._set_control_enabled(self.archive_ts_auto_check, archive_on)
+        self._set_control_enabled(self.archive_ts_tsa_urls_edit, archive_on)
         self._set_control_enabled(self.audit_retention_spin, self.audit_enabled_check.isChecked())
         self._set_control_enabled(self.fips_strict_check, self.fips_mode_check.isChecked())
         self._update_signature_dependencies()
@@ -2459,6 +2489,8 @@ class SettingsDialog(QDialog):
             return str(value)
         if hasattr(value, "get_secret_value"):
             return str(value.get_secret_value())
+        if isinstance(value, (list, tuple)):
+            return "\n".join(str(item) for item in value)
         return str(value)
 
     def _apply_default_value(self, key: str, value: Any) -> None:
@@ -2612,6 +2644,7 @@ class SettingsDialog(QDialog):
             "ltv_prefer_ocsp": self.ltv_prefer_ocsp_check.isChecked(),
             "archive_ts_enabled": self.archive_ts_enabled_check.isChecked(),
             "archive_ts_auto": self.archive_ts_auto_check.isChecked(),
+            "archive_ts_tsa_urls": parse_archive_tsa_urls(self.archive_ts_tsa_urls_edit.text()),
             "audit_enabled": self.audit_enabled_check.isChecked(),
             "audit_retention_days": int(self.audit_retention_spin.value()),
             "fips_mode_enabled": self.fips_mode_check.isChecked(),
