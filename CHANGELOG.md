@@ -12,6 +12,57 @@ _No unreleased changes yet._
 
 ---
 
+## [1.2.1] - 2027-01-02
+
+Desktop polish and batch-placement release: compact responsive Signature
+options dialog, visible application version in the main window and Help, and
+independent per-file stamp placement and template overrides for batch signing.
+
+### Added
+
+- **Per-file batch customization**: in the Signing plan table, select a file
+  and tick **Customize this file** to give only that file its own stamp
+  template, page and position — including **Custom (select in preview)…** —
+  while other files keep the shared placement. The form shows a scope badge
+  (`Applies to: all files` / `Applies only to: <file>`), the plan table shows
+  custom coordinates such as `Page 12 · Custom position (78%, 16%)`, the
+  live preview follows the selected row, and unticking returns the file to
+  shared settings. Metadata stays shared across the batch.
+- **Per-entry template execution**: `BatchManager.sign_plan` and the dry-run
+  mock now use the entry appearance template when a file has its own
+  override instead of forcing the batch-wide template override.
+- **Visible application version**: main header badge (`v1.2.1`), Help dialog
+  version line and existing About dialog all read `pdfsigner.__version__`;
+  translations updated for all five locales.
+- **Responsive Signature options dialog**: initial size is clamped to the
+  available screen geometry with 24 px margins and centered; content lives in
+  a scroll area with fixed header/footer, compact inputs and dynamic plan
+  table height. README, Help, screenshots and golden/regression tests were
+  updated.
+
+### Changed
+
+- Signature options dialog and batch plan layout compacted: smaller margins
+  and spacing, 3:2 form/preview columns, scoped QSS for compact inputs and
+  table combos, dynamic table height capped for long batches, and outputs/
+  conflicts summary with custom-position readout.
+- Batch plan permission/confirmation behavior preserved while editing a
+  customized row loads its own controls and shared defaults are restored when
+  selecting non-customized rows.
+
+### Fixed
+
+- Fixed batch signing applying the same relative stamp position to every
+  document; per-file custom positions and templates are now stored in
+  `SigningPlanOverride.appearance` and resolved independently per PDF page
+  size and orientation.
+- Fixed overlapping combos/text and clipping in the batch plan table and the
+  dialog exceeding 1024×768 screens.
+- Preserved existing PKCS#12, Trust Issuer, QR, encrypted-PDF and
+  auto-verification workflows with regression coverage.
+
+---
+
 ## [1.2.0] - 2027-01-02
 
 PySide6/Qt 6 signing desk release with verifiable QR and verification

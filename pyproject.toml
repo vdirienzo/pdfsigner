@@ -1,6 +1,6 @@
 [project]
 name = "pdfsigner"
-version = "1.2.0"
+version = "1.2.1"
 description = "Digital PDF signing application with PKCS#11/NSS tokens and PKCS#12 certificates"
 readme = "README.md"
 requires-python = ">=3.12"

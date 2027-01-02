@@ -32,6 +32,8 @@ Packaging scripts and GitHub Actions workflows build **Debian Linux**,
 The desktop app bundles a design system (IBM Plex fonts, custom SVG icons,
 light/dark themes) and a two-pane "signing desk" workspace: documents on the
 left, certificate, inline progress/results and primary actions on the right.
+The running version is shown as a badge in the main header and in the Help
+and About dialogs.
 
 ## Screenshots
 
@@ -210,6 +212,12 @@ themes). See [`docs/UI_UX_REDESIGN.md`](docs/UI_UX_REDESIGN.md) for the design
 tokens and [`docs/MIGRATION_PYSIDE6.md`](docs/MIGRATION_PYSIDE6.md) for
 architecture, threading and packaging notes.
 
+The **Signature options** dialog adapts its initial size to the available
+screen area with visible margins, stays compact for common 1024×768 displays
+and scrolls long batch plans internally while keeping the header and action
+buttons visible. The current application version is displayed in the main
+window header, Help and About dialogs.
+
 ### Signing a document
 
 1. Add PDFs with **Add PDFs…**, `Ctrl+O`, or drag and drop them onto the window.
@@ -225,7 +233,15 @@ architecture, threading and packaging notes.
    copies on the other pages. For multiple files, the dialog shows a
    reviewable **Signing plan** table (file, target, placement, status) with
    predicted outputs and conflicts; resolve ambiguous targets inline, skip
-   files, pin per-file choices, then click **Continue**.
+   files, keep the shared placement for the whole batch, or select a file and
+   tick **Customize this file** to give only that file its own stamp template,
+   page and position — including **Custom (select in preview)…** — without
+   changing the other files. The scope badge shows `Applies to: all files` or
+   `Applies only to: <file>`, the live preview follows the selected row, and
+   the plan table marks customized files with their custom coordinates.
+   Untick **Customize this file** to return that file to the shared placement,
+   then click **Continue**. Metadata (reason/location/contact) stays shared
+   across the batch.
 4. Enter the PIN or certificate password. If the destination `_signed.pdf`
    already exists, choose **Save copy** (for example `file_signed (2).pdf`),
    **Replace** or **Cancel**. Progress, cancellation, non-fatal warnings and
@@ -262,6 +278,7 @@ Tagged `v*` releases trigger the GitHub Actions build workflows for Debian
 (`.deb`), Flatpak, Snap, Apple Silicon macOS and Windows x64; the resulting
 packages are available from the corresponding workflow run or the
 [Releases page](https://github.com/vdirienzo/pdfsigner/releases/latest).
+Each release publishes `SHA256SUMS.txt` alongside the downloadable packages.
 Windows bundles are unsigned and macOS builds are ad-hoc signed and not
 notarized; see the platform notes below for details and local build steps.
 
@@ -312,9 +329,9 @@ the GNOME 50 runtime:
 # Requirements: flatpak, flatpak-builder and network access for pip during build
 ./scripts/flatpak/build-flatpak.sh
 # or: ./scripts/build-packages.sh --flatpak
-# -> dist/flatpak/PDFSigner-1.2.0.flatpak
+# -> dist/flatpak/PDFSigner-1.2.1.flatpak
 
-flatpak install --user dist/flatpak/PDFSigner-1.2.0.flatpak
+flatpak install --user dist/flatpak/PDFSigner-1.2.1.flatpak
 flatpak run com.pdfsigner.app
 
 # Test the installed app without a hardware token
@@ -343,9 +360,9 @@ extension) with `snapcraft`, or through the **Build Snap** workflow
 # Requirements: snapcraft, plus LXD or Multipass for building
 ./scripts/snap/build-snap.sh
 # or: ./scripts/build-packages.sh --snap
-# -> dist/snap/pdfsigner_1.2.0_amd64.snap
+# -> dist/snap/pdfsigner_1.2.1_amd64.snap
 
-sudo snap install --dangerous dist/snap/pdfsigner_1.2.0_amd64.snap
+sudo snap install --dangerous dist/snap/pdfsigner_1.2.1_amd64.snap
 sudo snap connect pdfsigner:raw-usb
 sudo snap connect pdfsigner:hardware-observe
 

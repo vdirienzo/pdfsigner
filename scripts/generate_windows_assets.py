@@ -105,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         help="Directory to write PDFSigner.ico and version resource files",
     )
-    parser.add_argument("--version", required=True, help="Application version (e.g. 1.2.0)")
+    parser.add_argument("--version", required=True, help="Application version (e.g. 1.2.1)")
     args = parser.parse_args(argv)
 
     output_dir: Path = args.output_dir

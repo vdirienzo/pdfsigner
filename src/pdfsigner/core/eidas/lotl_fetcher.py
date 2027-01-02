@@ -99,7 +99,7 @@ class LOTLFetcher:
                 EU_LOTL_URL,
                 timeout=self.timeout,
                 allow_redirects=True,
-                headers={"User-Agent": "PDFSigner/1.2.0"},
+                headers={"User-Agent": "PDFSigner/1.2.1"},
             )
             response.raise_for_status()
 

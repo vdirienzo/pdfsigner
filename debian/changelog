@@ -1,3 +1,12 @@
+pdfsigner (1.2.1-1) unstable; urgency=medium
+
+  * Release 1.2.1: compact responsive Signature options dialog, visible
+    application version in the main window and Help, and per-file template,
+    page and custom stamp placement in batch signing plan (Customize this
+    file) with per-entry template execution in BatchManager.
+
+ -- Homero Thompson del Lago del Terror <noreply@example.com>  Sat, 02 Jan 2027 12:00:00 +0000
+
 pdfsigner (1.2.0-1) unstable; urgency=medium
 
   * Release 1.2.0: PySide6 signing desk, PAdES B-LT/B-LTA reporting and

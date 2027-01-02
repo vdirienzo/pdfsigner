@@ -61,6 +61,13 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="1.2.1" date="2027-01-02">
+      <description>
+        <p>Release 1.2.1: compact responsive Signature options dialog, visible
+        application version in the main window and Help, and independent
+        per-file stamp template, page and custom placement in batch signing.</p>
+      </description>
+    </release>
     <release version="1.2.0" date="2027-01-02">
       <description>
         <p>Release 1.2.0: PySide6/Qt 6 signing desk, PAdES B-LT/B-LTA reporting
