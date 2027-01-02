@@ -1979,3 +1979,112 @@ class TestMainWindowTrustValidationStatuses:
         assert window.job_panel.status == "done"
         assert window.job_panel.property("status") == "success"
         assert "valid signature" in window.job_panel.message_label.text().lower()
+
+
+class TestMainWindowSignatureFieldOptions:
+    def test_sign_propagates_selected_field_and_replace_appearance(
+        self, make_window, gui_env, tmp_path, monkeypatch
+    ):
+        _settings, _store, qapp = gui_env
+        window = make_window()
+        pdf = _make_pdf(tmp_path / "field.pdf")
+        window.add_files([str(pdf)])
+        captured: dict[str, object] = {}
+
+        def fake_sign(request, *, progress_callback=None, cancel_event=None):
+            import copy
+
+            from pdfsigner.gui.models import SignFileResult, SignOutcome
+
+            snapshot = copy.copy(request)
+            snapshot.pdf_passwords = dict(request.pdf_passwords)
+            captured["request"] = snapshot
+            return SignOutcome(
+                total=1,
+                successful=1,
+                failed=0,
+                results=[
+                    SignFileResult(
+                        success=True,
+                        input_path=pdf,
+                        output_path=tmp_path / "field_signed.pdf",
+                    )
+                ],
+                dry_run=True,
+            )
+
+        monkeypatch.setattr("pdfsigner.gui.workers.sign_files", fake_sign)
+        monkeypatch.setattr("pdfsigner.gui.main_window.ask_pin", lambda *a, **k: "1234")
+        options = SignatureOptionsResult(
+            appearance=SignatureAppearance(
+                visible=True,
+                page="last",
+                replace_field_appearance=True,
+            ),
+            template="default",
+            metadata={"reason": "Approval", "location": "", "contact_info": ""},
+            field_name="Sig1",
+        )
+
+        class FakeOptionsDialog:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def exec(self):
+                return QDialog.DialogCode.Accepted
+
+            def get_result(self):
+                return options
+
+        monkeypatch.setattr("pdfsigner.gui.main_window.SignatureOptionsDialog", FakeOptionsDialog)
+        window.sign_files()
+        assert _wait_until(
+            qapp,
+            lambda: "request" in captured
+            and not window._signing_active
+            and not window._preflight_active
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=8.0,
+        )
+        request = captured["request"]
+        assert request.field_name == "Sig1"
+        assert request.replace_field_appearance is True
+        assert request.appearance.replace_field_appearance is True
+        assert request.template == "default"
+
+    def test_options_dialog_receives_cached_pdf_passwords(
+        self, make_window, gui_env, tmp_path, monkeypatch
+    ):
+        _settings, _store, qapp = gui_env
+        window = make_window()
+        pdf = _make_encrypted_pdf(tmp_path / "locked.pdf")
+        window.add_files([str(pdf)])
+        dialog_kwargs: dict[str, object] = {}
+
+        monkeypatch.setattr(
+            PasswordDialog,
+            "ask_password",
+            staticmethod(lambda parent, **kwargs: "pdf-secret"),
+        )
+
+        class FakeOptionsDialog:
+            def __init__(self, *args, **kwargs):
+                dialog_kwargs.update(kwargs)
+
+            def exec(self):
+                return QDialog.DialogCode.Rejected
+
+            def get_result(self):
+                return None
+
+        monkeypatch.setattr("pdfsigner.gui.main_window.SignatureOptionsDialog", FakeOptionsDialog)
+        window.sign_files()
+        assert _wait_until(
+            qapp,
+            lambda: dialog_kwargs
+            and not window._preflight_active
+            and not any(t.isRunning() for t in list(window._threads)),
+            timeout=8.0,
+        )
+        assert dialog_kwargs["pdf_passwords"] == {pdf.resolve(): "pdf-secret"}
+        assert window._pdf_passwords == {}

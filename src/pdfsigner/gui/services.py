@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from pdfsigner.core.mock import MockBatchManager, MockNSSHandler
 from pdfsigner.core.pdf_security import probe_pdf_access
 from pdfsigner.core.signer.batch_manager import BatchManager
 from pdfsigner.core.signer.output_paths import resolve_output_path
+from pdfsigner.core.signer.pdf_signer import SignatureAppearance
 from pdfsigner.core.token.cert_selector import CertificateSelector
 from pdfsigner.core.token.nss_handler import NSSHandler
 from pdfsigner.core.validator.pdf_validator import PDFValidator, ValidationResult
@@ -345,6 +347,22 @@ def inspect_pdfs(
     return inspections
 
 
+def _effective_appearance(request: SignRequest) -> SignatureAppearance | None:
+    """Return the request appearance with the replace-field flag applied."""
+    appearance = request.appearance
+    replace_flag = bool(
+        request.replace_field_appearance or getattr(appearance, "replace_field_appearance", False)
+    )
+    if appearance is None:
+        return SignatureAppearance(replace_field_appearance=True) if replace_flag else None
+    if bool(getattr(appearance, "replace_field_appearance", False)) == replace_flag:
+        return appearance
+    try:
+        return replace(appearance, replace_field_appearance=replace_flag)
+    except (TypeError, ValueError):
+        return appearance
+
+
 def _sign_batch_kwargs(
     request: SignRequest,
     files: list[Path],
@@ -353,13 +371,14 @@ def _sign_batch_kwargs(
     """Shared BatchManager.sign_batch keyword arguments for both sources."""
     return {
         "pdf_files": files,
-        "appearance": request.appearance,
+        "appearance": _effective_appearance(request),
         "cert_id": request.cert_id,
         "progress_callback": progress_callback,
         "template_override": request.template,
         "reason": request.reason,
         "location": request.location,
         "contact_info": request.contact_info,
+        "field_name": request.field_name,
         "passwords": normalize_pdf_passwords(request.pdf_passwords),
         "overwrite": request.overwrite,
     }
@@ -411,13 +430,14 @@ def sign_files(
                 result = mock_manager.sign_batch(
                     files=files,
                     pin=request.pin,
-                    appearance=request.appearance,
+                    appearance=_effective_appearance(request),
                     cert_id=request.cert_id,
                     progress_callback=_on_progress,
                     template_override=request.template,
                     reason=request.reason,
                     location=request.location,
                     contact_info=request.contact_info,
+                    field_name=request.field_name,
                     passwords=normalize_pdf_passwords(request.pdf_passwords),
                     overwrite=request.overwrite,
                 )

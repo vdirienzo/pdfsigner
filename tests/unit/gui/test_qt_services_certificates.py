@@ -13,7 +13,7 @@ from PySide6.QtTest import QSignalSpy
 
 from pdfsigner.core.certificate.pkcs12_certificate import Pkcs12CertificateInfo
 from pdfsigner.core.signer.batch_manager import BatchResult
-from pdfsigner.core.signer.pdf_signer import SigningResult
+from pdfsigner.core.signer.pdf_signer import SignatureAppearance, SigningResult
 from pdfsigner.core.token.nss_handler import CertificateInfo
 from pdfsigner.exceptions import (
     CertificateExpiredError,
@@ -729,3 +729,112 @@ class TestStartWorkerPasswordRejectedCleanup:
         QCoreApplication.processEvents()
         assert rejected
         assert registry == set()
+
+
+class TestSignFilesSignatureFieldPropagation:
+    def test_pkcs12_batch_receives_field_and_replace_flag(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        pdf = _make_pdf(tmp_path / "field.pdf")
+        captured: dict[str, object] = {}
+
+        class FakeBatchManager:
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                pass
+
+            def sign_batch(self, **kwargs: object) -> BatchResult:
+                captured.update(kwargs)
+                return BatchResult(
+                    total=1,
+                    successful=1,
+                    failed=0,
+                    results=[
+                        SigningResult(
+                            success=True,
+                            input_path=pdf,
+                            output_path=pdf.with_name("field_signed.pdf"),
+                        )
+                    ],
+                )
+
+        monkeypatch.setattr(services, "create_pkcs12_signer", lambda *a, **k: object())
+
+        def exploding_handler(*args: object, **kwargs: object) -> object:
+            raise AssertionError("NSSHandler must not be used for PKCS#12")
+
+        monkeypatch.setattr(services, "NSSHandler", exploding_handler)
+        monkeypatch.setattr(services, "BatchManager", FakeBatchManager)
+        monkeypatch.setattr(
+            services,
+            "get_settings",
+            lambda: _fake_settings(tmp_path / "default.nss"),
+        )
+        appearance = SignatureAppearance(visible=True, page="last")
+        request = SignRequest(
+            files=[pdf],
+            dry_run=False,
+            certificate_source="pkcs12",
+            p12_path=tmp_path / "signer.p12",
+            p12_password="p12-secret",  # noqa: S106
+            appearance=appearance,
+            field_name="Sig1",
+            replace_field_appearance=True,
+            overwrite=True,
+            pdf_passwords={pdf: "pdf-secret"},
+        )
+        outcome = services.sign_files(request)
+        assert outcome.all_successful is True
+        assert captured["field_name"] == "Sig1"
+        assert isinstance(captured["appearance"], SignatureAppearance)
+        assert captured["appearance"].replace_field_appearance is True
+        assert appearance.replace_field_appearance is False
+        assert captured["overwrite"] is True
+        assert captured["passwords"] == {normalize_pdf_path(pdf): "pdf-secret"}
+
+    def test_dry_run_mock_receives_field_and_replace_flag(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        pdf = _make_pdf(tmp_path / "dry.pdf")
+        captured: dict[str, object] = {}
+
+        class FakeMockManager:
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                pass
+
+            def sign_batch(self, **kwargs: object) -> BatchResult:
+                captured.update(kwargs)
+                return BatchResult(
+                    total=1,
+                    successful=1,
+                    failed=0,
+                    results=[
+                        SigningResult(
+                            success=True,
+                            input_path=pdf,
+                            output_path=pdf.with_name("dry_signed.pdf"),
+                        )
+                    ],
+                )
+
+        monkeypatch.setattr(services, "MockBatchManager", FakeMockManager)
+        monkeypatch.setattr(
+            services,
+            "get_settings",
+            lambda: _fake_settings(tmp_path / "default.nss"),
+        )
+        request = SignRequest(
+            files=[pdf],
+            dry_run=True,
+            simulation_delay=0,
+            appearance=SignatureAppearance(visible=True),
+            field_name="Sig2",
+            replace_field_appearance=True,
+            overwrite=True,
+            pdf_passwords={pdf: "pdf-secret"},
+        )
+        outcome = services.sign_files(request)
+        assert outcome.all_successful is True
+        assert captured["field_name"] == "Sig2"
+        assert captured["appearance"].replace_field_appearance is True
+        assert captured["overwrite"] is True
+        assert captured["passwords"] == {normalize_pdf_path(pdf): "pdf-secret"}

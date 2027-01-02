@@ -13,6 +13,7 @@ from PIL import Image
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QCloseEvent, QPixmap
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QFormLayout,
@@ -32,16 +33,20 @@ from pdfsigner.core.pdf_analyzer.page_geometry import CustomPosition
 from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
 from pdfsigner.core.signature import get_builtin_templates_dir, load_template, render_preview
 from pdfsigner.core.signer.pdf_signer import SignatureAppearance
+from pdfsigner.core.signer.signature_fields import SignatureFieldInfo, list_signature_fields
 from pdfsigner.gui import icons
 from pdfsigner.gui.dialogs.position_preview_dialog import PositionPreviewDialog
 from pdfsigner.gui.models import normalize_pdf_passwords, normalize_pdf_path
 from pdfsigner.gui.signature_options import (
     CUSTOM_POSITION_ID,
+    NEW_FIELD_VALUE,
     SignatureOptionsResult,
     build_signature_appearance,
+    format_signature_field_info,
     get_page_choices,
     get_position_choices,
     get_template_choices,
+    intersect_signature_fields,
     resolve_template_dimensions,
 )
 from pdfsigner.gui.widgets.signature_preview_panel import SignaturePreviewPanel
@@ -88,6 +93,9 @@ class SignatureOptionsDialog(QDialog):
         self._preview_dialog: PositionPreviewDialog | None = None
         self._preview_restore_position_id: str | None = None
         self._custom_position: CustomPosition | None = None
+        self._signature_fields: list[SignatureFieldInfo] = []
+        self._fields_by_name: dict[str, SignatureFieldInfo] = {}
+        self._last_valid_field_index = 0
 
         default_preference = self.default_appearance.position_preference
         if (
@@ -111,6 +119,7 @@ class SignatureOptionsDialog(QDialog):
         self._template_choices = get_template_choices()
 
         self._build_ui(settings_obj)
+        self._load_signature_fields()
         self._connect_signals()
         self._update_position_options_visibility()
         self._refresh_live_preview()
@@ -190,6 +199,22 @@ class SignatureOptionsDialog(QDialog):
         grid.setColumnStretch(1, 1)
         form_layout.addLayout(grid)
 
+        self.field_combo = QComboBox(self)
+        self.field_combo.addItem(_("New signature field (automatic)"), NEW_FIELD_VALUE)
+        self.field_combo.setAccessibleName(_("Signature field"))
+        self.field_combo.setAccessibleDescription(
+            _("Choose an existing signature field or create a new field automatically")
+        )
+        self.field_combo.setToolTip(
+            _("Select an existing signature field to fill it in place instead of creating one.")
+        )
+
+        self.field_label = QLabel(_("Signature field"), self)
+        self.field_label.setObjectName("fieldLabel")
+        self.field_label.setBuddy(self.field_combo)
+        grid.addWidget(self.field_label, 0, 0)
+        grid.addWidget(self.field_combo, 0, 1, 1, 2)
+
         self.template_combo = QComboBox(self)
         for value, label in self._template_choices:
             self.template_combo.addItem(label, value)
@@ -201,8 +226,8 @@ class SignatureOptionsDialog(QDialog):
         self.template_label = QLabel(_("Stamp"), self)
         self.template_label.setObjectName("fieldLabel")
         self.template_label.setBuddy(self.template_combo)
-        grid.addWidget(self.template_label, 0, 0)
-        grid.addWidget(self.template_combo, 0, 1, 1, 2)
+        grid.addWidget(self.template_label, 1, 0)
+        grid.addWidget(self.template_combo, 1, 1, 1, 2)
 
         self.page_combo = QComboBox(self)
         for value, label in get_page_choices():
@@ -213,8 +238,8 @@ class SignatureOptionsDialog(QDialog):
         self.page_label = QLabel(_("Page"), self)
         self.page_label.setObjectName("fieldLabel")
         self.page_label.setBuddy(self.page_combo)
-        grid.addWidget(self.page_label, 1, 0)
-        grid.addWidget(self.page_combo, 1, 1, 1, 2)
+        grid.addWidget(self.page_label, 2, 0)
+        grid.addWidget(self.page_combo, 2, 1, 1, 2)
 
         self.custom_page_entry = QLineEdit(self)
         self.custom_page_entry.setPlaceholderText(_("e.g., 1,3,5 or 1-3"))
@@ -226,8 +251,8 @@ class SignatureOptionsDialog(QDialog):
         self.custom_label.setObjectName("fieldLabel")
         self.custom_label.setBuddy(self.custom_page_entry)
         self.custom_label.setVisible(False)
-        grid.addWidget(self.custom_label, 2, 0)
-        grid.addWidget(self.custom_page_entry, 2, 1, 1, 2)
+        grid.addWidget(self.custom_label, 3, 0)
+        grid.addWidget(self.custom_page_entry, 3, 1, 1, 2)
 
         self.position_combo = QComboBox(self)
         for value, label in get_position_choices():
@@ -249,8 +274,8 @@ class SignatureOptionsDialog(QDialog):
         self.pos_label = QLabel(_("Position"), self)
         self.pos_label.setObjectName("fieldLabel")
         self.pos_label.setBuddy(self.position_combo)
-        grid.addWidget(self.pos_label, 3, 0)
-        grid.addWidget(self.position_combo, 3, 1)
+        grid.addWidget(self.pos_label, 4, 0)
+        grid.addWidget(self.position_combo, 4, 1)
 
         self.preview_button = QPushButton(_("Preview..."), self)
         self.preview_button.setObjectName("ghostButton")
@@ -260,7 +285,34 @@ class SignatureOptionsDialog(QDialog):
             _("Open the PDF preview to choose the signature position")
         )
         icons.apply_icon(self.preview_button, "eye", tone="ink", size=16)
-        grid.addWidget(self.preview_button, 3, 2)
+        grid.addWidget(self.preview_button, 4, 2)
+
+        self.field_info_label = QLabel(self)
+        self.field_info_label.setObjectName("caption")
+        self.field_info_label.setWordWrap(True)
+        self.field_info_label.setVisible(False)
+        grid.addWidget(self.field_info_label, 5, 0, 1, 3)
+
+        self.replace_appearance_checkbox = QCheckBox(
+            _("Replace field appearance with stamp template"),
+            form_card,
+        )
+        self.replace_appearance_checkbox.setChecked(
+            bool(getattr(self.default_appearance, "replace_field_appearance", False))
+        )
+        self.replace_appearance_checkbox.setAccessibleName(
+            _("Replace field appearance with stamp template")
+        )
+        self.replace_appearance_checkbox.setAccessibleDescription(
+            _("When unchecked, the existing signature field appearance is preserved")
+        )
+        self.replace_appearance_checkbox.setToolTip(
+            _(
+                "Leave unchecked to preserve the existing field appearance (/AP). "
+                "Enable to render the selected stamp template inside the field."
+            )
+        )
+        form_layout.addWidget(self.replace_appearance_checkbox)
 
         # Set default page selection.
         default_page = self.default_appearance.page
@@ -399,11 +451,13 @@ class SignatureOptionsDialog(QDialog):
         return entry
 
     def _connect_signals(self) -> None:
+        self.field_combo.currentIndexChanged.connect(self._on_field_changed)
         self.template_combo.currentIndexChanged.connect(self._on_template_changed)
         self.page_combo.currentIndexChanged.connect(self._on_page_combo_changed)
         self.position_combo.currentIndexChanged.connect(self._on_position_changed)
         self.custom_page_entry.textChanged.connect(self._on_custom_page_text_changed)
         self.preview_button.clicked.connect(self._on_preview_clicked)
+        self.replace_appearance_checkbox.toggled.connect(self._on_replace_appearance_toggled)
         self.cancel_button.clicked.connect(self.reject)
         self.sign_button.clicked.connect(self.accept)
         self._update_template_preview()
@@ -418,6 +472,111 @@ class SignatureOptionsDialog(QDialog):
             return False
         combo.setCurrentIndex(index)
         return True
+
+    # -- Existing signature fields --------------------------------------
+
+    def _load_signature_fields(self) -> list[SignatureFieldInfo]:
+        """Discover existing signature fields across the preview files."""
+        self._signature_fields = []
+        self._fields_by_name = {}
+        if not self.preview_files:
+            return []
+        field_lists: list[list[SignatureFieldInfo]] = []
+        file_names: list[str] = []
+        for raw_path in self.preview_files:
+            try:
+                path = raw_path if isinstance(raw_path, Path) else Path(raw_path)
+            except (TypeError, ValueError, OSError):
+                field_lists.append([])
+                file_names.append("")
+                continue
+            file_names.append(path.name)
+            try:
+                discovered = list_signature_fields(
+                    path,
+                    password=self._password_for_path(path),
+                )
+                fields = [
+                    item
+                    for item in discovered or []
+                    if isinstance(getattr(item, "name", None), str) and item.name
+                ]
+            except Exception as exc:
+                logger.debug(f"Could not list signature fields for '{path}': {exc}")
+                fields = []
+            field_lists.append(fields)
+        merged = intersect_signature_fields(field_lists, file_names)
+        self._signature_fields = merged
+        self._populate_field_combo()
+        return merged
+
+    def _populate_field_combo(self) -> None:
+        self.field_combo.clear()
+        self.field_combo.addItem(_("New signature field (automatic)"), NEW_FIELD_VALUE)
+        self._fields_by_name = {}
+        for field_info in self._signature_fields:
+            name = str(field_info.name)
+            self._fields_by_name[name] = field_info
+            rejection = getattr(field_info, "rejection_reason", None)
+            if rejection:
+                label = _("{} — unavailable: {}").format(name, rejection)
+            else:
+                label = name
+            self.field_combo.addItem(label, name)
+            index = self.field_combo.count() - 1
+            if rejection:
+                item = self.field_combo.model().item(index)
+                if item is not None:
+                    item.setEnabled(False)
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable)
+                self.field_combo.setItemData(index, str(rejection), Qt.ItemDataRole.ToolTipRole)
+            else:
+                self.field_combo.setItemData(
+                    index,
+                    format_signature_field_info(field_info),
+                    Qt.ItemDataRole.ToolTipRole,
+                )
+        self.field_combo.setCurrentIndex(0)
+        self._last_valid_field_index = 0
+
+    def get_selected_field_name(self) -> str | None:
+        """Return the chosen existing field name, or None for a new field."""
+        value = self.field_combo.currentData()
+        if isinstance(value, str) and value:
+            return value
+        return None
+
+    def get_selected_field(self) -> SignatureFieldInfo | None:
+        """Return metadata for the selected existing field, if any."""
+        name = self.get_selected_field_name()
+        if name is None:
+            return None
+        return self._fields_by_name.get(name)
+
+    def _on_field_changed(self, index: int = -1) -> None:
+        field_info = self.get_selected_field()
+        if field_info is not None and field_info.rejection_reason:
+            # Disabled entries must never become the active selection.
+            previous = getattr(self, "_last_valid_field_index", 0)
+            self.field_combo.blockSignals(True)
+            try:
+                self.field_combo.setCurrentIndex(previous)
+            finally:
+                self.field_combo.blockSignals(False)
+            field_info = self.get_selected_field()
+        if index >= 0:
+            self._last_valid_field_index = self.field_combo.currentIndex()
+        if field_info is None:
+            self.field_info_label.setText("")
+            self.field_info_label.setVisible(False)
+        else:
+            self.field_info_label.setText(format_signature_field_info(field_info))
+            self.field_info_label.setVisible(True)
+        self._update_position_options_visibility()
+        self._refresh_live_preview()
+
+    def _on_replace_appearance_toggled(self, _checked: bool = False) -> None:
+        self._refresh_live_preview()
 
     def _on_template_changed(self, _index: int = -1) -> None:
         self._update_position_options_visibility()
@@ -484,6 +643,7 @@ class SignatureOptionsDialog(QDialog):
     def _update_position_options_visibility(self) -> None:
         template_id = self.get_selected_template()
         is_visible = bool(template_id)
+        field_selected = self.get_selected_field() is not None
 
         for widget in (
             self.page_label,
@@ -493,26 +653,36 @@ class SignatureOptionsDialog(QDialog):
             self.preview_button,
         ):
             widget.setVisible(is_visible)
+            widget.setEnabled(is_visible and not field_selected)
 
         if not is_visible:
             self.custom_label.setVisible(False)
             self.custom_page_entry.setVisible(False)
+            self.custom_page_entry.setEnabled(False)
             self.position_summary_label.setVisible(False)
             self._custom_position = None
             if self._get_position_id() == CUSTOM_POSITION_ID:
                 self._set_position_id(self._previous_position_id)
-        else:
-            self._update_custom_page_visibility(focus=False)
-            self._update_position_summary()
+            return
+        if field_selected:
+            self.custom_label.setVisible(False)
+            self.custom_page_entry.setVisible(False)
+            self.custom_page_entry.setEnabled(False)
+            self.position_summary_label.setVisible(False)
+            return
+        self.custom_page_entry.setEnabled(True)
+        self._update_custom_page_visibility(focus=False)
+        self._update_position_summary()
 
     def _on_page_combo_changed(self, _index: int = -1) -> None:
         self._update_custom_page_visibility(focus=True)
         self._refresh_live_preview()
 
     def _update_custom_page_visibility(self, *, focus: bool) -> None:
-        is_custom = self._get_page_id() == "custom"
+        is_custom = self._get_page_id() == "custom" and self.get_selected_field() is None
         self.custom_label.setVisible(is_custom)
         self.custom_page_entry.setVisible(is_custom)
+        self.custom_page_entry.setEnabled(is_custom)
         if is_custom and focus:
             self.custom_page_entry.setFocus()
 
@@ -596,6 +766,8 @@ class SignatureOptionsDialog(QDialog):
             if preference is PositionPreference.CUSTOM:
                 preference = PositionPreference.AUTO
             custom = None
+        replace_checkbox = getattr(self, "replace_appearance_checkbox", None)
+        replace_field_appearance = bool(replace_checkbox.isChecked()) if replace_checkbox else False
         try:
             return replace(
                 self.default_appearance,
@@ -605,6 +777,7 @@ class SignatureOptionsDialog(QDialog):
                 height_mm=height_mm,
                 position_preference=preference,
                 custom_position=custom,
+                replace_field_appearance=replace_field_appearance,
             )
         except Exception as exc:
             logger.debug(f"Could not build preview appearance: {exc}")
@@ -627,6 +800,7 @@ class SignatureOptionsDialog(QDialog):
             bool(template_id),
             appearance=appearance,
             custom_position=custom,
+            field_info=self.get_selected_field(),
         )
 
     def _update_position_summary(self) -> None:
@@ -675,6 +849,8 @@ class SignatureOptionsDialog(QDialog):
         self._refresh_live_preview()
 
     def _on_preview_clicked(self, _checked: bool = False) -> None:
+        if self.get_selected_field() is not None:
+            return
         template_id = self.get_selected_template()
         if not template_id:
             return
@@ -770,7 +946,7 @@ class SignatureOptionsDialog(QDialog):
         page = self._resolve_page_spec()
         position_id = self._get_position_id()
         width_mm, height_mm = self._effective_dimensions(template_id)
-        return build_signature_appearance(
+        appearance = build_signature_appearance(
             self.default_appearance,
             template_id,
             page,
@@ -779,6 +955,9 @@ class SignatureOptionsDialog(QDialog):
             width_mm,
             height_mm,
         )
+        replace_checkbox = getattr(self, "replace_appearance_checkbox", None)
+        replace_field_appearance = bool(replace_checkbox.isChecked()) if replace_checkbox else False
+        return replace(appearance, replace_field_appearance=replace_field_appearance)
 
     def get_result(self) -> SignatureOptionsResult:
         """Return appearance, template and metadata as a result object."""
@@ -786,6 +965,7 @@ class SignatureOptionsDialog(QDialog):
             appearance=self.get_appearance(),
             template=self.get_selected_template(),
             metadata=self.get_signature_metadata(),
+            field_name=self.get_selected_field_name(),
         )
 
     @classmethod

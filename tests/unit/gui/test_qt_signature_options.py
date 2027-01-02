@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QDialog
 from pdfsigner.core.pdf_analyzer.page_geometry import CustomPosition
 from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
 from pdfsigner.core.signer.pdf_signer import SignatureAppearance
+from pdfsigner.core.signer.signature_fields import SignatureFieldInfo, list_signature_fields
 from pdfsigner.gui import signature_options as options_mod
 from pdfsigner.gui.dialogs import signature_options_dialog as dialog_mod
 from pdfsigner.gui.dialogs.signature_options_dialog import SignatureOptionsDialog
@@ -24,13 +25,17 @@ from pdfsigner.gui.signature_options import (
     SignatureOptionsResult,
     build_signature_appearance,
     coerce_named_preference,
+    format_signature_field_info,
+    get_field_choices,
     get_page_choices,
     get_position_choices,
     get_template_choices,
+    intersect_signature_fields,
     resolve_template_dimensions,
 )
 from pdfsigner.gui.widgets import signature_preview_panel as preview_panel_mod
 from pdfsigner.gui.widgets.signature_preview_panel import SignaturePreviewPanel
+from tests.fixtures.form_pdf import create_pdf_with_fields
 
 pytestmark = pytest.mark.gui
 
@@ -1291,3 +1296,360 @@ class TestSignatureOptionsDialogPreviewIntegration:
         for module in (dialog_mod, preview_panel_mod):
             source = Path(module.__file__).read_text(encoding="utf-8")
             assert re.search(r"#[0-9A-Fa-f]{6}", source) is None, module.__name__
+
+
+class TestSignatureFieldChoiceHelpers:
+    def test_signature_options_result_field_name_defaults_to_none(self):
+        result = SignatureOptionsResult(
+            appearance=SignatureAppearance(),
+            template="",
+            metadata={},
+        )
+        assert result.field_name is None
+        named = SignatureOptionsResult(
+            appearance=SignatureAppearance(),
+            template="",
+            metadata={},
+            field_name="Signature1",
+        )
+        assert named.field_name == "Signature1"
+
+    def test_get_field_choices_labels_and_rejection_reason(self):
+        fields = [
+            SignatureFieldInfo(name="Sig1", page_index=0, rect=(10, 20, 30, 40)),
+            SignatureFieldInfo(
+                name="Filled",
+                page_index=1,
+                rect=(10, 20, 30, 40),
+                is_signed=True,
+                rejection_reason="Field is already signed",
+            ),
+        ]
+        choices = get_field_choices(fields)
+        assert choices[0] == ("", "New signature field (automatic)")
+        assert choices[1] == ("Sig1", "Sig1")
+        assert choices[2][0] == "Filled"
+        assert "Field is already signed" in choices[2][1]
+
+    def test_format_signature_field_info(self):
+        info = SignatureFieldInfo(name="Sig1", page_index=1, rect=(72.0, 648.0, 272.0, 708.0))
+        text = format_signature_field_info(info)
+        assert "Field 'Sig1'" in text
+        assert "page 2" in text
+        assert "rect (72, 648, 272, 708)" in text
+        unknown = SignatureFieldInfo(name="NoRect")
+        assert "page ?" in format_signature_field_info(unknown)
+        assert "rect (—)" in format_signature_field_info(unknown)
+
+    def test_intersect_signature_fields_common_names_and_merged_reasons(self):
+        first = [
+            SignatureFieldInfo(name="Common", page_index=0, rect=(0, 0, 10, 10)),
+            SignatureFieldInfo(name="OnlyFirst", page_index=0, rect=(0, 0, 10, 10)),
+        ]
+        second = [
+            SignatureFieldInfo(
+                name="Common",
+                page_index=1,
+                rect=(5, 5, 15, 15),
+                rejection_reason="Field is read-only",
+            ),
+            SignatureFieldInfo(name="OnlySecond", page_index=1, rect=(0, 0, 10, 10)),
+        ]
+        merged = intersect_signature_fields([first, second], ["one.pdf", "two.pdf"])
+        assert [field.name for field in merged] == ["Common"]
+        assert "read-only" in (merged[0].rejection_reason or "")
+        assert "two.pdf" in (merged[0].rejection_reason or "")
+        assert merged[0].page_index == 0
+        assert intersect_signature_fields([]) == []
+
+
+class TestSignatureOptionsDialogFields:
+    def _make_dialog(self, **kwargs) -> SignatureOptionsDialog:
+        kwargs.setdefault("settings", _settings())
+        return SignatureOptionsDialog(**kwargs)
+
+    @pytest.fixture
+    def fields_pdf(self, tmp_path):
+        return create_pdf_with_fields(
+            tmp_path / "fields.pdf",
+            [
+                {
+                    "name": "Sig1",
+                    "page": 0,
+                    "rect": (72, 72, 272, 132),
+                    "title": "Approval",
+                },
+                {
+                    "name": "Locked",
+                    "page": 1,
+                    "rect": (100, 100, 300, 160),
+                    "readonly": True,
+                },
+            ],
+            pages=2,
+        )
+
+    def test_field_combo_populated_with_empty_and_disabled_fields(self, qapp, fields_pdf):
+        dialog = self._make_dialog(preview_files=[fields_pdf])
+        try:
+            combo = dialog.field_combo
+            assert combo.count() == 3
+            assert combo.itemText(0) == "New signature field (automatic)"
+            assert combo.itemData(0) == ""
+            sig_index = combo.findData("Sig1")
+            locked_index = combo.findData("Locked")
+            assert sig_index > 0
+            assert locked_index > 0
+            assert combo.itemText(sig_index) == "Sig1"
+            locked_item = combo.model().item(locked_index)
+            assert locked_item.isEnabled() is False
+            assert "read-only" in combo.itemText(locked_index)
+            assert "read-only" in (combo.itemData(locked_index, 3) or "")
+            assert dialog.get_selected_field_name() is None
+            assert dialog.get_result().field_name is None
+            assert dialog.field_info_label.isHidden()
+            assert combo.accessibleName() == "Signature field"
+        finally:
+            dialog.deleteLater()
+
+    def test_disabled_field_cannot_become_selected(self, qapp, fields_pdf):
+        dialog = self._make_dialog(preview_files=[fields_pdf])
+        try:
+            locked_index = dialog.field_combo.findData("Locked")
+            dialog.field_combo.setCurrentIndex(locked_index)
+            assert dialog.field_combo.currentIndex() == 0
+            assert dialog.get_selected_field_name() is None
+        finally:
+            dialog.deleteLater()
+
+    def test_selecting_field_disables_placement_shows_info_and_jumps_preview(
+        self, qapp, fields_pdf
+    ):
+        dialog = self._make_dialog(preview_files=[fields_pdf])
+        try:
+            dialog.preview_panel.refresh_now()
+            assert dialog.preview_panel.page_index == 1
+            initial_digest = _pixmap_digest(dialog.preview_panel.preview_label.pixmap())
+
+            dialog.field_combo.setCurrentIndex(dialog.field_combo.findData("Sig1"))
+            assert dialog.get_selected_field_name() == "Sig1"
+            assert not dialog.field_info_label.isHidden()
+            info_text = dialog.field_info_label.text()
+            assert "Field 'Sig1'" in info_text
+            assert "page 1" in info_text
+            assert "rect (72, 72, 272, 132)" in info_text
+            assert dialog.page_combo.isEnabled() is False
+            assert dialog.page_label.isEnabled() is False
+            assert dialog.position_combo.isEnabled() is False
+            assert dialog.pos_label.isEnabled() is False
+            assert dialog.preview_button.isEnabled() is False
+            assert dialog.custom_page_entry.isEnabled() is False
+            assert dialog.custom_page_entry.isHidden()
+            assert dialog.template_combo.isEnabled() is True
+
+            assert dialog.preview_panel.is_refresh_pending()
+            dialog.preview_panel.refresh_now()
+            assert dialog.preview_panel.page_index == 0
+            assert dialog.preview_panel.last_field_name == "Sig1"
+            assert dialog.preview_panel.last_field_rect == (72.0, 72.0, 272.0, 132.0)
+            assert "field Sig1" in dialog.preview_panel.status_label.text()
+            assert _pixmap_digest(dialog.preview_panel.preview_label.pixmap()) != initial_digest
+
+            dialog.field_combo.setCurrentIndex(0)
+            assert dialog.get_selected_field_name() is None
+            assert dialog.field_info_label.isHidden()
+            assert dialog.page_combo.isEnabled() is True
+            assert dialog.position_combo.isEnabled() is True
+            assert dialog.preview_button.isEnabled() is True
+            dialog.preview_panel.refresh_now()
+            assert dialog.preview_panel.last_field_name is None
+            assert dialog.preview_panel.page_index == 1
+        finally:
+            dialog.deleteLater()
+
+    def test_replace_field_appearance_checkbox_default_and_result(self, qapp, fields_pdf):
+        dialog = self._make_dialog(preview_files=[fields_pdf])
+        try:
+            checkbox = dialog.replace_appearance_checkbox
+            assert checkbox.text() == "Replace field appearance with stamp template"
+            assert checkbox.isChecked() is False
+            assert dialog.get_appearance().replace_field_appearance is False
+
+            dialog.field_combo.setCurrentIndex(dialog.field_combo.findData("Sig1"))
+            dialog.preview_panel.refresh_now()
+            preserved_digest = _pixmap_digest(dialog.preview_panel.preview_label.pixmap())
+
+            checkbox.setChecked(True)
+            result = dialog.get_result()
+            assert result.field_name == "Sig1"
+            assert result.appearance.replace_field_appearance is True
+            assert dialog.get_appearance().replace_field_appearance is True
+            dialog.preview_panel.refresh_now()
+            assert _pixmap_digest(dialog.preview_panel.preview_label.pixmap()) != preserved_digest
+
+            checkbox.setChecked(False)
+            assert dialog.get_result().appearance.replace_field_appearance is False
+        finally:
+            dialog.deleteLater()
+
+    def test_field_discovery_receives_pdf_passwords(self, qapp, tmp_path, monkeypatch):
+        encrypted = create_pdf_with_fields(
+            tmp_path / "encrypted_fields.pdf",
+            [{"name": "EncryptedSig", "page": 0}],
+            user_password="user-secret",  # noqa: S106
+            owner_password="owner-secret",  # noqa: S106
+        )
+        calls: list[tuple[Path, str | None]] = []
+        original = dialog_mod.list_signature_fields
+
+        def spy(path, password=None):
+            calls.append((Path(path), password))
+            return original(path, password=password)
+
+        monkeypatch.setattr(dialog_mod, "list_signature_fields", spy)
+        dialog = self._make_dialog(
+            preview_files=[encrypted],
+            pdf_passwords={encrypted: "user-secret"},
+        )
+        try:
+            assert calls == [(encrypted, "user-secret")]
+            assert dialog.field_combo.findData("EncryptedSig") > 0
+            assert dialog.get_selected_field_name() is None
+        finally:
+            dialog.deleteLater()
+
+    def test_batch_field_combo_uses_common_fields(self, qapp, tmp_path, monkeypatch):
+        first = tmp_path / "one.pdf"
+        second = tmp_path / "two.pdf"
+        first.write_bytes(b"%PDF-1.4")
+        second.write_bytes(b"%PDF-1.4")
+
+        def fake_list(path, password=None):
+            if Path(path).name == "one.pdf":
+                return [
+                    SignatureFieldInfo(name="Shared", page_index=0, rect=(0, 0, 10, 10)),
+                    SignatureFieldInfo(name="OnlyOne", page_index=0, rect=(0, 0, 10, 10)),
+                ]
+            return [
+                SignatureFieldInfo(
+                    name="Shared",
+                    page_index=1,
+                    rect=(5, 5, 20, 20),
+                    rejection_reason="Field is already signed",
+                ),
+                SignatureFieldInfo(name="OnlyTwo", page_index=1, rect=(0, 0, 10, 10)),
+            ]
+
+        monkeypatch.setattr(dialog_mod, "list_signature_fields", fake_list)
+        dialog = self._make_dialog(preview_files=[first, second])
+        try:
+            assert dialog.field_combo.count() == 2
+            assert dialog.field_combo.findData("Shared") == 1
+            assert dialog.field_combo.findData("OnlyOne") == -1
+            assert dialog.field_combo.findData("OnlyTwo") == -1
+            assert "already signed" in dialog.field_combo.itemText(1)
+            assert "two.pdf" in dialog.field_combo.itemText(1)
+            assert dialog.field_combo.model().item(1).isEnabled() is False
+        finally:
+            dialog.deleteLater()
+
+    def test_dialog_without_preview_files_has_only_new_field_choice(self, qapp):
+        dialog = self._make_dialog()
+        try:
+            assert dialog.field_combo.count() == 1
+            assert dialog.field_combo.itemText(0) == "New signature field (automatic)"
+            assert dialog.get_result().field_name is None
+            assert dialog.replace_appearance_checkbox.isChecked() is False
+        finally:
+            dialog.deleteLater()
+
+
+class TestSignaturePreviewPanelFieldOverlay:
+    def test_field_overlay_jumps_page_and_draws_rectangle(self, qapp, tmp_path):
+        pdf = create_pdf_with_fields(
+            tmp_path / "overlay.pdf",
+            [{"name": "Sig1", "page": 0, "rect": (60, 100, 260, 160)}],
+            pages=2,
+        )
+        field_info = next(info for info in list_signature_fields(pdf) if info.name == "Sig1")
+        panel = SignaturePreviewPanel()
+        try:
+            panel.set_files([pdf])
+            appearance = SignatureAppearance(
+                visible=True,
+                page="last",
+                position_preference=PositionPreference.BOTTOM_RIGHT,
+            )
+            panel.set_preview("default", "last", True, appearance=appearance)
+            panel.refresh_now()
+            assert panel.page_index == 1
+            plain_digest = _pixmap_digest(panel.preview_label.pixmap())
+
+            panel.set_preview(
+                "default",
+                "last",
+                True,
+                appearance=appearance,
+                field_info=field_info,
+            )
+            assert panel.field_name == "Sig1"
+            assert panel.field_rect == (60.0, 100.0, 260.0, 160.0)
+            assert panel.field_page == 0
+            panel.refresh_now()
+            assert panel.page_index == 0
+            assert panel.last_field_name == "Sig1"
+            assert panel.last_field_rect == (60.0, 100.0, 260.0, 160.0)
+            assert "field Sig1" in panel.status_label.text()
+            preserved_digest = _pixmap_digest(panel.preview_label.pixmap())
+            assert preserved_digest != plain_digest
+
+            replaced = SignatureAppearance(
+                visible=True,
+                page="last",
+                position_preference=PositionPreference.BOTTOM_RIGHT,
+                replace_field_appearance=True,
+            )
+            panel.set_preview(
+                "corporate",
+                "last",
+                True,
+                appearance=replaced,
+                field_info=field_info,
+            )
+            panel.refresh_now()
+            replaced_digest = _pixmap_digest(panel.preview_label.pixmap())
+            assert replaced_digest != preserved_digest
+
+            panel.set_preview("default", "last", True, appearance=appearance, field_info=None)
+            panel.refresh_now()
+            assert panel.last_field_name is None
+            assert panel.last_field_rect is None
+            assert panel.page_index == 1
+        finally:
+            panel.deleteLater()
+
+    def test_set_field_overlay_persists_across_preview_update(self, qapp, tmp_path):
+        pdf = create_pdf_with_fields(
+            tmp_path / "overlay2.pdf",
+            [{"name": "Sig1", "page": 1, "rect": (20, 40, 120, 90)}],
+            pages=2,
+        )
+        field_info = next(info for info in list_signature_fields(pdf) if info.name == "Sig1")
+        panel = SignaturePreviewPanel()
+        try:
+            panel.set_files([pdf])
+            panel.set_field_overlay(field_info)
+            panel.set_preview("default", "first", True)
+            panel.refresh_now()
+            assert panel.page_index == 1
+            assert panel.last_field_name == "Sig1"
+            assert panel.last_field_rect == (20.0, 40.0, 120.0, 90.0)
+
+            panel.set_field_overlay(None)
+            panel.set_preview("default", "last", True)
+            panel.refresh_now()
+            assert panel.field_name is None
+            assert panel.last_field_name is None
+            assert panel.page_index == 1
+        finally:
+            panel.deleteLater()

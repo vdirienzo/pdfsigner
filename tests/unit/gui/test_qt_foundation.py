@@ -911,9 +911,11 @@ class TestSignFilesReal:
             "reason",
             "location",
             "contact_info",
+            "field_name",
             "passwords",
             "overwrite",
         }
+        assert kwargs["field_name"] is None
         assert kwargs["passwords"] == {}
         assert kwargs["pdf_files"] == files
         assert kwargs["appearance"] is appearance

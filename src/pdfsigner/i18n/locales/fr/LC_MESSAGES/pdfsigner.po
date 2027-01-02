@@ -683,3 +683,36 @@ msgstr "{} s'ouvre sans mot de passe mais n'autorise pas la signature."
 
 msgid "{} opens without a password but does not allow signing. Enter the owner password:"
 msgstr "{} s'ouvre sans mot de passe mais n'autorise pas la signature. Saisissez le mot de passe propriétaire :"
+
+msgid "Signature field"
+msgstr "Champ de signature"
+
+msgid "New signature field (automatic)"
+msgstr "Nouveau champ de signature (automatique)"
+
+msgid "Choose an existing signature field or create a new field automatically"
+msgstr "Choisissez un champ de signature existant ou créez-en un automatiquement"
+
+msgid "Select an existing signature field to fill it in place instead of creating one."
+msgstr "Sélectionnez un champ de signature existant pour le remplir sur place au lieu d'en créer un nouveau."
+
+msgid "Replace field appearance with stamp template"
+msgstr "Remplacer l'apparence du champ par le modèle de tampon"
+
+msgid "When unchecked, the existing signature field appearance is preserved"
+msgstr "Si décoché, l'apparence existante du champ de signature est conservée"
+
+msgid "Leave unchecked to preserve the existing field appearance (/AP). Enable to render the selected stamp template inside the field."
+msgstr "Laissez décoché pour conserver l'apparence existante du champ (/AP). Activez pour afficher le modèle de tampon sélectionné dans le champ."
+
+msgid "{} — unavailable: {}"
+msgstr "{} — indisponible : {}"
+
+msgid "Field '{name}' · page {page} · rect ({rect})"
+msgstr "Champ '{name}' · page {page} · rect ({rect})"
+
+msgid "Page {page} of {total} · field {name}"
+msgstr "Page {page} sur {total} · champ {name}"
+
+msgid "Page {page} · field {name}"
+msgstr "Page {page} · champ {name}"

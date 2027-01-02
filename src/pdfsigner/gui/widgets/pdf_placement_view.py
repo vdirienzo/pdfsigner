@@ -98,6 +98,8 @@ class PdfPlacementView(QWidget):
         self._stamp_width_mm = 50.0
         self._stamp_height_mm = 20.0
         self._position = CustomPosition(0.5, 0.5)
+        self._field_rect: tuple[float, float, float, float] | None = None
+        self._field_label = ""
 
         self._canvas_width = 0.0
         self._canvas_height = 0.0
@@ -162,6 +164,38 @@ class PdfPlacementView(QWidget):
             raise TypeError("image must be a QImage or None")
         self._template_image = image
         self.update()
+
+    def set_field_overlay(
+        self,
+        field_rect: tuple[float, float, float, float] | None,
+        label: str = "",
+    ) -> None:
+        """Highlight an existing signature field rectangle in PDF points."""
+        if field_rect is None:
+            self.clear_field_overlay()
+            return
+        try:
+            x0, y0, x1, y1 = (float(value) for value in field_rect)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("field_rect must contain four finite numbers") from exc
+        if not all(math.isfinite(value) for value in (x0, y0, x1, y1)):
+            raise ValueError("field_rect must contain four finite numbers")
+        self._field_rect = (x0, y0, x1, y1)
+        self._field_label = str(label or "")
+        self.update()
+
+    def clear_field_overlay(self) -> None:
+        """Remove the existing signature field highlight."""
+        if self._field_rect is None and not self._field_label:
+            return
+        self._field_rect = None
+        self._field_label = ""
+        self.update()
+
+    @property
+    def field_rect(self) -> tuple[float, float, float, float] | None:
+        """Existing field rectangle in PDF points, if overlaid."""
+        return self._field_rect
 
     def set_position(self, position: CustomPosition) -> None:
         """Set the normalized stamp center without emitting a change signal."""
@@ -252,6 +286,21 @@ class PdfPlacementView(QWidget):
         if self._layout is None and self._canvas_width > 0.0 and self._canvas_height > 0.0:
             return self._update_layout(self._canvas_width, self._canvas_height)
         return self._layout
+
+    def _field_display_rect(self) -> tuple[float, float, float, float] | None:
+        rect = self._field_rect
+        if rect is None or not self._has_page():
+            return None
+        x0, y0, x1, y1 = rect
+        left, right = sorted((x0, x1))
+        bottom, top = sorted((y0, y1))
+        display_x0 = min(max(left, 0.0), self._display_width)
+        display_x1 = min(max(right, 0.0), self._display_width)
+        display_y0 = min(max(self._display_height - top, 0.0), self._display_height)
+        display_y1 = min(max(self._display_height - bottom, 0.0), self._display_height)
+        if display_x1 - display_x0 <= 0.5 or display_y1 - display_y0 <= 0.5:
+            return None
+        return (display_x0, display_y0, display_x1, display_y1)
 
     def _stamp_display_rect(self) -> tuple[float, float, float, float] | None:
         if not self._has_page():
@@ -549,6 +598,11 @@ class PdfPlacementView(QWidget):
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRoundedRect(page_rect, page_radius, page_radius)
 
+        field_display = self._field_display_rect()
+        if field_display is not None:
+            field_canvas = display_to_canvas_rect(layout, field_display)
+            self._draw_field_overlay(painter, field_canvas)
+
         canvas_rect = self._stamp_canvas_rect(layout)
         if canvas_rect is not None:
             self._draw_stamp(painter, canvas_rect)
@@ -556,6 +610,42 @@ class PdfPlacementView(QWidget):
         if self._focused:
             self._draw_focus_ring(painter, width, height)
         painter.end()
+
+    def _draw_field_overlay(
+        self, painter: QPainter, canvas_rect: tuple[float, float, float, float]
+    ) -> None:
+        x0, y0, x1, y1 = canvas_rect
+        box_width = x1 - x0
+        box_height = y1 - y0
+        if box_width <= 0.0 or box_height <= 0.0:
+            return
+        highlight = QColor(self.palette().color(QPalette.ColorRole.Highlight))
+        if not highlight.isValid():
+            highlight = QColor(14, 107, 99)
+        box_rect = QRectF(x0, y0, box_width, box_height)
+        fill = QColor(highlight)
+        fill.setAlpha(32)
+        painter.fillRect(box_rect, fill)
+        border = QPen(highlight)
+        border.setWidthF(2.0)
+        border.setStyle(Qt.PenStyle.DashLine)
+        painter.setPen(border)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(box_rect, 4.0, 4.0)
+        label = self._field_label
+        if label and box_width >= 44.0 and box_height >= 18.0:
+            label_color = QColor(highlight)
+            label_color.setAlpha(220)
+            painter.setPen(QPen(label_color))
+            font = painter.font()
+            font.setBold(True)
+            font.setPointSizeF(8.5)
+            painter.setFont(font)
+            painter.drawText(
+                box_rect,
+                Qt.AlignmentFlag.AlignCenter.value,
+                label,
+            )
 
     def _draw_stamp(
         self, painter: QPainter, canvas_rect: tuple[float, float, float, float]

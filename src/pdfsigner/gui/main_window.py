@@ -1268,6 +1268,10 @@ class MainWindow(QMainWindow):
             certificate_source=cert.source,
             p12_path=cert.p12_path if is_p12 else None,
             p12_password=p12_password if is_p12 else "",
+            field_name=options.field_name,
+            replace_field_appearance=bool(
+                getattr(options.appearance, "replace_field_appearance", False)
+            ),
             pdf_passwords=dict(self._pdf_passwords),
         )
         self._signing_active = True

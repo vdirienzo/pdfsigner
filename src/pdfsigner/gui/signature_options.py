@@ -6,6 +6,7 @@ and reused independently from the presentation layer.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 
 from loguru import logger
@@ -14,7 +15,11 @@ from pdfsigner.core.pdf_analyzer.page_geometry import CustomPosition
 from pdfsigner.core.pdf_analyzer.position_finder import PositionPreference
 from pdfsigner.core.signature import load_template
 from pdfsigner.core.signer.pdf_signer import SignatureAppearance
+from pdfsigner.core.signer.signature_fields import SignatureFieldInfo
 from pdfsigner.i18n import _
+
+# Combo-box value for creating a new signature field automatically.
+NEW_FIELD_VALUE = ""
 
 CUSTOM_POSITION_ID = PositionPreference.CUSTOM.value
 PAGE_IDS: tuple[str, ...] = ("last", "first", "all", "custom")
@@ -36,6 +41,7 @@ class SignatureOptionsResult:
     appearance: SignatureAppearance
     template: str
     metadata: dict[str, str] = field(default_factory=dict)
+    field_name: str | None = None
 
     @property
     def reason(self) -> str:
@@ -178,3 +184,74 @@ def get_position_choices() -> list[tuple[str, str]]:
         ("top_left", _("Top left")),
         ("custom", _("Custom (select in preview)...")),
     ]
+
+
+def get_field_choices(fields: Sequence[SignatureFieldInfo]) -> list[tuple[str, str]]:
+    """Return ``(value, label)`` pairs for the signature field selector."""
+    choices: list[tuple[str, str]] = [(NEW_FIELD_VALUE, _("New signature field (automatic)"))]
+    for field_info in fields:
+        if field_info.rejection_reason:
+            label = _("{} — unavailable: {}").format(field_info.name, field_info.rejection_reason)
+        else:
+            label = field_info.name
+        choices.append((field_info.name, label))
+    return choices
+
+
+def format_signature_field_info(field_info: SignatureFieldInfo) -> str:
+    """Format the field name, page number and widget rectangle for display."""
+    page = (
+        str(field_info.page_index + 1)
+        if isinstance(field_info.page_index, int) and field_info.page_index >= 0
+        else "?"
+    )
+    rect = field_info.rect
+    if isinstance(rect, tuple) and len(rect) == 4:
+        rect_text = ", ".join(f"{float(value):g}" for value in rect)
+    else:
+        rect_text = "—"
+    return _("Field '{name}' · page {page} · rect ({rect})").format(
+        name=field_info.name,
+        page=page,
+        rect=rect_text,
+    )
+
+
+def intersect_signature_fields(
+    field_lists: Sequence[Sequence[SignatureFieldInfo]],
+    file_names: Sequence[str] | None = None,
+) -> list[SignatureFieldInfo]:
+    """Return fields available in every file of a batch, in first-file order.
+
+    Rejection reasons from any file are merged onto the common field entry so
+    the selector can disable it with an actionable explanation.
+    """
+    if not field_lists:
+        return []
+    first = list(field_lists[0])
+    if len(field_lists) == 1:
+        return first
+    common_names = {field_info.name for field_info in first}
+    for fields in field_lists[1:]:
+        common_names &= {field_info.name for field_info in fields}
+    merged: list[SignatureFieldInfo] = []
+    for field_info in first:
+        if field_info.name not in common_names:
+            continue
+        reasons: list[str] = []
+        if field_info.rejection_reason:
+            reasons.append(field_info.rejection_reason)
+        for index, fields in enumerate(field_lists[1:], start=1):
+            other = next((item for item in fields if item.name == field_info.name), None)
+            if other is None or not other.rejection_reason:
+                continue
+            reason = other.rejection_reason
+            if file_names is not None and index < len(file_names):
+                reason = f"{reason} ({file_names[index]})"
+            if reason not in reasons:
+                reasons.append(reason)
+        if reasons:
+            merged.append(replace(field_info, rejection_reason="; ".join(reasons)))
+        else:
+            merged.append(field_info)
+    return merged
