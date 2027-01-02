@@ -44,11 +44,13 @@ from pdfsigner.gui.signature_options import (
     TEXT_STAMP_VALUE,
     SignatureOptionsResult,
     build_signature_appearance,
+    format_pades_expectation,
     format_signature_field_info,
     get_page_choices,
     get_position_choices,
     get_template_choices,
     intersect_signature_fields,
+    predict_and_format_pades_expectation,
     resolve_template_dimensions,
 )
 from pdfsigner.gui.widgets.signature_preview_panel import SignaturePreviewPanel
@@ -75,6 +77,8 @@ class SignatureOptionsDialog(QDialog):
         preview_files: list[Path] | None = None,
         settings: Any = None,
         pdf_passwords: Mapping[Path, str] | None = None,
+        certificate: Any = None,
+        cert_chain_complete: bool | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(_("Signature Options"))
@@ -82,6 +86,20 @@ class SignatureOptionsDialog(QDialog):
 
         settings_obj = settings if settings is not None else get_settings()
         self._settings = settings_obj
+        if cert_chain_complete is None and certificate is not None:
+            raw_chain_complete = getattr(certificate, "cert_chain_complete", None)
+            if raw_chain_complete is None or isinstance(raw_chain_complete, bool):
+                cert_chain_complete = raw_chain_complete
+        self._cert_chain_complete = cert_chain_complete
+        self.pades_expectation, self.pades_expectation_text = predict_and_format_pades_expectation(
+            settings_obj,
+            cert_chain_complete=cert_chain_complete,
+            include_reasons=False,
+        )
+        self.pades_expectation_details = format_pades_expectation(
+            self.pades_expectation,
+            include_reasons=True,
+        )
         self._explicit_default_appearance = default_appearance is not None
         resolved_default = (
             default_appearance
@@ -97,11 +115,11 @@ class SignatureOptionsDialog(QDialog):
         self._pdf_passwords: dict[Path, str] = normalize_pdf_passwords(pdf_passwords)
 
         if self._first_preview_path() is not None:
-            self.resize(880, 600)
-            self.setMinimumSize(760, 560)
+            self.resize(880, 700)
+            self.setMinimumSize(760, 660)
         else:
-            self.resize(820, 540)
-            self.setMinimumSize(680, 520)
+            self.resize(820, 620)
+            self.setMinimumSize(680, 580)
 
         self._updating_position = False
         self._preview_dialog: PositionPreviewDialog | None = None
@@ -224,13 +242,13 @@ class SignatureOptionsDialog(QDialog):
         left_column = QWidget(self)
         left_layout = QVBoxLayout(left_column)
         left_layout.setContentsMargins(0, 0, 0, 0)
-        left_layout.setSpacing(12)
+        left_layout.setSpacing(8)
 
         form_card = QFrame(left_column)
         form_card.setObjectName("card")
         form_layout = QVBoxLayout(form_card)
-        form_layout.setContentsMargins(16, 16, 16, 16)
-        form_layout.setSpacing(12)
+        form_layout.setContentsMargins(16, 12, 16, 12)
+        form_layout.setSpacing(8)
 
         self.placement_title = QLabel(_("Stamp and placement"), form_card)
         self.placement_title.setObjectName("sectionTitle")
@@ -238,7 +256,7 @@ class SignatureOptionsDialog(QDialog):
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(10)
+        grid.setVerticalSpacing(6)
         grid.setColumnStretch(1, 1)
         form_layout.addLayout(grid)
 
@@ -379,9 +397,9 @@ class SignatureOptionsDialog(QDialog):
 
         self.metadata_group = QGroupBox(_("Additional information"), self)
         info_layout = QFormLayout(self.metadata_group)
-        info_layout.setContentsMargins(4, 0, 4, 4)
+        info_layout.setContentsMargins(4, 0, 4, 2)
         info_layout.setHorizontalSpacing(16)
-        info_layout.setVerticalSpacing(10)
+        info_layout.setVerticalSpacing(6)
         self.metadata_group.setAccessibleName(_("Additional information"))
 
         self.reason_entry = self._add_info_field(
@@ -410,6 +428,19 @@ class SignatureOptionsDialog(QDialog):
         )
 
         left_layout.addWidget(form_card)
+
+        self.pades_expectation_label = QLabel(self.pades_expectation_text, left_column)
+        self.pades_expectation_label.setObjectName("padesExpectationLabel")
+        self.pades_expectation_label.setWordWrap(True)
+        self.pades_expectation_label.setMinimumWidth(0)
+        self.pades_expectation_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.pades_expectation_label.setAccessibleName(_("Expected PAdES level"))
+        self.pades_expectation_label.setAccessibleDescription(self.pades_expectation_details)
+        self.pades_expectation_label.setToolTip(self.pades_expectation_details)
+        left_layout.addWidget(self.pades_expectation_label)
+
         left_layout.addWidget(self.metadata_group)
         left_layout.addStretch(1)
         columns.addWidget(left_column, 1)
@@ -1062,6 +1093,7 @@ class SignatureOptionsDialog(QDialog):
             field_name=self.get_selected_field_name(),
             visible=appearance.visible,
             page=appearance.page,
+            pades_expectation=self.pades_expectation,
         )
 
     @classmethod
@@ -1072,6 +1104,8 @@ class SignatureOptionsDialog(QDialog):
         default_appearance: SignatureAppearance | None = None,
         settings: Any = None,
         pdf_passwords: Mapping[Path, str] | None = None,
+        certificate: Any = None,
+        cert_chain_complete: bool | None = None,
     ) -> SignatureOptionsResult | None:
         """Show the dialog and return the collected result on accept."""
         dialog = cls(
@@ -1080,6 +1114,8 @@ class SignatureOptionsDialog(QDialog):
             preview_files=preview_files,
             settings=settings,
             pdf_passwords=pdf_passwords,
+            certificate=certificate,
+            cert_chain_complete=cert_chain_complete,
         )
         if dialog.exec() == QDialog.DialogCode.Accepted:
             return dialog.get_result()

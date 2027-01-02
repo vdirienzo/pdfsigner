@@ -743,3 +743,111 @@ msgstr "Hauptschalter für sichtbare Signaturen. Wenn deaktiviert, wird der ausg
 
 msgid "The selected template controls the stamp layout, size and image. Enable the QR code option to overlay a QR code."
 msgstr "Die ausgewählte Vorlage steuert Layout, Größe und Bild des Stempels. Aktivieren Sie die QR-Code-Option, um einen QR-Code zu überlagern."
+
+msgid "Signature timestamp (TSA) failed: {}"
+msgstr "Signaturzeitstempel (TSA) fehlgeschlagen: {}"
+
+msgid "Archive timestamp skipped: automatic archive timestamps (archive_ts_auto) are disabled."
+msgstr "Archivzeitstempel übersprungen: automatische Archivzeitstempel (archive_ts_auto) sind deaktiviert."
+
+msgid "Archive timestamp skipped: archive timestamp settings are disabled."
+msgstr "Archivzeitstempel übersprungen: Archivzeitstempel-Einstellungen sind deaktiviert."
+
+msgid "Archive timestamp failed: {}"
+msgstr "Archivzeitstempel fehlgeschlagen: {}"
+
+msgid "Archive timestamp skipped: no TSA URL configured"
+msgstr "Archivzeitstempel übersprungen: keine TSA-URL konfiguriert"
+
+msgid "Archive timestamp failed (continuing): {}"
+msgstr "Archivzeitstempel fehlgeschlagen (wird fortgesetzt): {}"
+
+msgid "No TSA URL configured: signature will not include a trusted timestamp (B-T)."
+msgstr "Keine TSA-URL konfiguriert: die Signatur enthält keinen vertrauenswürdigen Zeitstempel (B-T)."
+
+msgid "LTV skipped: encrypted PDF"
+msgstr "LTV übersprungen: verschlüsselte PDF"
+
+msgid "LTV skipped: no certificate chain available"
+msgstr "LTV übersprungen: keine Zertifikatskette verfügbar"
+
+msgid "LTV warning: incomplete certificate chain (missing issuer or root certificates); embedding available certificates"
+msgstr "LTV-Warnung: unvollständige Zertifikatskette (Aussteller- oder Wurzelzertifikate fehlen); verfügbare Zertifikate werden eingebettet"
+
+msgid "LTV embedding failed (continuing): {}"
+msgstr "LTV-Einbettung fehlgeschlagen (wird fortgesetzt): {}"
+
+msgid "Archive timestamp skipped: encrypted PDF"
+msgstr "Archivzeitstempel übersprungen: verschlüsselte PDF"
+
+msgid "Baseline PAdES B-B signature."
+msgstr "Basis-PAdES-B-B-Signatur."
+
+msgid "Signature timestamp (B-T) will be requested from the configured TSA."
+msgstr "Signaturzeitstempel (B-T) wird bei der konfigurierten TSA angefordert."
+
+msgid "No TSA URL configured: B-T signature timestamp will not be requested."
+msgstr "Keine TSA-URL konfiguriert: Signaturzeitstempel (B-T) wird nicht angefordert."
+
+msgid "Certificate chain is incomplete: B-LT is not expected because complete chain evidence cannot be embedded."
+msgstr "Die Zertifikatskette ist unvollständig: B-LT wird nicht erwartet, da keine vollständigen Kettennachweise eingebettet werden können."
+
+msgid "LTV embedding is enabled: B-LT validation evidence will be embedded."
+msgstr "LTV-Einbettung ist aktiviert: B-LT-Validierungsnachweise werden eingebettet."
+
+msgid "Certificate chain completeness is unknown before signing; B-LT requires a complete chain at signing time."
+msgstr "Die Vollständigkeit der Zertifikatskette ist vor dem Signieren unbekannt; B-LT erfordert eine vollständige Kette zum Signierzeitpunkt."
+
+msgid "LTV embedding is disabled: B-LT will not be attempted."
+msgstr "LTV-Einbettung ist deaktiviert: B-LT wird nicht versucht."
+
+msgid "LTV embedding requires B-T (configured TSA): B-LT cannot be expected without a TSA."
+msgstr "LTV-Einbettung erfordert B-T (konfigurierte TSA): B-LT kann ohne TSA nicht erwartet werden."
+
+msgid "Archive timestamp is enabled and automatic: B-LTA archive timestamp will be requested."
+msgstr "Archivzeitstempel ist aktiviert und automatisch: B-LTA-Archivzeitstempel wird angefordert."
+
+msgid "Archive timestamps are disabled: B-LTA will not be added."
+msgstr "Archivzeitstempel sind deaktiviert: B-LTA wird nicht hinzugefügt."
+
+msgid "Archive timestamp auto-embedding is disabled: B-LTA will not be added automatically."
+msgstr "Automatische Einbettung von Archivzeitstempeln ist deaktiviert: B-LTA wird nicht automatisch hinzugefügt."
+
+msgid "No archive TSA URL configured: B-LTA archive timestamp will not be attempted."
+msgstr "Keine Archiv-TSA-URL konfiguriert: B-LTA-Archivzeitstempel wird nicht versucht."
+
+msgid "Archive timestamp requires B-LT: B-LTA cannot be expected without B-LT evidence."
+msgstr "Archivzeitstempel erfordert B-LT: B-LTA kann ohne B-LT-Nachweise nicht erwartet werden."
+
+msgid "ltv_fail_open is enabled: signing continues if LTV or archive timestamp embedding fails, so the verified level may be lower than expected."
+msgstr "ltv_fail_open ist aktiviert: das Signieren wird fortgesetzt, wenn die LTV- oder Archivzeitstempel-Einbettung fehlschlägt, sodass das verifizierte Niveau niedriger als erwartet sein kann."
+
+msgid "Pre-signing expectation only; verify the actual PAdES level after signing."
+msgstr "Nur eine Erwartung vor dem Signieren; das tatsächliche PAdES-Niveau muss nach dem Signieren verifiziert werden."
+
+msgid "Expected PAdES level: {level} (pre-signing expectation; verify after signing)"
+msgstr "Erwartetes PAdES-Niveau: {level} (Erwartung vor dem Signieren; nach dem Signieren verifizieren)"
+
+msgid "Reasons: {reasons}"
+msgstr "Gründe: {reasons}"
+
+msgid "Caveats: {caveats}"
+msgstr "Einschränkungen: {caveats}"
+
+msgid "Expected PAdES level"
+msgstr "Erwartetes PAdES-Niveau"
+
+msgid "One URL per line"
+msgstr "Eine URL pro Zeile"
+
+msgid "Fallback archive TSA URLs"
+msgstr "Fallback-Archiv-TSA-URLs"
+
+msgid "Additional TSA URLs for archive timestamps, tried after the primary TSA"
+msgstr "Zusätzliche TSA-URLs für Archivzeitstempel, die nach der primären TSA versucht werden"
+
+msgid "Additional TSA URLs for archive timestamps, one per line; the primary TSA is tried first"
+msgstr "Zusätzliche TSA-URLs für Archivzeitstempel, eine pro Zeile; die primäre TSA wird zuerst versucht"
+
+msgid "Caveats: {caveats} (+{count} more)"
+msgstr "Einschränkungen: {caveats} (+{count} weitere)"

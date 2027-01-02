@@ -4,15 +4,18 @@ pdf_signer.py - PDF signer with PAdES-LTV (orchestrator)
 Delegates to stamp_builder and signing_pipeline modules.
 """
 
+import inspect
 import os
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
+from typing import Any
 
 from loguru import logger
 from pyhanko.pdf_utils.reader import PdfFileReader
 from pyhanko.sign import signers
+from pyhanko.sign.timestamps import TimestampRequestError
 
 from pdfsigner.config.settings import get_settings
 from pdfsigner.core.pdf_analyzer.page_geometry import CustomPosition
@@ -55,6 +58,74 @@ from pdfsigner.exceptions import (
     PDFProtectedError,
     SigningError,
 )
+from pdfsigner.i18n import _
+
+
+def _append_warning(warnings: list[str], message: str) -> None:
+    """Append a unique, non-empty warning message."""
+    text = str(message).strip()
+    if text and text not in warnings:
+        warnings.append(text)
+
+
+class _SignatureTimestampError(SigningError):
+    """Structured error raised when the signing timestamp cannot be prepared."""
+
+
+def _is_timestamp_request_error(exc: BaseException) -> bool:
+    """Return True when an exception chain contains a pyHanko timestamp error."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, TimestampRequestError):
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
+
+
+class _TimestampFailureMonitor:
+    """Wrap a signing timestamper and record structured timestamp failures."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self.failure: BaseException | None = None
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    async def _guarded(self, method_name: str, *args: Any, **kwargs: Any) -> Any:
+        method = getattr(self._inner, method_name)
+        try:
+            result = method(*args, **kwargs)
+            if inspect.isawaitable(result):
+                return await result
+            return result
+        except Exception as exc:
+            self.failure = exc
+            raise
+
+    async def async_timestamp(self, message_digest: Any, md_algorithm: str) -> Any:
+        return await self._guarded("async_timestamp", message_digest, md_algorithm)
+
+    async def async_dummy_response(self, md_algorithm: str) -> Any:
+        return await self._guarded("async_dummy_response", md_algorithm)
+
+    async def async_request_tsa_response(self, req: Any) -> Any:
+        return await self._guarded("async_request_tsa_response", req)
+
+    def validation_paths(self, validation_context: Any) -> Any:
+        inner_paths = self._inner.validation_paths(validation_context)
+
+        async def guarded_paths() -> Any:
+            try:
+                async for path in inner_paths:
+                    yield path
+            except Exception as exc:
+                self.failure = exc
+                raise
+
+        return guarded_paths()
 
 
 @dataclass
@@ -144,6 +215,8 @@ class PDFSigner:
         self._signer: signers.Signer | None = None
         self._remote_signer = None  # Set by create_remote()
         self._dss_manager: DSSManager | None = None
+        self._settings_lta_handler: LTAHandler | None = None
+        self._settings_lta_handler_source: Any = None
 
     @classmethod
     def create_remote(
@@ -264,6 +337,28 @@ class PDFSigner:
             # Never mask the original signing error with an audit log error.
             logger.warning(f"Could not record signing failure audit event: {exc}")
 
+    @staticmethod
+    def _tsa_url_from_handler(handler: LTAHandler | None) -> str:
+        """Return the configured primary TSA URL from an LTA handler."""
+        if handler is None:
+            return ""
+        config = getattr(handler, "tsa_config", None)
+        url = getattr(config, "url", "") or ""
+        if not isinstance(url, str):
+            return ""
+        return url.strip()
+
+    def _effective_lta_handler(self, settings: Any) -> LTAHandler:
+        """Return the explicit handler or one built from settings without network I/O."""
+        if self.lta_handler is not None:
+            return self.lta_handler
+        if self._settings_lta_handler is not None and self._settings_lta_handler_source is settings:
+            return self._settings_lta_handler
+        handler = LTAHandler.from_settings(settings, validate_connection=False)
+        self._settings_lta_handler = handler
+        self._settings_lta_handler_source = settings
+        return handler
+
     def _prepare_signing_context(
         self,
         input_path: Path,
@@ -283,8 +378,14 @@ class PDFSigner:
         signer = self._create_signer(cert_id)
 
         timestamper = None
-        if self.lta_handler and self.lta_handler.tsa_config.url:
-            timestamper = self.lta_handler.get_timestamper()
+        handler = self._effective_lta_handler(get_settings())
+        if self._tsa_url_from_handler(handler):
+            try:
+                timestamper = handler.get_timestamper()
+            except Exception as exc:
+                raise _SignatureTimestampError(
+                    _("Signature timestamp (TSA) failed: {}").format(exc)
+                ) from exc
 
         # Extract signer info from certificate (asn1crypto API)
         signer_name = None
@@ -295,6 +396,106 @@ class PDFSigner:
             organization = subject_dict.get("organization_name")
 
         return signer, timestamper, signer_name, organization, existing_sig_count
+
+    @staticmethod
+    def _archive_ts_requested(
+        settings: Any,
+        add_archive_ts: bool | None,
+        warnings: list[str],
+    ) -> bool:
+        """Resolve whether an archive timestamp should be attempted."""
+        enabled = bool(getattr(settings, "archive_ts_enabled", False))
+        auto = bool(getattr(settings, "archive_ts_auto", False))
+        if add_archive_ts is not None:
+            return bool(add_archive_ts)
+        if enabled and auto:
+            return True
+        if enabled and not auto:
+            _append_warning(
+                warnings,
+                _(
+                    "Archive timestamp skipped: automatic archive timestamps "
+                    "(archive_ts_auto) are disabled."
+                ),
+            )
+        elif auto and not enabled:
+            _append_warning(
+                warnings,
+                _("Archive timestamp skipped: archive timestamp settings are disabled."),
+            )
+        return False
+
+    def _add_archive_timestamp(
+        self,
+        pdf_path: Path,
+        settings: Any,
+        lta_handler: LTAHandler,
+        archive_ts_tsa_urls: list[str] | None,
+        *,
+        fail_open: bool,
+        warnings: list[str],
+    ) -> None:
+        """Add an archive timestamp using the configured handler timestampers."""
+        if archive_ts_tsa_urls is None:
+            extra_urls = getattr(settings, "archive_ts_tsa_urls", None)
+        else:
+            extra_urls = archive_ts_tsa_urls
+
+        try:
+            timestampers = lta_handler.get_archive_timestampers(extra_urls)
+        except Exception as exc:
+            message = _("Archive timestamp failed: {}").format(exc)
+            _append_warning(warnings, message)
+            logger.warning(message)
+            if not fail_open:
+                raise SigningError(message) from exc
+            return
+
+        if not timestampers:
+            message = _("Archive timestamp skipped: no TSA URL configured")
+            _append_warning(warnings, message)
+            logger.warning(message)
+            if not fail_open:
+                raise SigningError(message)
+            return
+
+        timeout = getattr(settings, "ltv_ocsp_timeout", 30)
+        try:
+            archive_manager = ArchiveTimestampManager(
+                tsa_urls=[],
+                timeout=timeout,
+                timestampers=timestampers,
+            )
+            archive_manager.add_archive_timestamp(pdf_path)
+            logger.info("Archive timestamp added successfully (PAdES B-LTA)")
+        except Exception as exc:
+            if fail_open:
+                message = _("Archive timestamp failed (continuing): {}").format(exc)
+                _append_warning(warnings, message)
+                logger.warning(message)
+            else:
+                message = _("Archive timestamp failed: {}").format(exc)
+                _append_warning(warnings, message)
+                logger.warning(message)
+                raise SigningError(message) from exc
+
+    @staticmethod
+    def _record_signature_timestamp_failure(
+        exc: BaseException,
+        monitor: _TimestampFailureMonitor | None,
+        warnings: list[str],
+    ) -> None:
+        """Attach a signature timestamp warning only for structured timestamp failures."""
+        failure: BaseException | None = None
+        if monitor is not None and monitor.failure is not None:
+            failure = monitor.failure
+        elif _is_timestamp_request_error(exc):
+            failure = exc
+        if failure is not None:
+            _append_warning(
+                warnings,
+                _("Signature timestamp (TSA) failed: {}").format(failure),
+            )
 
     @staticmethod
     def _same_path(first: Path, second: Path) -> bool:
@@ -346,10 +547,14 @@ class PDFSigner:
         password: str | None = None,
         overwrite: bool | None = None,
         reserved: set[str] | None = None,
+        add_archive_ts: bool | None = None,
+        archive_ts_tsa_urls: list[str] | None = None,
     ) -> SigningResult:
         """Signs a PDF with PAdES-LTV. Main public API."""
         input_path = Path(input_path)
         settings = get_settings()
+        effective_lta_handler = self._effective_lta_handler(settings)
+        tsa_configured = bool(self._tsa_url_from_handler(effective_lta_handler))
         if appearance is None:
             appearance = appearance_from_settings(settings)
 
@@ -374,6 +579,11 @@ class PDFSigner:
         committed = False
         auto_output = not explicit_output
         warnings: list[str] = []
+        if not tsa_configured:
+            _append_warning(
+                warnings,
+                _("No TSA URL configured: signature will not include a trusted timestamp (B-T)."),
+            )
 
         try:
             if field_name is not None:
@@ -399,41 +609,53 @@ class PDFSigner:
             os.close(temp_fd)
 
             # Phase 1: Prepare signing context
-            if field_name is not None:
-                signer, timestamper, signer_name, organization, existing_sig_count = (
-                    self._prepare_signing_context(
-                        input_path,
-                        cert_id,
-                        password=password,
-                        create_new_field=False,
+            try:
+                if field_name is not None:
+                    signer, timestamper, signer_name, organization, existing_sig_count = (
+                        self._prepare_signing_context(
+                            input_path,
+                            cert_id,
+                            password=password,
+                            create_new_field=False,
+                        )
                     )
-                )
-            else:
-                # New-field mode uses the explicit default create_new_field=True.
-                signer, timestamper, signer_name, organization, existing_sig_count = (
-                    self._prepare_signing_context(input_path, cert_id, password=password)
-                )
+                else:
+                    # New-field mode uses the explicit default create_new_field=True.
+                    signer, timestamper, signer_name, organization, existing_sig_count = (
+                        self._prepare_signing_context(input_path, cert_id, password=password)
+                    )
+            except _SignatureTimestampError as exc:
+                _append_warning(warnings, str(exc))
+                raise
+
+            timestamp_monitor = (
+                _TimestampFailureMonitor(timestamper) if timestamper is not None else None
+            )
 
             if field_name is not None:
                 # Existing field mode: never create fields or preprocess stamps.
-                self._execute_signing(
-                    input_path,
-                    temp_output,
-                    input_path,
-                    None,
-                    signer,
-                    timestamper,
-                    appearance,
-                    signer_name,
-                    organization,
-                    existing_sig_count,
-                    template_override,
-                    reason=reason,
-                    location=location,
-                    contact_info=contact_info,
-                    field_name=field_name,
-                    password=password,
-                )
+                try:
+                    self._execute_signing(
+                        input_path,
+                        temp_output,
+                        input_path,
+                        None,
+                        signer,
+                        timestamp_monitor,
+                        appearance,
+                        signer_name,
+                        organization,
+                        existing_sig_count,
+                        template_override,
+                        reason=reason,
+                        location=location,
+                        contact_info=contact_info,
+                        field_name=field_name,
+                        password=password,
+                    )
+                except Exception as exc:
+                    self._record_signature_timestamp_failure(exc, timestamp_monitor, warnings)
+                    raise
             else:
                 # Phase 2: Create signature fields
                 from pdfsigner.core.signer.signature_field import (
@@ -475,7 +697,7 @@ class PDFSigner:
                         input_path,
                         field_result,
                         signer,
-                        timestamper,
+                        timestamp_monitor,
                         appearance,
                         signer_name,
                         organization,
@@ -486,6 +708,9 @@ class PDFSigner:
                         contact_info=contact_info,
                         password=password,
                     )
+                except Exception as exc:
+                    self._record_signature_timestamp_failure(exc, timestamp_monitor, warnings)
+                    raise
                 finally:
                     if temp_pdf_path and temp_pdf_path.exists():
                         temp_pdf_path.unlink()
@@ -495,8 +720,8 @@ class PDFSigner:
             should_embed_ltv = embed_ltv if embed_ltv is not None else settings.ltv_enabled
             ltv_fail_open = bool(getattr(settings, "ltv_fail_open", True))
             if should_embed_ltv and input_is_encrypted:
-                message = "LTV skipped: encrypted PDF"
-                warnings.append(message)
+                message = _("LTV skipped: encrypted PDF")
+                _append_warning(warnings, message)
                 logger.warning(message)
                 if not ltv_fail_open:
                     raise SigningError(message)
@@ -504,20 +729,20 @@ class PDFSigner:
                 try:
                     cert_chain = self._extract_cert_chain(signer)
                     if not cert_chain:
-                        message = "LTV skipped: no certificate chain available"
-                        warnings.append(message)
+                        message = _("LTV skipped: no certificate chain available")
+                        _append_warning(warnings, message)
                         logger.warning(message)
                         if not ltv_fail_open:
                             raise SigningError(message)
                     else:
                         incomplete_message = None
                         if not is_certificate_chain_complete(cert_chain):
-                            incomplete_message = (
+                            incomplete_message = _(
                                 "LTV warning: incomplete certificate chain "
                                 "(missing issuer or root certificates); "
                                 "embedding available certificates"
                             )
-                            warnings.append(incomplete_message)
+                            _append_warning(warnings, incomplete_message)
                             logger.warning(incomplete_message)
 
                         self._embed_ltv_info(temp_output, cert_chain)
@@ -527,46 +752,33 @@ class PDFSigner:
                             raise SigningError(incomplete_message)
                 except Exception as e:
                     if ltv_fail_open:
-                        message = f"LTV embedding failed (continuing): {e}"
-                        if message not in warnings:
-                            warnings.append(message)
+                        message = _("LTV embedding failed (continuing): {}").format(e)
+                        _append_warning(warnings, message)
                         logger.warning(message)
                     else:
                         raise
 
             # Phase 6: Add archive timestamp (PAdES B-LTA) on the temp file
-            archive_ts_requested = bool(
-                getattr(settings, "archive_ts_enabled", False)
-                and getattr(settings, "archive_ts_auto", False)
+            archive_ts_requested = self._archive_ts_requested(
+                settings,
+                add_archive_ts,
+                warnings,
             )
             if archive_ts_requested and input_is_encrypted:
-                message = "Archive timestamp skipped: encrypted PDF"
-                warnings.append(message)
+                message = _("Archive timestamp skipped: encrypted PDF")
+                _append_warning(warnings, message)
                 logger.warning(message)
                 if not ltv_fail_open:
                     raise SigningError(message)
-            elif settings.archive_ts_enabled and settings.archive_ts_auto:
-                try:
-                    # Build TSA URL list (primary first, then fallbacks)
-                    tsa_urls = []
-                    if settings.tsa_url:
-                        tsa_urls.append(settings.tsa_url)
-                    tsa_urls.extend(settings.archive_ts_tsa_urls)
-
-                    if tsa_urls:
-                        archive_manager = ArchiveTimestampManager(
-                            tsa_urls=tsa_urls,
-                            timeout=settings.ltv_ocsp_timeout,  # reuse timeout
-                        )
-                        archive_manager.add_archive_timestamp(temp_output)
-                        logger.info("Archive timestamp added successfully (PAdES B-LTA)")
-                    else:
-                        logger.warning("Archive timestamp skipped: no TSA URL configured")
-                except Exception as e:
-                    if settings.ltv_fail_open:
-                        logger.warning(f"Archive timestamp failed (continuing): {e}")
-                    else:
-                        raise
+            elif archive_ts_requested:
+                self._add_archive_timestamp(
+                    temp_output,
+                    settings,
+                    effective_lta_handler,
+                    archive_ts_tsa_urls,
+                    fail_open=ltv_fail_open,
+                    warnings=warnings,
+                )
 
             # Commit is the only operation that touches the final path.
             if (

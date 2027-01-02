@@ -517,7 +517,11 @@ class TestMainWindowFiles:
 
         pdf = _make_pdf(tmp_path / "summary.pdf")
         window.add_files([str(pdf)])
-        assert window.job_panel.message_label.text() == "Simulation mode · 1 file(s) ready."
+        summary = window.job_panel.message_label.text()
+        assert summary.startswith("Simulation mode · 1 file(s) ready.")
+        assert "Expected PAdES level:" in summary
+        assert "pre-signing expectation; verify after signing" in summary
+        assert "achieved" not in summary.lower()
 
         updated = Settings(
             nss_db_path=window.settings.nss_db_path,
@@ -530,12 +534,18 @@ class TestMainWindowFiles:
             signature_template="default",
         )
         window._on_settings_saved(updated)
-        assert window.job_panel.message_label.text() == "Ready to sign 1 file(s) with Test Signer."
+        summary = window.job_panel.message_label.text()
+        assert summary.startswith("Ready to sign 1 file(s) with Test Signer.")
+        assert "Expected PAdES level:" in summary
+        assert "verify after signing" in summary
+        assert "Caveats:" in window.job_panel.message_label.toolTip()
+        assert "achieved" not in summary.lower()
 
         window.cert_selector.set_empty_state("No certificate loaded")
-        assert (
-            window.job_panel.message_label.text() == "1 file(s) ready · load a certificate to sign."
-        )
+        summary = window.job_panel.message_label.text()
+        assert summary.startswith("1 file(s) ready · load a certificate to sign.")
+        assert "Expected PAdES level:" in summary
+        assert "Caveats:" in window.job_panel.message_label.toolTip()
 
         window.clear_files()
         assert window.job_panel.message_label.text() == "Add PDF files to get started."
@@ -548,7 +558,10 @@ class TestMainWindowFiles:
         assert window.job_panel.status == "done"
         window.job_panel.dismiss_button.click()
         assert window.job_panel.status == "idle"
-        assert window.job_panel.message_label.text() == "Simulation mode · 1 file(s) ready."
+        summary = window.job_panel.message_label.text()
+        assert summary.startswith("Simulation mode · 1 file(s) ready.")
+        assert "Expected PAdES level:" in summary
+        assert "verify after signing" in summary
 
     def test_toast_confirms_file_add_and_clear(self, make_window, tmp_path):
         window = make_window()
@@ -762,9 +775,7 @@ class TestMainWindowSigning:
         def fail_password_prompt(*args, **kwargs):
             raise AssertionError("dry-run must not prompt for PDF passwords")
 
-        monkeypatch.setattr(
-            PasswordDialog, "ask_password", staticmethod(fail_password_prompt)
-        )
+        monkeypatch.setattr(PasswordDialog, "ask_password", staticmethod(fail_password_prompt))
 
         class FastMockBatchManager:
             def __init__(self, *args, **kwargs):

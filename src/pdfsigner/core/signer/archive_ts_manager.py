@@ -30,17 +30,27 @@ class ArchiveTimestampManager:
 
     def __init__(
         self,
-        tsa_urls: list[str],
+        tsa_urls: list[str] | None = None,
         timeout: int = 30,
+        timestampers: list[HTTPTimeStamper] | None = None,
     ):
         """
-        Initialize with list of TSA URLs (fallback order).
+        Initialize with TSA URLs (fallback order) or preconfigured timestampers.
 
         Args:
             tsa_urls: List of TSA URLs to try in order
             timeout: Timeout per TSA request in seconds
+            timestampers: Optional already-configured timestampers to use
+                instead of building fresh HTTP clients from ``tsa_urls``.
+                This preserves configured TSA authentication on the primary
+                server without forwarding credentials to fallback URLs.
         """
-        self.timestampers = [HTTPTimeStamper(url=url, timeout=timeout) for url in tsa_urls if url]
+        if timestampers is not None:
+            self.timestampers = list(timestampers)
+        else:
+            self.timestampers = [
+                HTTPTimeStamper(url=url, timeout=timeout) for url in (tsa_urls or []) if url
+            ]
         self.timeout = timeout
 
         if not self.timestampers:
@@ -90,8 +100,9 @@ class ArchiveTimestampManager:
 
         for timestamper in self.timestampers:
             temp_path: Path | None = None
+            timestamper_label = getattr(timestamper, "url", None) or type(timestamper).__name__
             try:
-                logger.debug(f"Attempting archive timestamp with {timestamper.url}")
+                logger.debug(f"Attempting archive timestamp with {timestamper_label}")
 
                 # Write to a sibling temporary file; never truncate the
                 # destination before the timestamped PDF is complete.
@@ -115,14 +126,14 @@ class ArchiveTimestampManager:
                         try:
                             pdf_timestamper = PdfTimeStamper(timestamper)
                             reader = PdfFileReader(inf, strict=False)
-                            writer = IncrementalPdfFileWriter(outf, reader)
-
+                            writer = IncrementalPdfFileWriter(inf, reader, strict=False)
                             pdf_timestamper.timestamp_pdf(
                                 writer,
-                                # md_algorithm='sha256'  # Optional hash algorithm
+                                md_algorithm="sha256",
+                                output=outf,
                             )
                         except Exception as e:
-                            logger.warning(f"TSA {timestamper.url} failed: {e}")
+                            logger.warning(f"TSA {timestamper_label} failed: {e}")
                             last_error = e
                             continue
 
@@ -130,7 +141,7 @@ class ArchiveTimestampManager:
                     os.chmod(temp_path, existing_mode)
                 os.replace(temp_path, output)
                 temp_path = None
-                logger.info(f"Archive timestamp added using {timestamper.url}")
+                logger.info(f"Archive timestamp added using {timestamper_label}")
                 return output
 
             finally:

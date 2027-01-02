@@ -75,6 +75,7 @@ class CertificateChoice:
     can_sign: bool = True
     source: Literal["token", "pkcs12"] = "token"
     p12_path: Path | None = None
+    cert_chain_complete: bool | None = None
 
     @property
     def issuer_name(self) -> str:

@@ -73,6 +73,7 @@ class Pkcs12CertificateInfo:
     fingerprint_sha256: str
     chain_length: int
     has_chain: bool
+    cert_chain_complete: bool | None = None
 
 
 def _read_bounded(path: Path) -> bytes:
@@ -257,6 +258,28 @@ def _extract_unique_cert_chain(
     return chain
 
 
+def _is_certificate_chain_complete(chain: list[x509.Certificate]) -> bool:
+    """Return True when the bundle links the leaf up to a self-signed root."""
+    if len(chain) < 2:
+        return False
+    current = chain[0]
+    remaining = list(chain[1:])
+    seen: set[bytes] = {current.public_bytes(Encoding.DER)}
+    for _ in range(len(chain) + 1):
+        if current is not chain[0] and current.subject == current.issuer:
+            return True
+        match = next((cert for cert in remaining if cert.subject == current.issuer), None)
+        if match is None:
+            return False
+        der = match.public_bytes(Encoding.DER)
+        if der in seen:
+            return False
+        seen.add(der)
+        remaining.remove(match)
+        current = match
+    return False
+
+
 def _inspect_loaded_pkcs12(data: bytes, path: Path, password: str) -> Pkcs12CertificateInfo:
     """Validate already-loaded PKCS#12 bytes and extract metadata."""
     _validate_pfx_structure(data, path)
@@ -293,6 +316,7 @@ def _inspect_loaded_pkcs12(data: bytes, path: Path, password: str) -> Pkcs12Cert
     chain = _extract_unique_cert_chain(certificate, additional_certs)
     chain_length = len(chain)
     has_chain = chain_length > 1
+    cert_chain_complete = _is_certificate_chain_complete(chain)
 
     certificate_info = CertificateInfo(
         label=label,
@@ -311,6 +335,7 @@ def _inspect_loaded_pkcs12(data: bytes, path: Path, password: str) -> Pkcs12Cert
         fingerprint_sha256=certificate.fingerprint(hashes.SHA256()).hex(),
         chain_length=chain_length,
         has_chain=has_chain,
+        cert_chain_complete=cert_chain_complete,
     )
 
 

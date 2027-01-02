@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from pdfsigner.core.validator.validator_types import PAdESLevel
+from pdfsigner.i18n import _
 
 
 @dataclass(frozen=True)
@@ -88,36 +89,42 @@ def predict_pades_level(
     caveats: list[str] = []
 
     level = PAdESLevel.B_B
-    reasons.append("Baseline PAdES B-B signature.")
+    reasons.append(_("Baseline PAdES B-B signature."))
 
     # B-T: signature timestamp.
     if tsa_url:
         level = PAdESLevel.B_T
-        reasons.append("Signature timestamp (B-T) will be requested from the configured TSA.")
+        reasons.append(_("Signature timestamp (B-T) will be requested from the configured TSA."))
     else:
-        caveats.append("No TSA URL configured: B-T signature timestamp will not be requested.")
+        caveats.append(_("No TSA URL configured: B-T signature timestamp will not be requested."))
 
     # B-LT: embedded LTV/DSS evidence.
     if level is PAdESLevel.B_T and ltv_enabled:
         if cert_chain_complete is False:
             caveats.append(
-                "Certificate chain is incomplete: B-LT is not expected because complete "
-                "chain evidence cannot be embedded."
+                _(
+                    "Certificate chain is incomplete: B-LT is not expected because complete "
+                    "chain evidence cannot be embedded."
+                )
             )
         else:
             level = PAdESLevel.B_LT
-            reasons.append("LTV embedding is enabled: B-LT validation evidence will be embedded.")
+            reasons.append(
+                _("LTV embedding is enabled: B-LT validation evidence will be embedded.")
+            )
             if cert_chain_complete is None:
                 caveats.append(
-                    "Certificate chain completeness is unknown before signing; B-LT requires "
-                    "a complete chain at signing time."
+                    _(
+                        "Certificate chain completeness is unknown before signing; B-LT requires "
+                        "a complete chain at signing time."
+                    )
                 )
     elif tsa_url and not ltv_enabled:
-        caveats.append("LTV embedding is disabled: B-LT will not be attempted.")
+        caveats.append(_("LTV embedding is disabled: B-LT will not be attempted."))
 
     if not tsa_url and ltv_enabled:
         caveats.append(
-            "LTV embedding requires B-T (configured TSA): B-LT cannot be expected without a TSA."
+            _("LTV embedding requires B-T (configured TSA): B-LT cannot be expected without a TSA.")
         )
 
     # B-LTA: archive timestamp after DSS.
@@ -126,32 +133,38 @@ def predict_pades_level(
         if archive_enabled and archive_auto and archive_has_url:
             level = PAdESLevel.B_LTA
             reasons.append(
-                "Archive timestamp is enabled and automatic: B-LTA archive timestamp "
-                "will be requested."
+                _(
+                    "Archive timestamp is enabled and automatic: B-LTA archive timestamp "
+                    "will be requested."
+                )
             )
         elif not archive_enabled:
-            caveats.append("Archive timestamps are disabled: B-LTA will not be added.")
+            caveats.append(_("Archive timestamps are disabled: B-LTA will not be added."))
         elif not archive_auto:
             caveats.append(
-                "Archive timestamp auto-embedding is disabled: B-LTA will not be added "
-                "automatically."
+                _(
+                    "Archive timestamp auto-embedding is disabled: B-LTA will not be added "
+                    "automatically."
+                )
             )
         else:
             caveats.append(
-                "No archive TSA URL configured: B-LTA archive timestamp will not be attempted."
+                _("No archive TSA URL configured: B-LTA archive timestamp will not be attempted.")
             )
     elif archive_enabled or archive_auto:
         caveats.append(
-            "Archive timestamp requires B-LT: B-LTA cannot be expected without B-LT evidence."
+            _("Archive timestamp requires B-LT: B-LTA cannot be expected without B-LT evidence.")
         )
 
     if level in (PAdESLevel.B_LT, PAdESLevel.B_LTA) and ltv_fail_open:
         caveats.append(
-            "ltv_fail_open is enabled: signing continues if LTV or archive timestamp embedding "
-            "fails, so the verified level may be lower than expected."
+            _(
+                "ltv_fail_open is enabled: signing continues if LTV or archive timestamp embedding "
+                "fails, so the verified level may be lower than expected."
+            )
         )
 
-    caveats.append("Pre-signing expectation only; verify the actual PAdES level after signing.")
+    caveats.append(_("Pre-signing expectation only; verify the actual PAdES level after signing."))
 
     return PAdESExpectation(
         level=level,

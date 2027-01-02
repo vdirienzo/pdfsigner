@@ -276,7 +276,7 @@ def _build_signature_options(qapp, tmp_path):
         default_signature_contact="",
     )
     dialog = SignatureOptionsDialog(settings=settings, preview_files=[pdf])
-    dialog.resize(880, 600)
+    dialog.resize(880, 700)
     dialog.show()
     _pump(qapp, 0.03)
     dialog.preview_panel.refresh_now()

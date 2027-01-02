@@ -334,7 +334,10 @@ class TestSignFilesPkcs12:
         assert len(signer_calls) == 1
         assert signer_calls[0] == (p12_file, DEFAULT_P12_PASSWORD)
         assert constructed["args"] == ()
-        assert constructed["kwargs"] == {"signer": sentinel_signer}
+        batch_kwargs_ctor = constructed["kwargs"]
+        assert isinstance(batch_kwargs_ctor, dict)
+        assert batch_kwargs_ctor["signer"] is sentinel_signer
+        assert "lta_handler" in batch_kwargs_ctor
         assert constructed["signer"] is sentinel_signer
         batch_kwargs = constructed["batch_kwargs"]
         assert isinstance(batch_kwargs, dict)

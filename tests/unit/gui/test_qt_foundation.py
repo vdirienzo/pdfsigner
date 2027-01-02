@@ -846,7 +846,7 @@ class TestSignFilesReal:
         )
 
         class FakeBatchManager:
-            def __init__(self, handler: object) -> None:
+            def __init__(self, handler: object, *args: object, **kwargs: object) -> None:
                 captured["handler"] = handler
                 events.append("batch_manager")
 
@@ -975,7 +975,7 @@ class TestSignFilesReal:
         captured: dict[str, object] = {}
 
         class FakeBatchManager:
-            def __init__(self, handler: object) -> None:
+            def __init__(self, handler: object, *args: object, **kwargs: object) -> None:
                 captured["handler"] = handler
 
             def sign_batch(self, **kwargs: object) -> BatchResult:
@@ -1018,7 +1018,7 @@ class TestSignFilesReal:
         pdf = _make_pdf(tmp_path / "single.pdf")
 
         class FakeBatchManager:
-            def __init__(self, handler: object) -> None:
+            def __init__(self, handler: object, *args: object, **kwargs: object) -> None:
                 self.handler = handler
 
             def sign_batch(self, **kwargs: object) -> BatchResult:
@@ -1054,7 +1054,7 @@ class TestSignFilesReal:
         error = TokenAuthenticationError("Incorrect PIN")
 
         class FakeBatchManager:
-            def __init__(self, handler: object) -> None:
+            def __init__(self, handler: object, *args: object, **kwargs: object) -> None:
                 batch_constructors.append(handler)
 
         monkeypatch.setattr(
@@ -1098,7 +1098,7 @@ class TestSignFilesReal:
         error = RuntimeError("batch exploded")
 
         class FakeBatchManager:
-            def __init__(self, handler: object) -> None:
+            def __init__(self, handler: object, *args: object, **kwargs: object) -> None:
                 events.append("batch_manager")
 
             def sign_batch(self, **kwargs: object) -> BatchResult:

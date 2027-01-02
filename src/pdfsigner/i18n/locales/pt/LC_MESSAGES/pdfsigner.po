@@ -743,3 +743,111 @@ msgstr "Interruptor principal para assinaturas visíveis. Quando desativado, o e
 
 msgid "The selected template controls the stamp layout, size and image. Enable the QR code option to overlay a QR code."
 msgstr "O modelo selecionado controla o layout, tamanho e imagem do selo. Ative a opção de código QR para sobrepor um."
+
+msgid "Signature timestamp (TSA) failed: {}"
+msgstr "Falha no carimbo de tempo da assinatura (TSA): {}"
+
+msgid "Archive timestamp skipped: automatic archive timestamps (archive_ts_auto) are disabled."
+msgstr "Carimbo de tempo de arquivo ignorado: os carimbos automáticos (archive_ts_auto) estão desativados."
+
+msgid "Archive timestamp skipped: archive timestamp settings are disabled."
+msgstr "Carimbo de tempo de arquivo ignorado: as configurações de carimbo de tempo de arquivo estão desativadas."
+
+msgid "Archive timestamp failed: {}"
+msgstr "Falha no carimbo de tempo de arquivo: {}"
+
+msgid "Archive timestamp skipped: no TSA URL configured"
+msgstr "Carimbo de tempo de arquivo ignorado: nenhuma URL de TSA configurada"
+
+msgid "Archive timestamp failed (continuing): {}"
+msgstr "Falha no carimbo de tempo de arquivo (continuando): {}"
+
+msgid "No TSA URL configured: signature will not include a trusted timestamp (B-T)."
+msgstr "Nenhuma URL de TSA configurada: a assinatura não incluirá um carimbo de tempo confiável (B-T)."
+
+msgid "LTV skipped: encrypted PDF"
+msgstr "LTV ignorado: PDF cifrado"
+
+msgid "LTV skipped: no certificate chain available"
+msgstr "LTV ignorado: nenhuma cadeia de certificados disponível"
+
+msgid "LTV warning: incomplete certificate chain (missing issuer or root certificates); embedding available certificates"
+msgstr "Aviso LTV: cadeia de certificados incompleta (faltam certificados emissor ou raiz); incorporando certificados disponíveis"
+
+msgid "LTV embedding failed (continuing): {}"
+msgstr "Falha na incorporação de LTV (continuando): {}"
+
+msgid "Archive timestamp skipped: encrypted PDF"
+msgstr "Carimbo de tempo de arquivo ignorado: PDF cifrado"
+
+msgid "Baseline PAdES B-B signature."
+msgstr "Assinatura PAdES B-B básica."
+
+msgid "Signature timestamp (B-T) will be requested from the configured TSA."
+msgstr "O carimbo de tempo da assinatura (B-T) será solicitado à TSA configurada."
+
+msgid "No TSA URL configured: B-T signature timestamp will not be requested."
+msgstr "Nenhuma URL de TSA configurada: o carimbo de tempo da assinatura (B-T) não será solicitado."
+
+msgid "Certificate chain is incomplete: B-LT is not expected because complete chain evidence cannot be embedded."
+msgstr "A cadeia de certificados está incompleta: B-LT não é esperado porque evidências completas da cadeia não podem ser incorporadas."
+
+msgid "LTV embedding is enabled: B-LT validation evidence will be embedded."
+msgstr "A incorporação de LTV está ativada: evidências de validação B-LT serão incorporadas."
+
+msgid "Certificate chain completeness is unknown before signing; B-LT requires a complete chain at signing time."
+msgstr "A completude da cadeia de certificados é desconhecida antes da assinatura; B-LT requer uma cadeia completa no momento da assinatura."
+
+msgid "LTV embedding is disabled: B-LT will not be attempted."
+msgstr "A incorporação de LTV está desativada: B-LT não será tentado."
+
+msgid "LTV embedding requires B-T (configured TSA): B-LT cannot be expected without a TSA."
+msgstr "A incorporação de LTV requer B-T (TSA configurada): B-LT não pode ser esperado sem uma TSA."
+
+msgid "Archive timestamp is enabled and automatic: B-LTA archive timestamp will be requested."
+msgstr "O carimbo de tempo de arquivo está ativado e é automático: o carimbo de tempo de arquivo B-LTA será solicitado."
+
+msgid "Archive timestamps are disabled: B-LTA will not be added."
+msgstr "Os carimbos de tempo de arquivo estão desativados: B-LTA não será adicionado."
+
+msgid "Archive timestamp auto-embedding is disabled: B-LTA will not be added automatically."
+msgstr "A incorporação automática do carimbo de tempo de arquivo está desativada: B-LTA não será adicionado automaticamente."
+
+msgid "No archive TSA URL configured: B-LTA archive timestamp will not be attempted."
+msgstr "Nenhuma URL de TSA de arquivo configurada: o carimbo de tempo de arquivo B-LTA não será tentado."
+
+msgid "Archive timestamp requires B-LT: B-LTA cannot be expected without B-LT evidence."
+msgstr "O carimbo de tempo de arquivo requer B-LT: B-LTA não pode ser esperado sem evidências B-LT."
+
+msgid "ltv_fail_open is enabled: signing continues if LTV or archive timestamp embedding fails, so the verified level may be lower than expected."
+msgstr "ltv_fail_open está ativado: a assinatura continua se a incorporação de LTV ou o carimbo de tempo de arquivo falhar, então o nível verificado pode ser inferior ao esperado."
+
+msgid "Pre-signing expectation only; verify the actual PAdES level after signing."
+msgstr "Apenas expectativa pré-assinatura; verifique o nível PAdES real após assinar."
+
+msgid "Expected PAdES level: {level} (pre-signing expectation; verify after signing)"
+msgstr "Nível PAdES esperado: {level} (expectativa pré-assinatura; verificar após assinar)"
+
+msgid "Reasons: {reasons}"
+msgstr "Motivos: {reasons}"
+
+msgid "Caveats: {caveats}"
+msgstr "Ressalvas: {caveats}"
+
+msgid "Expected PAdES level"
+msgstr "Nível PAdES esperado"
+
+msgid "One URL per line"
+msgstr "Uma URL por linha"
+
+msgid "Fallback archive TSA URLs"
+msgstr "URLs de TSA de arquivo alternativas"
+
+msgid "Additional TSA URLs for archive timestamps, tried after the primary TSA"
+msgstr "URLs de TSA adicionais para carimbos de tempo de arquivo, tentadas após a TSA principal"
+
+msgid "Additional TSA URLs for archive timestamps, one per line; the primary TSA is tried first"
+msgstr "URLs de TSA adicionais para carimbos de tempo de arquivo, uma por linha; a TSA principal é tentada primeiro"
+
+msgid "Caveats: {caveats} (+{count} more)"
+msgstr "Ressalvas: {caveats} (+{count} mais)"

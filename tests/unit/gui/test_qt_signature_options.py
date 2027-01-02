@@ -249,9 +249,7 @@ class TestPureHelpers:
     def test_build_signature_appearance_explicit_dimensions_override_template(self):
         default = SignatureAppearance(visible=True)
 
-        result = build_signature_appearance(
-            default, "corporate", "last", "auto", None, 44.0, 22.0
-        )
+        result = build_signature_appearance(default, "corporate", "last", "auto", None, 44.0, 22.0)
 
         assert result.template == "corporate"
         assert result.width_mm == 44.0
@@ -660,9 +658,7 @@ class TestSignatureOptionsDialog:
         )
         result = SignatureOptionsDialog.ask(
             preview_files=[],
-            default_appearance=SignatureAppearance(
-                visible=True, template="default", page="first"
-            ),
+            default_appearance=SignatureAppearance(visible=True, template="default", page="first"),
             settings=_settings(default_signature_reason="  Approve  "),
         )
         assert result is not None
@@ -1304,7 +1300,7 @@ class TestSignatureOptionsDialogPreviewIntegration:
             assert dialog.preview_panel.accessibleName() == "Signature preview"
             assert dialog.preview_panel.files == [pdf]
             assert dialog.width() == 880
-            assert dialog.height() == 600
+            assert dialog.height() == 700
             assert dialog.placement_title.objectName() == "sectionTitle"
             assert dialog.preview_title.objectName() == "sectionTitle"
 

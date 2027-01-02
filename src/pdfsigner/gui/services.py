@@ -25,6 +25,7 @@ from pdfsigner.core.certificate.pkcs12_certificate import (
 from pdfsigner.core.mock import MockBatchManager, MockNSSHandler
 from pdfsigner.core.pdf_security import probe_pdf_access
 from pdfsigner.core.signer.batch_manager import BatchManager
+from pdfsigner.core.signer.lta_handler import LTAHandler
 from pdfsigner.core.signer.output_paths import resolve_output_path
 from pdfsigner.core.signer.pdf_signer import SignatureAppearance
 from pdfsigner.core.token.cert_selector import CertificateSelector
@@ -109,6 +110,9 @@ def _normalize_mock_certificate(cert: Any) -> CertificateChoice:
     not_before = info.not_before if isinstance(info.not_before, datetime) else None
     not_after = info.not_after if isinstance(info.not_after, datetime) else None
     display_name = str(getattr(cert, "display_name", "") or info.subject)
+    cert_chain_complete: bool | None = None
+    if str(info.subject) == str(info.issuer):
+        cert_chain_complete = False
     return CertificateChoice(
         label=display_name,
         display_name=display_name,
@@ -121,11 +125,15 @@ def _normalize_mock_certificate(cert: Any) -> CertificateChoice:
         days_until_expiry=int(getattr(cert, "days_until_expiry", 0)),
         is_expiring_soon=bool(getattr(cert, "is_expiring_soon", False)),
         can_sign=True,
+        cert_chain_complete=cert_chain_complete,
     )
 
 
 def _normalize_valid_certificate(cert: Any) -> CertificateChoice:
     info = cert.info
+    cert_chain_complete: bool | None = None
+    if str(info.subject) == str(info.issuer):
+        cert_chain_complete = False
     return CertificateChoice(
         label=str(info.label),
         display_name=str(cert.display_name),
@@ -138,6 +146,7 @@ def _normalize_valid_certificate(cert: Any) -> CertificateChoice:
         days_until_expiry=int(cert.days_until_expiry),
         is_expiring_soon=bool(cert.is_expiring_soon),
         can_sign=bool(info.can_sign),
+        cert_chain_complete=cert_chain_complete,
     )
 
 
@@ -148,6 +157,12 @@ def certificate_choice_from_pkcs12(
     """Convert validated PKCS#12 metadata into a normalized certificate choice."""
     info = pkcs12_info.info
     p12_path = Path(path)
+    if pkcs12_info.cert_chain_complete is not None:
+        cert_chain_complete: bool | None = pkcs12_info.cert_chain_complete
+    elif pkcs12_info.has_chain:
+        cert_chain_complete = None
+    else:
+        cert_chain_complete = False
     return CertificateChoice(
         label=str(info.label),
         display_name=str(info.label),
@@ -162,6 +177,7 @@ def certificate_choice_from_pkcs12(
         can_sign=bool(info.can_sign),
         source="pkcs12",
         p12_path=p12_path,
+        cert_chain_complete=cert_chain_complete,
     )
 
 
@@ -454,36 +470,41 @@ def sign_files(
                 )
             except SigningCancelledError:
                 cancelled = True
-        elif request.certificate_source == "pkcs12":
-            if request.p12_path is None:
-                raise CertificateLoadError("No PKCS#12 certificate file selected.")
-            signer = create_pkcs12_signer(Path(request.p12_path), request.p12_password)
-            batch_manager = BatchManager(signer=signer)
-            active_manager[0] = batch_manager
-            result = batch_manager.sign_batch(
-                **_sign_batch_kwargs(request, files, _on_progress),
-            )
         else:
-            if not request.pin:
-                raise TokenAuthenticationError("A PIN is required to sign PDFs.")
-            nss_path = (
-                request.nss_db_path if request.nss_db_path is not None else settings.nss_db_path
-            )
-            handler = NSSHandler(nss_db_path=nss_path)
-            try:
-                handler.initialize()
-                handler.connect_token()
-                handler.authenticate(request.pin)
-                batch_manager = BatchManager(handler)
+            # Build the LTA handler once in this worker thread. Connection
+            # validation is deferred to signing so no network I/O happens
+            # before the actual timestamp request.
+            lta_handler = LTAHandler.from_settings(settings, validate_connection=False)
+            if request.certificate_source == "pkcs12":
+                if request.p12_path is None:
+                    raise CertificateLoadError("No PKCS#12 certificate file selected.")
+                signer = create_pkcs12_signer(Path(request.p12_path), request.p12_password)
+                batch_manager = BatchManager(signer=signer, lta_handler=lta_handler)
                 active_manager[0] = batch_manager
                 result = batch_manager.sign_batch(
                     **_sign_batch_kwargs(request, files, _on_progress),
                 )
-            finally:
+            else:
+                if not request.pin:
+                    raise TokenAuthenticationError("A PIN is required to sign PDFs.")
+                nss_path = (
+                    request.nss_db_path if request.nss_db_path is not None else settings.nss_db_path
+                )
+                handler = NSSHandler(nss_db_path=nss_path)
                 try:
-                    handler.close()
-                except Exception as exc:  # pragma: no cover - defensive cleanup
-                    logger.debug(f"Could not close token session after signing: {exc}")
+                    handler.initialize()
+                    handler.connect_token()
+                    handler.authenticate(request.pin)
+                    batch_manager = BatchManager(handler, lta_handler=lta_handler)
+                    active_manager[0] = batch_manager
+                    result = batch_manager.sign_batch(
+                        **_sign_batch_kwargs(request, files, _on_progress),
+                    )
+                finally:
+                    try:
+                        handler.close()
+                    except Exception as exc:  # pragma: no cover - defensive cleanup
+                        logger.debug(f"Could not close token session after signing: {exc}")
     finally:
         request.pin = ""
         request.p12_password = ""

@@ -195,7 +195,11 @@ def test_sign_with_user_password_outputs_encrypted_valid_signature(
 
     assert result.success is True, result.error
     assert result.output_path == output_path
-    assert result.warnings == []
+    assert any("no tsa url" in warning.lower() for warning in result.warnings)
+    assert not any(
+        "ltv" in warning.lower() or "archive timestamp" in warning.lower()
+        for warning in result.warnings
+    )
     assert input_path.read_bytes() == original
     assert output_path.read_bytes().startswith(original)
     _assert_encrypted_signed(output_path, p12_signer, USER_PASSWORD)
@@ -497,7 +501,8 @@ def test_archive_timestamp_warning_only_when_auto_enabled(
         ltv_enabled=False,
         archive_ts_enabled=True,
         archive_ts_auto=False,
-        tsa_url="https://tsa.invalid.example",
+        tsa_url="",
+        archive_ts_tsa_urls=["https://tsa.invalid.example"],
     )
     input_path = _create_encrypted_pdf(tmp_path / "encrypted.pdf")
     output_path = tmp_path / "signed.pdf"
@@ -510,7 +515,9 @@ def test_archive_timestamp_warning_only_when_auto_enabled(
     )
 
     assert result.success is True, result.error
-    assert result.warnings == []
+    assert any("archive_ts_auto" in warning for warning in result.warnings)
+    assert any("no tsa url" in warning.lower() for warning in result.warnings)
+    assert not any("archive timestamp skipped: encrypted" in warning for warning in result.warnings)
     _assert_encrypted_signed(output_path, p12_signer, USER_PASSWORD)
 
 
@@ -523,7 +530,8 @@ def test_ltv_and_archive_timestamp_skipped_with_warnings_on_encrypted(
         ltv_fail_open=True,
         archive_ts_enabled=True,
         archive_ts_auto=True,
-        tsa_url="https://tsa.invalid.example",
+        tsa_url="",
+        archive_ts_tsa_urls=["https://tsa.invalid.example"],
     )
     input_path = _create_encrypted_pdf(tmp_path / "encrypted.pdf")
     original = input_path.read_bytes()
@@ -680,7 +688,8 @@ def test_batch_propagates_encrypted_ltv_and_archive_warnings(
         ltv_fail_open=True,
         archive_ts_enabled=True,
         archive_ts_auto=True,
-        tsa_url="https://tsa.invalid.example",
+        tsa_url="",
+        archive_ts_tsa_urls=["https://tsa.invalid.example"],
     )
     input_path = _create_encrypted_pdf(tmp_path / "encrypted.pdf")
 
